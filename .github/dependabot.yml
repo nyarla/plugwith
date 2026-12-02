@@ -1,0 +1,45 @@
+version: 2
+updates:
+  # for Go
+  - package-ecosystem: gomod
+    commit-message:
+      prefix: "chore(go): "
+    labels:
+      - "dependencies(go)"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "10:00"
+      timezone: "Asia/Tokyo"
+    cooldown:
+      default-days: 7
+
+  # for Nix
+  - package-ecosystem: nix
+    commit-message:
+      prefix: "chore(flake): "
+    labels:
+      - "dependencies(flake)"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "10:00"
+      timezone: "Asia/Tokyo"
+
+  # for GitHub Actions
+  - package-ecosystem: "github-actions"
+    commit-message:
+      prefix: "chore(gh-actions)"
+    labels:
+      - "dependencies(gh-actions)"
+    directories:
+      - "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "10:00"
+      timezone: "Asia/Tokyo"
+    cooldown:
+      default-days: 7
