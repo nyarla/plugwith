@@ -25,6 +25,8 @@
       {
         arion-pkgs = pkgs;
 
+        packages.default = pkgs.callPackage (import ./default.nix) { };
+
         apps = {
           pi = {
             type = "app";
