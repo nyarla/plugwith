@@ -1,6 +1,6 @@
-// Command plugwith is a minimal standalone VST2 plugin host.
+// Command plugwith is a minimal standalone VST2 and CLAP plugin host.
 //
-// It currently inspects VST2 plugins: it loads them, asks them for their
+// It currently inspects plugins: it loads them, asks them for their
 // identity and reports what they expose to a host.
 package main
 
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nyarla/plugwith/host"
+	"github.com/nyarla/plugwith/host/clap"
 	"pipelined.dev/audio/vst2"
 )
 
@@ -22,14 +23,14 @@ import (
 // overridden at build time with -ldflags "-X main.version=...".
 var version = "0.1.0-dev"
 
-const usageText = `plugwith - a small VST2 plugin host
+const usageText = `plugwith - a small VST2 and CLAP plugin host
 
 Usage:
   plugwith <command> [options] [arguments]
 
 Commands:
-  info <plugin>...   show information about VST2 plugins
-  scan [dir]...      find and inspect plugins in directories
+  info <plugin>...   show information about VST2 and CLAP plugins
+  scan [dir]...      find and inspect VST2 plugins in directories
                      (default: the platform VST2 directories)
   paths              print the platform VST2 directories
   version            print the plugwith version
@@ -42,6 +43,9 @@ Options for info and scan:
   -short             omit the parameter, program and capability lists
   -debug             print plugin dispatches and host callbacks
   -timeout <dur>     give up on a plugin after this duration (default 30s)
+
+CLAP plugins are recognized by their .clap extension. Scanning directories
+for CLAP plugins is not implemented yet.
 
 Every plugin is inspected in a separate process, so a plugin that crashes
 or hangs is reported as an error instead of taking plugwith down.
@@ -101,6 +105,14 @@ func (o *options) probeOptions() host.Options {
 	return opts
 }
 
+func (o *options) clapOptions() clap.Options {
+	opts := clap.Options{}
+	if o.debug {
+		opts.Debug = func(line string) { fmt.Fprintf(os.Stderr, "debug: %s\n", line) }
+	}
+	return opts
+}
+
 func runInfo(args []string) error {
 	var opts options
 	fs := newFlagSet("info", &opts)
@@ -114,13 +126,21 @@ func runInfo(args []string) error {
 	entries := make([]jsonEntry, 0, fs.NArg())
 	var probeErrs []error
 	for _, path := range fs.Args() {
-		info, err := probePlugin(path, opts)
-		if err != nil {
+		infos, err := probePlugin(path, opts)
+		if len(infos) == 0 {
+			if err == nil {
+				err = errors.New("plugin could not be inspected")
+			}
 			entries = append(entries, jsonEntry{Path: path, Error: err.Error()})
 			probeErrs = append(probeErrs, fmt.Errorf("%s: %w", path, err))
 			continue
 		}
-		entries = append(entries, jsonEntry{Path: path, Info: info})
+		for _, info := range infos {
+			entries = append(entries, jsonEntry{Path: path, Info: info.value()})
+		}
+		if err != nil {
+			probeErrs = append(probeErrs, fmt.Errorf("%s: %w", path, err))
+		}
 	}
 
 	if opts.json {
@@ -140,7 +160,12 @@ func runInfo(args []string) error {
 			if idx > 0 {
 				fmt.Println()
 			}
-			writeInfo(os.Stdout, entry.Info, opts.short)
+			switch info := entry.Info.(type) {
+			case *host.Info:
+				writeInfo(os.Stdout, info, opts.short)
+			case *clap.Info:
+				writeCLAPInfo(os.Stdout, info, opts.short)
+			}
 		}
 	}
 	if len(probeErrs) > 0 {
@@ -180,8 +205,27 @@ func runScan(args []string) error {
 	}
 	results := make([]host.Result, 0, len(paths))
 	for _, path := range paths {
-		info, err := probePlugin(path, opts)
-		results = append(results, host.Result{Path: path, Info: info, Err: err})
+		infos, err := probePlugin(path, opts)
+		if len(infos) == 0 {
+			if err == nil {
+				err = errors.New("plugin could not be inspected")
+			}
+			results = append(results, host.Result{Path: path, Err: err})
+			continue
+		}
+		if infos[0].VST2 == nil {
+			// Directory scanning only looks for VST2 plugins for now.
+			if isCLAPPath(path) {
+				results = append(results, host.Result{Path: path, Err: errors.New("CLAP scanning is not implemented yet")})
+				continue
+			}
+		}
+		for _, info := range infos {
+			if info.VST2 == nil {
+				continue
+			}
+			results = append(results, host.Result{Path: path, Info: info.VST2, Err: err})
+		}
 	}
 
 	if opts.json {
@@ -244,11 +288,12 @@ func reorderArgs(args []string) []string {
 	return append(opts, rest...)
 }
 
-// jsonEntry is the JSON representation of a probe result.
+// jsonEntry is the JSON representation of a probe result. Info is either
+// a *host.Info (VST2) or a *clap.Info (CLAP).
 type jsonEntry struct {
-	Path  string     `json:"path"`
-	Info  *host.Info `json:"info,omitempty"`
-	Error string     `json:"error,omitempty"`
+	Path  string `json:"path"`
+	Info  any    `json:"info,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 func writeJSON(w io.Writer, v any) error {

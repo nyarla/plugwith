@@ -10,9 +10,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nyarla/plugwith/host"
+	"github.com/nyarla/plugwith/host/clap"
 )
 
 // probeCommand is the hidden subcommand that inspects one plugin. The
@@ -22,9 +25,14 @@ const probeCommand = "__probe"
 // defaultProbeTimeout bounds a single plugin probe.
 const defaultProbeTimeout = 30 * time.Second
 
-// runProbeChild implements the hidden probe subcommand. The result is
+// vst2Format labels VST2 probe results on the wire. CLAP results use
+// clap.Format.
+const vst2Format = "VST2"
+
+// runProbeChild implements the hidden probe subcommand. The results are
 // written as JSON to the file descriptor the parent passed (fd 3) so that
-// anything the plugin prints can not corrupt it.
+// anything the plugin prints can not corrupt them. A bundled CLAP library
+// produces one response per plugin.
 func runProbeChild(args []string) error {
 	var opts options
 	fs := flag.NewFlagSet(probeCommand, flag.ContinueOnError)
@@ -37,25 +45,62 @@ func runProbeChild(args []string) error {
 	}
 	path := fs.Arg(0)
 
-	entry := jsonEntry{Path: path}
-	info, err := host.ProbeWith(path, opts.probeOptions())
-	if err != nil {
-		entry.Error = err.Error()
-	} else {
-		entry.Info = info
-	}
-
 	out, closeOut := probeResultWriter()
 	defer closeOut()
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(entry); err != nil {
+	if err := enc.Encode(probeInProcess(path, opts)); err != nil {
 		return err
 	}
-	if entry.Error != "" {
-		os.Exit(2)
-	}
 	return nil
+}
+
+// probeResponse is one plugin result on the wire between the probe child
+// and its parent. The format is carried explicitly so the parent does not
+// have to infer it from the path.
+type probeResponse struct {
+	Path   string          `json:"path"`
+	Format string          `json:"format"`
+	Info   json.RawMessage `json:"info,omitempty"`
+	Error  string          `json:"error,omitempty"`
+}
+
+// probeInProcess inspects path in the current process. It is used by the
+// probe child, and directly when re-execution is impossible.
+func probeInProcess(path string, opts options) []probeResponse {
+	var responses []probeResponse
+	if isCLAPPath(path) {
+		infos, err := clap.ProbeWith(path, opts.clapOptions())
+		for _, info := range infos {
+			responses = append(responses, newProbeResponse(path, clap.Format, info))
+		}
+		if err != nil {
+			responses = append(responses, probeResponse{Path: path, Format: clap.Format, Error: err.Error()})
+		}
+	} else {
+		info, err := host.ProbeWith(path, opts.probeOptions())
+		if err != nil {
+			responses = append(responses, probeResponse{Path: path, Format: vst2Format, Error: err.Error()})
+		} else {
+			responses = append(responses, newProbeResponse(path, vst2Format, info))
+		}
+	}
+	if len(responses) == 0 {
+		responses = append(responses, probeResponse{
+			Path:   path,
+			Format: formatOf(path),
+			Error:  "probe returned no information",
+		})
+	}
+	return responses
+}
+
+func newProbeResponse(path, format string, info any) probeResponse {
+	raw, err := json.Marshal(info)
+	if err != nil {
+		return probeResponse{Path: path, Format: format, Error: err.Error()}
+	}
+	return probeResponse{Path: path, Format: format, Info: raw}
 }
 
 // probeResultWriter returns the writer for the probe result. It uses fd 3
@@ -69,14 +114,33 @@ func probeResultWriter() (io.Writer, func() error) {
 	return os.Stdout, func() error { return nil }
 }
 
+// pluginInfo is a probe result of either format. Exactly one of the two
+// fields is set.
+type pluginInfo struct {
+	VST2 *host.Info
+	CLAP *clap.Info
+}
+
+// value returns the underlying information in a form that json can encode.
+func (p pluginInfo) value() any {
+	if p.CLAP != nil {
+		return p.CLAP
+	}
+	return p.VST2
+}
+
 // probePlugin inspects one plugin in a child process. Plugins are native
 // code that may crash or hang, and a broken plugin must not take the whole
 // host down, so probing always happens out of process.
-func probePlugin(path string, opts options) (*host.Info, error) {
+//
+// A CLAP library may contain several plugins; in that case all of them are
+// returned. The error reports partial failures (a broken entry of a bundled
+// library) while the successful results are still returned.
+func probePlugin(path string, opts options) ([]pluginInfo, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		// Re-executing is not possible; fall back to an in process probe.
-		return host.ProbeWith(path, opts.probeOptions())
+		return decodeProbeResponses(probeInProcess(path, opts))
 	}
 
 	ctx := context.Background()
@@ -127,20 +191,62 @@ func probePlugin(path string, opts options) (*host.Info, error) {
 		return nil, fmt.Errorf("timed out after %s, the plugin may be hanging", opts.timeout)
 	}
 
-	var entry jsonEntry
-	if err := json.Unmarshal(bytes.TrimSpace(result.Bytes()), &entry); err != nil {
+	var responses []probeResponse
+	if err := json.Unmarshal(bytes.TrimSpace(result.Bytes()), &responses); err != nil {
 		if runErr != nil {
 			return nil, fmt.Errorf("probe process failed: %v", runErr)
 		}
 		return nil, fmt.Errorf("invalid probe result: %w", err)
 	}
-	if entry.Error != "" {
-		return nil, errors.New(entry.Error)
+	return decodeProbeResponses(responses)
+}
+
+// decodeProbeResponses turns wire responses into typed information.
+func decodeProbeResponses(responses []probeResponse) ([]pluginInfo, error) {
+	infos := make([]pluginInfo, 0, len(responses))
+	var errs []error
+	for _, response := range responses {
+		if response.Error != "" {
+			errs = append(errs, errors.New(response.Error))
+			continue
+		}
+		switch response.Format {
+		case clap.Format:
+			var info clap.Info
+			if err := json.Unmarshal(response.Info, &info); err != nil {
+				errs = append(errs, fmt.Errorf("invalid CLAP probe result: %w", err))
+				continue
+			}
+			infos = append(infos, pluginInfo{CLAP: &info})
+		default:
+			var info host.Info
+			if err := json.Unmarshal(response.Info, &info); err != nil {
+				errs = append(errs, fmt.Errorf("invalid VST2 probe result: %w", err))
+				continue
+			}
+			infos = append(infos, pluginInfo{VST2: &info})
+		}
 	}
-	if entry.Info == nil {
+	if len(infos) == 0 {
+		if err := errors.Join(errs...); err != nil {
+			return nil, err
+		}
 		return nil, errors.New("probe returned no information")
 	}
-	return entry.Info, nil
+	return infos, errors.Join(errs...)
+}
+
+// isCLAPPath reports whether path is meant to be a CLAP plugin. CLAP
+// libraries always end in .clap on Linux.
+func isCLAPPath(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".clap")
+}
+
+func formatOf(path string) string {
+	if isCLAPPath(path) {
+		return clap.Format
+	}
+	return vst2Format
 }
 
 // limitWriter keeps at most max bytes and discards the rest.

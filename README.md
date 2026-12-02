@@ -2,12 +2,14 @@
 
 VST2 プラグインホスト（開発中）。プラグインの情報を表示するスタンドアロン
 CLI `plugwith` と、VST2 プラグインを JACK クライアントとして動かす
-`plugwith-jack-client` を実装しています。
+`plugwith-jack-client` を実装しています。`plugwith` は CLAP プラグインの
+情報表示にも対応しています。
 
 ## 必要なもの
 
 - Go 1.26 以降
 - cgo が使える C コンパイラ（`pipelined.dev/audio/vst2` が cgo を使います）
+- CLAP の C ヘッダ（`host/clap/include/clap` に同梱、追加の依存は不要）
 - JACK 2 の開発ファイル（`plugwith-jack-client` が `libjack` を使います）
 - `plugwith-jack-client -gui` を使う場合は X11 の `DISPLAY`
 
@@ -79,6 +81,35 @@ Programs:
 
 オプションはプラグインのパスの後ろに書いても構いません
 （`plugwith info plugin.so -json`）。
+
+## CLAP プラグイン
+
+`.clap` 拡張子のプラグインは `plugwith info` で情報を表示できます。
+CLAP ライブラリは 1 ファイルに複数のプラグインを含められるため、その場合は
+同じパスを持つ項目が複数表示されます。
+
+```console
+$ ./plugwith info /usr/lib/clap/gain.clap
+Path:                   /usr/lib/clap/gain.clap
+Format:                 CLAP 1.2.10
+Name:                   Gain
+Vendor:                 nyarla
+Kind:                   effect
+Unique ID:              jp.nyarla.plugwith.gain
+Version:                1.2.3
+Inputs / outputs:       unknown
+MIDI inputs / outputs:  unknown
+Parameters:             unknown
+Programs:               unknown
+Editor:                 no
+Features:               audio-effect, stereo
+```
+
+現時点では descriptor から読み取れる情報（名前、ベンダー、バージョン、
+features、URL など）だけを表示します。音声ポート数・パラメータ数・
+レイテンシ・state 対応は未実装のため `unknown` になります。
+`plugwith scan` の CLAP 対応（ディレクトリの再帰探索と既定パス）も
+未実装です。
 
 ## JACK クライアント
 
@@ -164,7 +195,10 @@ GUI スレッドで呼び出します。プラグインが `audioMasterSizeWindo
 cmd/plugwith/            スタンドアロン CLI
 cmd/plugwith-jack-client/ JACK クライアント
 host/                    VST2 ホスト側の実装
+host/clap/               CLAP ホスト側の実装（情報表示のみ）
+host/clap/include/clap/  同梱した CLAP ヘッダ（MIT）
 host/testdata/           テスト用の最小ネイティブ VST2 プラグイン（C）
+host/clap/testdata/      テスト用の最小ネイティブ CLAP プラグイン（C）
 ```
 
 `host` パッケージ:
@@ -178,6 +212,19 @@ host/testdata/           テスト用の最小ネイティブ VST2 プラグイ�
 - `Preflight` — ロード前にプラグインらしいファイルかを検証する。
 - `Kind` / `kindOf` — カテゴリと `effFlagsIsSynth` からプラグイン種別を
   判定する。
+
+`host/clap` パッケージ:
+
+- `Probe` / `ProbeWith` — `.clap` 共有ライブラリを `dlopen` し、エントリを
+  初期化して、ファクトリが公開するプラグインの descriptor を `Info` に
+  写像する。1 ファイルに複数プラグインが入る bundled ライブラリでは
+  `[]Info` を返す。
+- `Preflight` — ロード前に ELF 共有ライブラリと `clap_entry` シンボルを
+  検証する。
+- `Info` / `Details` — CLI 表示用の共通情報と、CLAP 固有の descriptor
+  （id、features、URL など）。
+- `Kind` への写像 — features の `instrument` / `audio-effect` / `analyzer`
+  などから `host.Kind` を決める。
 
 ## 設計メモ
 
@@ -200,6 +247,9 @@ host/testdata/           テスト用の最小ネイティブ VST2 プラグイ�
 ## 既知の制限
 
 - `plugwith` は情報表示のみで、音声処理は行いません。
+- CLAP は `plugwith info` のみ対応しています。`plugwith scan` は `.clap`
+  を探索せず、音声処理・パラメータ・GUI・state 保存は未実装です。
+- CLAP の macOS バンドルは未対応です（Linux の `.clap` 共有ライブラリのみ）。
 - `plugwith-jack-client` はパラメータや MIDI プログラムを切り替える独自 UI
   を持ちません。パラメータはプラグインの初期値のままです。操作はプラグイン
   自身のエディタ（`-gui`）に依存します。
@@ -214,7 +264,13 @@ host/testdata/           テスト用の最小ネイティブ VST2 プラグイ�
 
 ## 今後の予定
 
-1. パラメータの設定・プリセット（チャンク）の保存
-2. MIDI プログラム・ベンド情報の扱い
-3. 複数プラグインのチェイン
-4. オフラインレンダリング（WAV 入出力）
+1. CLAP の `scan` 対応と音声ポート・パラメータの収集
+2. パラメータの設定・プリセット（チャンク）の保存
+3. MIDI プログラム・ベンド情報の扱い
+4. 複数プラグインのチェイン
+5. オフラインレンダリング（WAV 入出力）
+
+## ライセンス
+
+CLAP の C ヘッダは MIT ライセンスで、`host/clap/include/clap` に同梱して
+います。全文と著作権表示は `LICENSES/clap/LICENSE` にあります。
