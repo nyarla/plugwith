@@ -19,6 +19,7 @@ import (
 	"syscall"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/gui/x11"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -117,15 +118,15 @@ func runClient(path string, cfg config) error {
 	}
 	defer inst.Close()
 
-	var editor *x11Editor
+	var editor *x11.Editor
 	if cfg.gui {
 		if !inst.Info.HasEditor {
 			return fmt.Errorf("plugin %s does not provide an editor", pluginName(inst.Info))
 		}
-		editor = newX11Editor(inst, logger, cfg.debug)
+		editor = x11.NewEditor(inst, logger, cfg.debug)
 		// Set this before the plugin is resumed so sizeWindow requests made
 		// from the audio thread can not race with a later assignment.
-		inst.Host().SizeWindow = editor.requestSize
+		inst.Host().SizeWindow = editor.RequestSize
 	}
 
 	plan, err := makePortPlan(inst.Info)
@@ -152,7 +153,7 @@ func runClient(path string, cfg config) error {
 		return err
 	}
 	if editor != nil {
-		if err := editor.start(ctx); err != nil {
+		if err := editor.Start(ctx); err != nil {
 			return err
 		}
 		defer editor.Close()

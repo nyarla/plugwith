@@ -196,6 +196,7 @@ cmd/plugwith/             スタンドアロン CLI のエントリポイント
 cmd/plugwith-jack-client/ JACK クライアントのエントリポイント
 runtime/standalone/       スタンドアロン CLI の実装
 runtime/jack/             JACK クライアントの実装
+gui/x11/                  X11 ウィンドウと VST2 エディタの実装
 format/vst2/             VST2 ホスト側の実装
 format/clap/             CLAP ホスト側の実装（情報表示のみ）
 host/                    プラグイン形式に依存しない共通語彙（`Kind`）
@@ -215,7 +216,14 @@ format/clap/testdata/    テスト用の最小ネイティブ CLAP プラグイ�
 `runtime/jack` パッケージ:
 
 - `Main` / `Run` — JACK クライアントの起動、ポート構成、VST2 音声処理、
-  MIDI 変換、X11 エディタを実装する。
+  MIDI 変換を実装する。X11 エディタは `gui/x11` を利用する。
+
+`gui/x11` パッケージ:
+
+- `Editor` — X11 ウィンドウを作成し、VST2 の `effEditOpen` /
+  `effEditIdle` / `effEditClose` を呼び出す。
+- `NewEditor` / `Start` / `Close` / `Done` — エディタのライフサイクル。
+- `RequestSize` — `audioMasterSizeWindow` によるサイズ変更を X11 へ反映する。
 
 `host` パッケージ:
 
