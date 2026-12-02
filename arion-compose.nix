@@ -49,6 +49,8 @@ in
         gotools
 
         stdenv.cc
+
+        clap
         libjack2
         libjack2.dev
         pkg-config
