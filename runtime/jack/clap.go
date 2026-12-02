@@ -16,6 +16,7 @@ import (
 
 	"github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/gui/x11"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -23,6 +24,11 @@ import (
 // activated with. JACK may grow its buffer without a reactivation; larger
 // blocks are split by clap.Instance.Process.
 const defaultMaxBlock = 8192
+
+// audioStopTimeout bounds how long the main thread waits for the JACK process
+// callback to run stop_processing. If JACK has already stopped calling us there
+// is no audio thread left to make that call.
+const audioStopTimeout = 500 * time.Millisecond
 
 // clapRuntime owns the JACK client and the CLAP plugin instance.
 type clapRuntime struct {
@@ -52,6 +58,15 @@ type clapRuntime struct {
 
 	done     chan struct{}
 	doneOnce sync.Once
+
+	// stopRequested is handled by the process callback, because CLAP requires
+	// start_processing/stop_processing to run on the audio thread. paused
+	// prevents the callback from restarting processing while the main thread
+	// deactivates or reactivates the plugin.
+	stopMu        sync.Mutex
+	stopDone      chan struct{}
+	stopRequested atomic.Bool
+	paused        atomic.Bool
 
 	sampleRate  int
 	maxFrames   int
@@ -93,8 +108,8 @@ func runCLAPClient(path string, cfg config) error {
 	}
 	defer inst.Close()
 
-	if cfg.gui {
-		return errors.New("CLAP plugin editors are not supported yet")
+	if cfg.gui && !inst.HasGUI() {
+		return fmt.Errorf("plugin %s does not provide a CLAP GUI", clapPluginName(inst.Info))
 	}
 
 	plan, err := makeCLAPPortPlan(inst.AudioInputs(), inst.AudioOutputs(), inst.NoteInputs(), inst.NoteOutputs())
@@ -117,6 +132,67 @@ func runCLAPClient(path string, cfg config) error {
 		return err
 	}
 
+	var editor *x11.CLAPEditor
+	var editorStarted time.Time
+	triedFloating := false
+	openEditor := func(floating, embedded bool) error {
+		if editor != nil {
+			editor.Close()
+			editor = nil
+		}
+		e := x11.NewCLAPEditor(inst, logger, cfg.debug)
+		e.SetFloating(floating)
+		e.SetEmbedded(embedded)
+		if err := e.Start(); err != nil {
+			return err
+		}
+		editor = e
+		editorStarted = time.Now()
+		return nil
+	}
+	if cfg.gui {
+		if cfg.guiFloating && cfg.guiEmbedded {
+			return errors.New("-gui-floating and -gui-embedded cannot be used together")
+		}
+		if cfg.guiFloating && !inst.GUISupported(clap.GUIApiX11, true) {
+			return fmt.Errorf("plugin %s does not support a floating X11 GUI", clapPluginName(inst.Info))
+		}
+		floating := cfg.guiFloating
+		if !floating && !cfg.guiEmbedded && waylandSession() && inst.GUISupported(clap.GUIApiX11, true) {
+			// Embedded X11 windows are unreliable under Xwayland: the host
+			// window can stay black even though set_parent/show succeeded.
+			logger.Printf("Wayland session detected; using a floating CLAP GUI")
+			floating = true
+		}
+		if err := openEditor(floating, cfg.guiEmbedded); err != nil {
+			// Plugins differ in which CLAP GUI mode their toolkit actually
+			// supports. Try the other advertised mode once before giving up.
+			if !cfg.guiFloating && !cfg.guiEmbedded {
+				alternateFloating := !floating
+				if inst.GUISupported(clap.GUIApiX11, alternateFloating) {
+					mode := "embedded"
+					if alternateFloating {
+						mode = "floating"
+					}
+					logger.Printf("CLAP GUI failed to open: %v; retrying as %s", err, mode)
+					if retryErr := openEditor(alternateFloating, !alternateFloating); retryErr != nil {
+						return retryErr
+					}
+				} else {
+					return err
+				}
+			} else {
+				return err
+			}
+		}
+		// Close the GUI before the plugin is deactivated and destroyed.
+		defer func() {
+			if editor != nil {
+				editor.Close()
+			}
+		}()
+	}
+
 	fmt.Printf("Plugin: %s (%s)\n", clapPluginName(inst.Info), inst.Info.Kind)
 	if vendor := inst.Info.Vendor; vendor != "" {
 		fmt.Printf("Vendor: %s\n", vendor)
@@ -124,11 +200,14 @@ func runCLAPClient(path string, cfg config) error {
 	fmt.Printf("Format: %s\n", clap.Format)
 	fmt.Printf("Client: %s\n", client.GetName())
 	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
+	if editor != nil {
+		fmt.Println("Editor: X11 window opened")
+	}
 	logger.Printf("active; press Ctrl-C to quit")
 
-	// Service host requests and deferred sample rate changes on the main
-	// thread, which is the thread the plugin was created on.
-	ticker := time.NewTicker(20 * time.Millisecond)
+	// Service host requests, deferred sample rate changes and the plugin GUI
+	// on the main thread, which is the thread the plugin was created on.
+	ticker := time.NewTicker(16 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
@@ -141,6 +220,37 @@ func runCLAPClient(path string, cfg config) error {
 			return nil
 		case <-ticker.C:
 			r.service()
+			if editor != nil && !editor.Pump() {
+				// Xwayland sometimes rejects the embedded window setup
+				// immediately. Retry once with a floating window before
+				// giving up on the GUI.
+				if !triedFloating &&
+					!editor.Floating() &&
+					time.Since(editorStarted) < 2*time.Second &&
+					inst.GUISupported(clap.GUIApiX11, true) {
+					triedFloating = true
+					logger.Printf("embedded CLAP GUI closed immediately; retrying as a floating window")
+					if err := openEditor(true, false); err != nil {
+						return err
+					}
+					continue
+				}
+				logger.Printf("editor closed, shutting down")
+				return nil
+			}
+			if editor != nil &&
+				!triedFloating &&
+				!editor.Floating() &&
+				time.Since(editorStarted) > time.Second &&
+				editor.EmbeddedFailed() &&
+				inst.GUISupported(clap.GUIApiX11, true) {
+				triedFloating = true
+				logger.Printf("embedded CLAP GUI has no visible child window; retrying as a floating window")
+				if err := openEditor(true, false); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 	}
 }
@@ -173,10 +283,6 @@ func (r *clapRuntime) start() error {
 	if err := r.inst.Activate(float64(sampleRate), 1, uint32(r.maxFrames)); err != nil {
 		return err
 	}
-	if err := r.inst.StartProcessing(); err != nil {
-		r.inst.Deactivate()
-		return err
-	}
 
 	if code := r.client.SetProcessCallback(r.process); code != 0 {
 		return fmt.Errorf("cannot set the JACK process callback: %w", jacklib.StrError(code))
@@ -197,13 +303,60 @@ func (r *clapRuntime) start() error {
 
 func (r *clapRuntime) stop() {
 	if r.client != nil {
+		r.paused.Store(true)
+		r.mu.Lock()
+		processing := r.inst.IsProcessing()
+		r.mu.Unlock()
+		if processing && !r.stopAudioProcessing(audioStopTimeout) {
+			r.logger.Printf("could not stop CLAP processing on the audio thread before shutdown")
+		}
 		r.client.Close()
 		r.client = nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.inst.StopProcessing()
 	r.inst.Deactivate()
+}
+
+// stopAudioProcessing asks the JACK process callback to call stop_processing.
+// It returns false when no process callback arrived before the timeout.
+func (r *clapRuntime) stopAudioProcessing(timeout time.Duration) bool {
+	r.stopMu.Lock()
+	done := make(chan struct{})
+	r.stopDone = done
+	r.paused.Store(true)
+	r.stopRequested.Store(true)
+	r.stopMu.Unlock()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// finishAudioStop wakes the main thread after stop_processing ran.
+func (r *clapRuntime) finishAudioStop() {
+	r.stopMu.Lock()
+	done := r.stopDone
+	r.stopDone = nil
+	if done != nil {
+		close(done)
+	}
+	r.stopMu.Unlock()
+}
+
+// cancelAudioStop clears a stop request that timed out. The plugin is left in
+// its current state; no main-thread stop_processing is attempted.
+func (r *clapRuntime) cancelAudioStop() {
+	r.stopMu.Lock()
+	r.stopDone = nil
+	r.stopRequested.Store(false)
+	r.paused.Store(false)
+	r.stopMu.Unlock()
 }
 
 func (r *clapRuntime) signalDone() {
@@ -251,8 +404,21 @@ func (r *clapRuntime) registerPorts() error {
 // process is the JACK realtime callback. Plugin calls and buffer changes are
 // serialized by the mutex.
 func (r *clapRuntime) process(nframes uint32) int {
+	// start_processing and stop_processing are called from this callback too,
+	// so mark the whole callback as the plugin's audio thread.
+	leaveAudioThread := r.inst.EnterAudioThread()
+	defer leaveAudioThread()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	if r.paused.Load() {
+		if r.stopRequested.Swap(false) {
+			r.inst.StopProcessing()
+			r.finishAudioStop()
+		}
+		return 0
+	}
 
 	frames := int(nframes)
 	if frames <= 0 {
@@ -364,6 +530,9 @@ func (r *clapRuntime) sampleRateChanged(sampleRate uint32) int {
 // service runs on the main thread. It answers host callbacks and applies
 // deferred activation changes.
 func (r *clapRuntime) service() {
+	// GUI toolkits (notably DPF/DGL) drive their UI from clap.timer-support.
+	r.inst.FireTimers()
+
 	requests := r.inst.TakeRequests()
 	if requests.Callback {
 		r.inst.OnMainThread()
@@ -385,21 +554,27 @@ func (r *clapRuntime) reactivate(sampleRate int) {
 	if sampleRate <= 0 {
 		return
 	}
+	r.paused.Store(true)
+	r.mu.Lock()
+	processing := r.inst.IsProcessing()
+	r.mu.Unlock()
+	if processing && !r.stopAudioProcessing(audioStopTimeout) {
+		r.logger.Printf("cannot stop CLAP processing on the audio thread; deferring reactivation")
+		r.cancelAudioStop()
+		return
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.inst.StopProcessing()
 	r.inst.Deactivate()
 	if err := r.inst.Activate(float64(sampleRate), 1, uint32(r.maxFrames)); err != nil {
 		r.logger.Printf("cannot reactivate the CLAP plugin: %v", err)
-		return
-	}
-	if err := r.inst.StartProcessing(); err != nil {
-		r.logger.Printf("cannot restart CLAP processing: %v", err)
-		r.inst.Deactivate()
+		r.paused.Store(false)
 		return
 	}
 	r.sampleRate = sampleRate
+	r.paused.Store(false)
 }
 
 func (r *clapRuntime) ensureBuffersLocked(frames int) {
@@ -480,6 +655,12 @@ func clapChannelCount(ports []clap.AudioPort) int {
 		total += port.ChannelCount
 	}
 	return total
+}
+
+// waylandSession reports whether the process runs in a Wayland session and
+// X11 access goes through Xwayland.
+func waylandSession() bool {
+	return os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("XDG_SESSION_TYPE") == "wayland"
 }
 
 func clapPluginName(info *clap.Info) string {

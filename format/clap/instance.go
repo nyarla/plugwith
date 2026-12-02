@@ -148,6 +148,8 @@ type Instance struct {
 	steadyTime int64
 	debug      func(string)
 
+	guiCreated bool
+
 	mu     sync.Mutex
 	closed bool
 }
@@ -220,6 +222,7 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 		return nil, err
 	}
 	debug("clap plugin created: %s", info.Details.ID)
+	inst.Info.HasEditor = inst.HasGUI()
 
 	inst.scanPorts()
 	inst.inChannels = channelCount(inst.audioInputs)
@@ -430,7 +433,12 @@ func (i *Instance) deactivateLocked() {
 		return
 	}
 	if i.processing {
-		C.pw_plugin_stop_processing(i.plugin)
+		// stop_processing is an audio-thread method. Normal shutdown stops
+		// it from the JACK callback; when the audio thread is already gone
+		// there is no safe place left to call it, so only clear our state.
+		if C.pw_audio_thread_is_active() != 0 {
+			C.pw_plugin_stop_processing(i.plugin)
+		}
 		i.processing = false
 	}
 	if i.activated {
@@ -440,7 +448,17 @@ func (i *Instance) deactivateLocked() {
 	i.freeBuffers()
 }
 
-// StartProcessing tells the plugin that processing is about to begin.
+// IsProcessing reports whether start_processing has been called and
+// stop_processing has not.
+func (i *Instance) IsProcessing() bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.processing
+}
+
+// StartProcessing tells the plugin that processing is about to begin. The
+// CLAP specification requires this on the audio thread; Process also calls it
+// automatically on the first process cycle.
 func (i *Instance) StartProcessing() error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -464,7 +482,8 @@ func (i *Instance) startProcessingLocked() error {
 	return nil
 }
 
-// StopProcessing tells the plugin that processing has stopped.
+// StopProcessing tells the plugin that processing has stopped. The CLAP
+// specification requires this on the audio thread.
 func (i *Instance) StopProcessing() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -514,8 +533,15 @@ func (i *Instance) Process(frame ProcessFrame) (ProcessResult, error) {
 	if i.plugin == nil || i.closed {
 		return ProcessResult{}, errors.New("clap plugin is closed")
 	}
-	if !i.activated || !i.processing {
-		return ProcessResult{}, errors.New("clap plugin is not processing")
+	if !i.activated {
+		return ProcessResult{}, errors.New("clap plugin is not active")
+	}
+	if !i.processing {
+		// start_processing is an audio-thread call. The JACK process
+		// callback is the first safe place to make it.
+		if err := i.startProcessingLocked(); err != nil {
+			return ProcessResult{}, err
+		}
 	}
 	if frame.Frames <= 0 {
 		return ProcessResult{}, nil
@@ -630,6 +656,11 @@ func (i *Instance) Close() error {
 	i.closed = true
 
 	i.deactivateLocked()
+
+	if i.guiCreated && i.plugin != nil {
+		C.pw_gui_destroy(i.plugin)
+		i.guiCreated = false
+	}
 
 	if i.inEvents != nil {
 		i.inEvents.free()

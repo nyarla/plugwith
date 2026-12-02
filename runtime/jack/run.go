@@ -9,7 +9,7 @@
 // its audio and note port extensions. Instruments get a MIDI input port and
 // effects get the audio ports the plugin declares; plugins that can exchange
 // MIDI events with their host get the matching MIDI ports as well. With -gui,
-// a VST2 plugin editor is shown in an X11 window.
+// a VST2 or CLAP plugin editor is shown in an X11 window.
 package jack
 
 import (
@@ -43,7 +43,9 @@ Usage:
 Options:
   -name <name>       JACK client name (default: the plugin name)
   -plugin-id <id>    select a plugin inside a bundled CLAP library
-  -gui               show a VST2 plugin editor in an X11 window
+  -gui               show the plugin editor in an X11 window
+  -gui-floating      use a floating CLAP GUI instead of an embedded one
+  -gui-embedded      force an embedded CLAP GUI
   -debug             print plugin calls and host callbacks
   -version           print the version
   -h, -help          print this message
@@ -64,11 +66,13 @@ host. Connect the ports with a JACK patchbay or with jack_connect(1).
 `
 
 type config struct {
-	name     string
-	pluginID string
-	gui      bool
-	debug    bool
-	version  bool
+	name        string
+	pluginID    string
+	gui         bool
+	guiFloating bool
+	guiEmbedded bool
+	debug       bool
+	version     bool
 }
 
 // Main runs the JACK client CLI and returns the process exit code.
@@ -88,6 +92,8 @@ func Run(args []string) error {
 	fs.StringVar(&cfg.name, "name", "", "JACK client name")
 	fs.StringVar(&cfg.pluginID, "plugin-id", "", "select a plugin inside a bundled CLAP library")
 	fs.BoolVar(&cfg.gui, "gui", false, "show the plugin editor in an X11 window")
+	fs.BoolVar(&cfg.guiFloating, "gui-floating", false, "use a floating CLAP GUI")
+	fs.BoolVar(&cfg.guiEmbedded, "gui-embedded", false, "force an embedded CLAP GUI")
 	fs.BoolVar(&cfg.debug, "debug", false, "log plugin dispatches and host callbacks")
 	fs.BoolVar(&cfg.version, "version", false, "print the version")
 	if err := fs.Parse(args); err != nil {

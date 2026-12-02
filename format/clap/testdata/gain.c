@@ -19,6 +19,10 @@
 #include "clap/factory/plugin-factory.h"
 #include "clap/ext/audio-ports.h"
 #include "clap/ext/note-ports.h"
+#include "clap/ext/gui.h"
+#ifdef PLUGWITH_TIMER
+#include "clap/ext/timer-support.h"
+#endif
 
 static const char *const features[] = {
 	"audio-effect",
@@ -39,11 +43,21 @@ static const clap_plugin_descriptor_t descriptor = {
 typedef struct gain_plugin {
 	clap_plugin_t plugin;
 	const clap_host_t *host;
+#ifdef PLUGWITH_TIMER
+	clap_id timer_id;
+#endif
 } gain_plugin;
 
 static const clap_plugin_audio_ports_t gain_audio_ports;
+#ifdef PLUGWITH_TIMER
+static const clap_plugin_timer_support_t gain_timer;
+static int gain_timer_ticks;
+#endif
 #ifdef PLUGWITH_NOTE_PORTS
 static const clap_plugin_note_ports_t gain_note_ports;
+#endif
+#ifdef PLUGWITH_GUI
+static const clap_plugin_gui_t gain_gui;
 #endif
 
 static gain_plugin *gain_of(const clap_plugin_t *plugin) {
@@ -51,11 +65,29 @@ static gain_plugin *gain_of(const clap_plugin_t *plugin) {
 }
 
 static bool gain_init(const clap_plugin_t *plugin) {
+#ifdef PLUGWITH_TIMER
+	gain_plugin *instance = gain_of(plugin);
+	const clap_host_timer_support_t *timer =
+		(const clap_host_timer_support_t *)instance->host->get_extension(
+			instance->host, CLAP_EXT_TIMER_SUPPORT);
+	return timer != NULL && timer->register_timer != NULL &&
+	       timer->register_timer(instance->host, 1, &instance->timer_id);
+#else
 	(void)plugin;
 	return true;
+#endif
 }
 
 static void gain_destroy(const clap_plugin_t *plugin) {
+#ifdef PLUGWITH_TIMER
+	gain_plugin *instance = gain_of(plugin);
+	const clap_host_timer_support_t *timer =
+		(const clap_host_timer_support_t *)instance->host->get_extension(
+			instance->host, CLAP_EXT_TIMER_SUPPORT);
+	if (timer != NULL && timer->unregister_timer != NULL && instance->timer_id != 0) {
+		timer->unregister_timer(instance->host, instance->timer_id);
+	}
+#endif
 	free(gain_of(plugin));
 }
 
@@ -103,6 +135,13 @@ static clap_process_status gain_process(const clap_plugin_t *plugin,
 		}
 	}
 
+#ifdef PLUGWITH_TIMER
+	if (out_count > 0 && process->audio_outputs[0].data32 != NULL &&
+	    process->audio_outputs[0].data32[0] != NULL && frames > 0) {
+		process->audio_outputs[0].data32[0][0] = (float)gain_timer_ticks;
+	}
+#endif
+
 	if (process->in_events != NULL && process->out_events != NULL) {
 		uint32_t count = process->in_events->size(process->in_events);
 		for (uint32_t i = 0; i < count; i++) {
@@ -120,9 +159,19 @@ static const void *gain_get_extension(const clap_plugin_t *plugin, const char *i
 	if (strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) {
 		return &gain_audio_ports;
 	}
+#ifdef PLUGWITH_TIMER
+	if (strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) {
+		return &gain_timer;
+	}
+#endif
 #ifdef PLUGWITH_NOTE_PORTS
 	if (strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) {
 		return &gain_note_ports;
+	}
+#endif
+#ifdef PLUGWITH_GUI
+	if (strcmp(id, CLAP_EXT_GUI) == 0) {
+		return &gain_gui;
 	}
 #endif
 	return NULL;
@@ -179,6 +228,120 @@ static bool gain_note_ports_get(const clap_plugin_t *plugin, uint32_t index,
 static const clap_plugin_note_ports_t gain_note_ports = {
 	.count = gain_note_ports_count,
 	.get = gain_note_ports_get,
+};
+#endif
+
+
+#ifdef PLUGWITH_GUI
+static bool gain_gui_is_api_supported(const clap_plugin_t *plugin, const char *api,
+                                      bool is_floating) {
+	(void)plugin;
+	(void)is_floating;
+	return api != NULL && strcmp(api, CLAP_WINDOW_API_X11) == 0;
+}
+
+static bool gain_gui_create(const clap_plugin_t *plugin, const char *api, bool is_floating) {
+	(void)plugin;
+	(void)is_floating;
+	return api != NULL && strcmp(api, CLAP_WINDOW_API_X11) == 0;
+}
+
+static void gain_gui_destroy(const clap_plugin_t *plugin) { (void)plugin; }
+
+static bool gain_gui_get_size(const clap_plugin_t *plugin, uint32_t *width,
+                              uint32_t *height) {
+	(void)plugin;
+	if (width == NULL || height == NULL) {
+		return false;
+	}
+	*width = 320;
+	*height = 240;
+	return true;
+}
+
+static bool gain_gui_can_resize(const clap_plugin_t *plugin) {
+	(void)plugin;
+	return true;
+}
+
+static bool gain_gui_adjust_size(const clap_plugin_t *plugin, uint32_t *width,
+                                 uint32_t *height) {
+	(void)plugin;
+	if (width == NULL || height == NULL) {
+		return false;
+	}
+	if (*width < 100) {
+		*width = 100;
+	}
+	if (*height < 80) {
+		*height = 80;
+	}
+	return true;
+}
+
+static bool gain_gui_set_size(const clap_plugin_t *plugin, uint32_t width,
+                              uint32_t height) {
+	(void)plugin;
+	return width > 0 && height > 0;
+}
+
+static bool gain_gui_set_parent(const clap_plugin_t *plugin, const clap_window_t *window) {
+	(void)plugin;
+	return window != NULL && window->api != NULL &&
+	       strcmp(window->api, CLAP_WINDOW_API_X11) == 0 && window->x11 != 0;
+}
+
+static bool gain_gui_set_transient(const clap_plugin_t *plugin,
+                                   const clap_window_t *window) {
+	return gain_gui_set_parent(plugin, window);
+}
+
+static bool gain_gui_show(const clap_plugin_t *plugin) {
+	gain_plugin *instance = gain_of(plugin);
+	const clap_host_t *host = instance->host;
+	if (host != NULL) {
+		const clap_host_gui_t *gui = host->get_extension(host, CLAP_EXT_GUI);
+		if (gui == NULL || gui->resize_hints_changed == NULL) {
+			return false;
+		}
+		// DPF calls this whenever it creates its UI.
+		gui->resize_hints_changed(host);
+		if (gui->request_resize != NULL) {
+			gui->request_resize(host, 640, 480);
+		}
+	}
+	return true;
+}
+
+static bool gain_gui_hide(const clap_plugin_t *plugin) {
+	(void)plugin;
+	return true;
+}
+
+static const clap_plugin_gui_t gain_gui = {
+	.is_api_supported = gain_gui_is_api_supported,
+	.create = gain_gui_create,
+	.destroy = gain_gui_destroy,
+	.get_size = gain_gui_get_size,
+	.can_resize = gain_gui_can_resize,
+	.adjust_size = gain_gui_adjust_size,
+	.set_size = gain_gui_set_size,
+	.set_parent = gain_gui_set_parent,
+	.set_transient = gain_gui_set_transient,
+	.show = gain_gui_show,
+	.hide = gain_gui_hide,
+};
+#endif
+
+#ifdef PLUGWITH_TIMER
+static void gain_on_timer(const clap_plugin_t *plugin, clap_id timer_id) {
+	(void)plugin;
+	(void)timer_id;
+	gain_timer_ticks++;
+}
+
+static const clap_plugin_timer_support_t gain_timer = {
+	.on_timer = gain_on_timer,
 };
 #endif
 

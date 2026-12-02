@@ -140,3 +140,8 @@ JACK サーバを必要とする結合テストは追加していない。`jackd
 2. CLAP のパラメータ、state、レイテンシ、GUI を実装する。
 3. `clap.note-ports` の方言に応じた `clap_event_note` 変換。
 4. `plugwith info` で audio-ports / note-ports を表示する。
+
+## 追記
+
+CLAP の GUI（`clap.gui`）は `docs/logs/2026-12-02_clap-jack-client-gui.md`
+で対応した。この文書の「GUI 未対応」は初回コミット時点の制限である。

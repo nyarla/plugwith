@@ -131,7 +131,9 @@ plugwith-jack-client: active; press Ctrl-C to quit
 | --- | --- |
 | `-name <name>` | JACK クライアント名（既定: プラグイン名） |
 | `-plugin-id <id>` | bundled CLAP ライブラリ内のプラグインを選択する |
-| `-gui` | VST2 プラグインのエディタを X11 ウィンドウで表示する（CLAP は未対応） |
+| `-gui` | プラグインのエディタを X11 ウィンドウで表示する（VST2 / CLAP） |
+| `-gui-floating` | CLAP GUI を埋め込みではなくフローティングで表示する |
+| `-gui-embedded` | CLAP GUI を強制的に埋め込みで表示する |
 | `-debug` | プラグインへの呼び出しとホストコールバックを表示する |
 | `-version` | バージョンを表示する |
 
@@ -175,8 +177,10 @@ float64 を使います。
 
 CLAP では JACK のバッファサイズ以上（最低 8192 フレーム）を最大ブロック
 サイズとして activate します。JACK 側でバッファが大きくなった場合は
-1 回の JACK サイクルを複数の `process` 呼び出しに分割します。サンプル
-レートが変わったときはメインスレッドで deactivate / activate し直します。
+1 回の JACK サイクルを複数の `process` 呼び出しに分割します。CLAP の
+`start_processing` / `stop_processing` は JACK の process コールバック
+（オーディオスレッド）で呼び、サンプルレートが変わったときは停止完了後に
+メインスレッドで deactivate / activate し直します。
 
 ### X11 GUI
 
@@ -198,8 +202,36 @@ GUI スレッドで呼び出します。プラグインが `audioMasterSizeWindo
 クライアントも終了します。
 
 `-gui` は `DISPLAY` が設定された X11 環境で使用してください。プラグインが
-エディタを持たない場合はエラーになります。CLAP の `clap.gui` 拡張には
-まだ対応しておらず、`-gui` を指定するとエラーになります。
+エディタを持たない場合はエラーになります。
+
+CLAP では `clap.gui` 拡張の X11 API を使います。プラグインが
+`get_preferred_api` でモードを指定していればそれに従い、指定がなければ
+埋め込み（`is_floating=false`）を試します。Wayland セッション
+（`WAYLAND_DISPLAY` または `XDG_SESSION_TYPE=wayland`）では Xwayland の
+埋め込みが真っ黒になることがあるため、フローティングに対応していれば
+フローティングを使います。
+
+埋め込み GUI が直後に閉じられた場合や、子ウィンドウが表示されていない
+場合は、一度だけフローティングで再試行します。最初からフローティングを
+使う場合は `-gui-floating` を指定してください。ウィンドウのリサイズは、
+プラグインが `can_resize` を返す場合は X11 のウィンドウ操作に追従し、
+プラグインからの `request_resize` も反映します。`clap_host_gui` の
+`request_show` / `request_hide` / `closed` も処理します。
+
+古い `clap-juce-extensions` を使うプラグイン（Odin2 など）は、
+`clap_plugin_gui.show()` を実装せず常に false を返します。この場合でも
+`set_parent` の時点でプラグインの X11 子ウィンドウが作られていれば、
+ホストは表示を継続します。子ウィンドウも作られない場合だけエラーにします。
+
+CLAP のホスト拡張として `clap.timer-support` と `clap.thread-check` を
+公開します。`clap-juce-extensions`（JUCE ベース）と DPF/DGL ベースの GUI は
+ホストのタイマーで GUI のイベントループを回すため、timer-support が無いと
+ウィンドウが黒いまま操作できません。
+ホストはプラグインの X11 子ウィンドウをマップし、入力フォーカスを
+プラグインへ移し、XEMBED の FOCUS_IN / WINDOW_ACTIVATE を送ります。
+プラグインのウィンドウをホスト側で消去・再描画することはしません。
+埋め込み GUI の起動に失敗した場合は、プラグインが対応していれば
+フローティング GUI で一度だけ再試行します。
 
 ## 構成
 
@@ -210,7 +242,7 @@ runtime/standalone/       スタンドアロン CLI の実装
 runtime/jack/             JACK クライアントの実装
 gui/x11/                  X11 ウィンドウと VST2 エディタの実装
 format/vst2/             VST2 ホスト側の実装
-format/clap/             CLAP ホスト側の実装（情報表示と音声処理）
+format/clap/             CLAP ホスト側の実装（情報表示・音声処理・GUI ホスト）
 host/                    プラグイン形式に依存しない共通語彙（`Kind`）
 include/clap/            同梱した CLAP ヘッダ（MIT）
 format/vst2/testdata/    テスト用の最小ネイティブ VST2 プラグイン（C）
@@ -236,8 +268,10 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 
 - `Editor` — X11 ウィンドウを作成し、VST2 の `effEditOpen` /
   `effEditIdle` / `effEditClose` を呼び出す。
-- `NewEditor` / `Start` / `Close` / `Done` — エディタのライフサイクル。
+- `NewEditor` / `Start` / `Close` / `Done` — VST2 エディタのライフサイクル。
 - `RequestSize` — `audioMasterSizeWindow` によるサイズ変更を X11 へ反映する。
+- `CLAPEditor` / `NewCLAPEditor` / `Start` / `Pump` / `Close` — `clap.gui` の
+  埋め込み・フローティングウィンドウをメインスレッドで動かす。
 
 `host` パッケージ:
 
@@ -299,9 +333,16 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - `plugwith-jack-client` はパラメータや MIDI プログラムを切り替える独自 UI
   を持ちません。パラメータはプラグインの初期値のままです。操作はプラグイン
   自身のエディタ（VST2 の `-gui`）に依存します。
-- CLAP の GUI（`clap.gui`）、state、パラメータ、レイテンシには未対応です。
-  CLAP の MIDI 入力は `clap_event_midi` を使うため、MIDI 方言のみに対応する
-  プラグインが対象です。`clap_event_note` への変換は行いません。
+- CLAP の state、パラメータ、レイテンシには未対応です。CLAP の MIDI 入力は
+  `clap_event_midi` を使うため、MIDI 方言のみに対応するプラグインが対象です。
+  `clap_event_note` への変換は行いません。
+- CLAP の GUI は X11 のみ対応です。`clap.gui` のリサイズヒントと、
+  Wayland ネイティブのウィンドウには対応していません。Xwayland では
+  フローティング GUI を既定にします。古い `clap-juce-extensions` は
+  `show()` が false を返すため、子ウィンドウが存在する場合は表示を継続します。
+  Xwayland の埋め込みウィンドウは、プラグインの描画方式によっては
+  正しく表示できないことがあります。その場合は `-gui-floating` を
+  指定してください（プラグインがフローティングに対応している必要があります）。
 - CLAP の `host.request_restart` / `request_process` は要求として記録し、
   `request_restart` だけメインスレッドで deactivate / activate します。
   `request_process` はログのみで、処理状態は変更しません。
@@ -320,9 +361,10 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 2. CLAP の `scan` 対応、パラメータ・レイテンシ・state の収集
 3. パラメータの設定・プリセット（チャンク）の保存
 4. MIDI プログラム・ベンド情報の扱い
-5. CLAP の GUI（`clap.gui`）対応
-6. 複数プラグインのチェイン
-7. オフラインレンダリング（WAV 入出力）
+5. CLAP の state・パラメータ・レイテンシ対応
+6. CLAP GUI のスケーリングとリサイズヒント対応
+7. 複数プラグインのチェイン
+8. オフラインレンダリング（WAV 入出力）
 
 ## ライセンス
 

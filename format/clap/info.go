@@ -63,7 +63,9 @@ type Info struct {
 	MIDIOutputChannels *int `json:"midiOutputChannels,omitempty"`
 	NumParams          *int `json:"numParams,omitempty"`
 	NumPrograms        *int `json:"numPrograms,omitempty"`
-	HasEditor          bool `json:"hasEditor"`
+	// HasEditor is filled by Open; Probe cannot know it without creating an
+	// instance.
+	HasEditor bool `json:"hasEditor"`
 
 	Details Details `json:"details"`
 }

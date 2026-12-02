@@ -9,6 +9,13 @@
 #include "clap/factory/plugin-factory.h"
 #include "clap/ext/audio-ports.h"
 #include "clap/ext/note-ports.h"
+#include "clap/ext/gui.h"
+#include "clap/ext/timer-support.h"
+#include "clap/ext/thread-check.h"
+#include "clap/ext/params.h"
+#include "clap/ext/state.h"
+#include "clap/ext/latency.h"
+#include "clap/ext/tail.h"
 
 // The functions below are the C side of the package. CLAP exposes its API
 // through function pointer tables, which Go can not call directly, so every
@@ -53,6 +60,25 @@ int pw_host_take_restart(pw_host *host);
 int pw_host_take_process(pw_host *host);
 int pw_host_take_callback(pw_host *host);
 
+// GUI host requests. request_resize stores the size and returns true when it
+// is plausible; the GUI event loop applies it later.
+int pw_host_take_gui_resize(pw_host *host, uint32_t *width, uint32_t *height);
+int pw_host_take_gui_show(pw_host *host);
+int pw_host_take_gui_hide(pw_host *host);
+int pw_host_take_gui_closed(pw_host *host, bool *was_destroyed);
+
+// Host timers. Plugins register periodic timers from the main thread; the
+// host calls pw_plugin_on_timer for each due timer from its main loop.
+#define PW_MAX_HOST_TIMERS 16
+int pw_host_take_due_timers(pw_host *host, uint32_t *ids, int max);
+
+// Audio-thread marker used by clap.thread-check. The JACK process callback
+// enters this around the plugin calls; stop_processing is also called from
+// that callback, not from the host main thread.
+int pw_audio_thread_enter(void);
+void pw_audio_thread_leave(int previous);
+int pw_audio_thread_is_active(void);
+
 const clap_plugin_t *pw_factory_create_plugin(const clap_plugin_factory_t *factory,
                                              const clap_host_t *host,
                                              const char *plugin_id);
@@ -67,6 +93,7 @@ void pw_plugin_stop_processing(const clap_plugin_t *plugin);
 void pw_plugin_reset(const clap_plugin_t *plugin);
 const void *pw_plugin_get_extension(const clap_plugin_t *plugin, const char *id);
 void pw_plugin_on_main_thread(const clap_plugin_t *plugin);
+void pw_plugin_on_timer(const clap_plugin_t *plugin, uint32_t timer_id);
 
 uint32_t pw_audio_ports_count(const clap_plugin_t *plugin, bool is_input);
 bool pw_audio_ports_get(const clap_plugin_t *plugin, uint32_t index, bool is_input,
@@ -75,6 +102,24 @@ uint32_t pw_note_ports_count(const clap_plugin_t *plugin, bool is_input);
 bool pw_note_ports_get(const clap_plugin_t *plugin, uint32_t index, bool is_input,
                        clap_note_port_info_t *info);
 const char *pw_string_or_null(const char *value);
+
+// GUI extension. The caller passes the windowing API string ("x11") and an
+// X11 window id where applicable.
+int pw_gui_available(const clap_plugin_t *plugin);
+bool pw_gui_get_preferred_api(const clap_plugin_t *plugin, const char **api, bool *is_floating);
+bool pw_gui_is_api_supported(const clap_plugin_t *plugin, const char *api, bool is_floating);
+bool pw_gui_create(const clap_plugin_t *plugin, const char *api, bool is_floating);
+void pw_gui_destroy(const clap_plugin_t *plugin);
+bool pw_gui_set_scale(const clap_plugin_t *plugin, double scale);
+bool pw_gui_get_size(const clap_plugin_t *plugin, uint32_t *width, uint32_t *height);
+bool pw_gui_can_resize(const clap_plugin_t *plugin);
+bool pw_gui_adjust_size(const clap_plugin_t *plugin, uint32_t *width, uint32_t *height);
+bool pw_gui_set_size(const clap_plugin_t *plugin, uint32_t width, uint32_t height);
+bool pw_gui_set_parent(const clap_plugin_t *plugin, const char *api, clap_xwnd window);
+bool pw_gui_set_transient(const clap_plugin_t *plugin, const char *api, clap_xwnd window);
+void pw_gui_suggest_title(const clap_plugin_t *plugin, const char *title);
+bool pw_gui_show(const clap_plugin_t *plugin);
+bool pw_gui_hide(const clap_plugin_t *plugin);
 
 // pw_event_list is a fixed capacity list of deep copied CLAP events. It is
 // used both as the input event list handed to the plugin and as the sink the
