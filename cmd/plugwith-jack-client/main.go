@@ -18,7 +18,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/nyarla/plugwith/host"
+	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/xthexder/go-jack"
 )
 
@@ -94,12 +94,12 @@ func runClient(path string, cfg config) error {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	opts := host.Options{
+	opts := vst2host.Options{
 		// The final MIDI port plan is known only after the plugin has been
 		// opened, but many plugins ask the host about MIDI in effOpen. Tell
 		// them yes while loading; start() narrows this to the ports that
 		// were actually created.
-		ConfigureHost: func(h *host.Host) {
+		ConfigureHost: func(h *vst2host.Host) {
 			h.SendEvents = true
 			h.ReceiveEvents = true
 		},
@@ -107,7 +107,7 @@ func runClient(path string, cfg config) error {
 	if cfg.debug {
 		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
 	}
-	inst, err := host.Open(path, opts)
+	inst, err := vst2host.Open(path, opts)
 	if err != nil {
 		return err
 	}
@@ -180,14 +180,14 @@ func runClient(path string, cfg config) error {
 	return nil
 }
 
-func pluginName(info *host.Info) string {
+func pluginName(info *vst2host.Info) string {
 	if info.PluginName != "" {
 		return info.PluginName
 	}
 	return info.FileName
 }
 
-func clientName(requested string, info *host.Info) string {
+func clientName(requested string, info *vst2host.Info) string {
 	name := requested
 	if name == "" {
 		name = info.PluginName

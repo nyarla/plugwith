@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/nyarla/plugwith/host"
+	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/xthexder/go-jack"
 	"pipelined.dev/audio/vst2"
 	"pipelined.dev/signal"
@@ -25,7 +25,7 @@ const (
 // between JACK and the plugin.
 type runtime struct {
 	plugin *vst2.Plugin
-	host   *host.Host
+	host   *vst2host.Host
 	plan   portPlan
 	client *jack.Client
 	logger *log.Logger
@@ -59,7 +59,7 @@ type runtime struct {
 	sizeWarning atomic.Bool
 }
 
-func newRuntime(inst *host.Instance, plan portPlan, client *jack.Client, logger *log.Logger) (*runtime, error) {
+func newRuntime(inst *vst2host.Instance, plan portPlan, client *jack.Client, logger *log.Logger) (*runtime, error) {
 	mode, err := chooseProcessMode(inst.Info)
 	if err != nil {
 		return nil, err
@@ -77,7 +77,7 @@ func newRuntime(inst *host.Instance, plan portPlan, client *jack.Client, logger 
 	}, nil
 }
 
-func chooseProcessMode(info *host.Info) (processMode, error) {
+func chooseProcessMode(info *vst2host.Info) (processMode, error) {
 	if info.FloatProcessing {
 		return processFloat, nil
 	}
@@ -178,10 +178,10 @@ func (r *runtime) registerPorts() error {
 
 func (r *runtime) configureLocked(sampleRate, bufferSize int) {
 	if sampleRate <= 0 {
-		sampleRate = int(host.DefaultSampleRate)
+		sampleRate = int(vst2host.DefaultSampleRate)
 	}
 	if bufferSize <= 0 {
-		bufferSize = host.DefaultBufferSize
+		bufferSize = vst2host.DefaultBufferSize
 	}
 	r.host.SampleRate = signal.Frequency(sampleRate)
 	r.host.BufferSize = bufferSize

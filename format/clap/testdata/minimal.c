@@ -1,12 +1,12 @@
 /*
- * A minimal native CLAP plugin library used by the host/clap tests.
+ * A minimal native CLAP plugin library used by the format/clap tests.
  *
  * It exposes a single plugin descriptor and no audio processing, which is
  * enough to exercise Preflight, the entry lifecycle and descriptor
  * enumeration.
  *
  * Build (Linux):
- *   cc -shared -fPIC -I include -o minimal.clap minimal.c
+ *   cc -shared -fPIC -I ../../../include -o minimal.clap minimal.c
  */
 #include <stdbool.h>
 #include <string.h>

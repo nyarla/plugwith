@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nyarla/plugwith/host"
-	"github.com/nyarla/plugwith/host/clap"
+	"github.com/nyarla/plugwith/format/clap"
+	vst2host "github.com/nyarla/plugwith/format/vst2"
 )
 
 // probeCommand is the hidden subcommand that inspects one plugin. The
@@ -78,7 +78,7 @@ func probeInProcess(path string, opts options) []probeResponse {
 			responses = append(responses, probeResponse{Path: path, Format: clap.Format, Error: err.Error()})
 		}
 	} else {
-		info, err := host.ProbeWith(path, opts.probeOptions())
+		info, err := vst2host.ProbeWith(path, opts.probeOptions())
 		if err != nil {
 			responses = append(responses, probeResponse{Path: path, Format: vst2Format, Error: err.Error()})
 		} else {
@@ -117,7 +117,7 @@ func probeResultWriter() (io.Writer, func() error) {
 // pluginInfo is a probe result of either format. Exactly one of the two
 // fields is set.
 type pluginInfo struct {
-	VST2 *host.Info
+	VST2 *vst2host.Info
 	CLAP *clap.Info
 }
 
@@ -219,7 +219,7 @@ func decodeProbeResponses(responses []probeResponse) ([]pluginInfo, error) {
 			}
 			infos = append(infos, pluginInfo{CLAP: &info})
 		default:
-			var info host.Info
+			var info vst2host.Info
 			if err := json.Unmarshal(response.Info, &info); err != nil {
 				errs = append(errs, fmt.Errorf("invalid VST2 probe result: %w", err))
 				continue

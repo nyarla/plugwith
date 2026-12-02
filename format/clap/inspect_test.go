@@ -33,7 +33,7 @@ func buildFixture(t *testing.T, extra ...string) string {
 	out := filepath.Join(t.TempDir(), "minimal.clap")
 	args := []string{
 		"-shared", "-fPIC",
-		"-I", "include",
+		"-I", filepath.Join("..", "..", "include"),
 		"-o", out,
 	}
 	args = append(args, extra...)
@@ -133,7 +133,7 @@ func TestPreflightRejectsMissingEntry(t *testing.T) {
 	cmd := exec.Command(ccPath,
 		"-shared", "-fPIC",
 		"-o", out,
-		filepath.Join("..", "testdata", "gain.c"),
+		filepath.Join("..", "vst2", "testdata", "gain.c"),
 	)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("failed to build fixture: %v\n%s", err, b)

@@ -12,7 +12,7 @@
 
 // pw_dlopen opens a plugin. dlerror is deliberately never consulted:
 // pipelined.dev/audio/vst2 frees the string it returns, which corrupts the
-// heap when dlopen or dlsym fails (see host/preflight.go). Callers should
+// heap when dlopen or dlsym fails (see format/vst2/preflight.go). Callers should
 // run Preflight before reaching this point and report a generic error.
 void *pw_dlopen(const char *path);
 void pw_dlclose(void *handle);

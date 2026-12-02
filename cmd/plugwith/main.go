@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nyarla/plugwith/host"
-	"github.com/nyarla/plugwith/host/clap"
+	"github.com/nyarla/plugwith/format/clap"
+	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"pipelined.dev/audio/vst2"
 )
 
@@ -97,8 +97,8 @@ func (o *options) register(fs *flag.FlagSet) {
 	fs.DurationVar(&o.timeout, "timeout", defaultProbeTimeout, "per plugin probe timeout")
 }
 
-func (o *options) probeOptions() host.Options {
-	opts := host.Options{}
+func (o *options) probeOptions() vst2host.Options {
+	opts := vst2host.Options{}
 	if o.debug {
 		opts.Debug = func(line string) { fmt.Fprintf(os.Stderr, "debug: %s\n", line) }
 	}
@@ -161,7 +161,7 @@ func runInfo(args []string) error {
 				fmt.Println()
 			}
 			switch info := entry.Info.(type) {
-			case *host.Info:
+			case *vst2host.Info:
 				writeInfo(os.Stdout, info, opts.short)
 			case *clap.Info:
 				writeCLAPInfo(os.Stdout, info, opts.short)
@@ -190,33 +190,33 @@ func runScan(args []string) error {
 	if len(dirs) == 0 {
 		// The platform directories are often missing; skip them instead of
 		// failing the scan.
-		dirs = host.ExistingDirs(vst2.ScanPaths())
+		dirs = vst2host.ExistingDirs(vst2.ScanPaths())
 		if len(dirs) == 0 {
 			return fmt.Errorf("no VST2 directories found (checked %s)", strings.Join(vst2.ScanPaths(), ", "))
 		}
 	}
 
-	paths, err := host.PluginPaths(dirs)
+	paths, err := vst2host.PluginPaths(dirs)
 	if err != nil {
 		return err
 	}
 	if len(paths) == 0 {
 		return fmt.Errorf("no VST2 plugins found in %v", dirs)
 	}
-	results := make([]host.Result, 0, len(paths))
+	results := make([]vst2host.Result, 0, len(paths))
 	for _, path := range paths {
 		infos, err := probePlugin(path, opts)
 		if len(infos) == 0 {
 			if err == nil {
 				err = errors.New("plugin could not be inspected")
 			}
-			results = append(results, host.Result{Path: path, Err: err})
+			results = append(results, vst2host.Result{Path: path, Err: err})
 			continue
 		}
 		if infos[0].VST2 == nil {
 			// Directory scanning only looks for VST2 plugins for now.
 			if isCLAPPath(path) {
-				results = append(results, host.Result{Path: path, Err: errors.New("CLAP scanning is not implemented yet")})
+				results = append(results, vst2host.Result{Path: path, Err: errors.New("CLAP scanning is not implemented yet")})
 				continue
 			}
 		}
@@ -224,7 +224,7 @@ func runScan(args []string) error {
 			if info.VST2 == nil {
 				continue
 			}
-			results = append(results, host.Result{Path: path, Info: info.VST2, Err: err})
+			results = append(results, vst2host.Result{Path: path, Info: info.VST2, Err: err})
 		}
 	}
 
@@ -289,7 +289,7 @@ func reorderArgs(args []string) []string {
 }
 
 // jsonEntry is the JSON representation of a probe result. Info is either
-// a *host.Info (VST2) or a *clap.Info (CLAP).
+// a *vst2host.Info (VST2) or a *clap.Info (CLAP).
 type jsonEntry struct {
 	Path  string `json:"path"`
 	Info  any    `json:"info,omitempty"`

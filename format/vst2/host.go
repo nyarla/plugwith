@@ -1,10 +1,10 @@
-// Package host implements the host side of the VST2 interface on top of
+// Package vst2 implements the host side of the VST2 interface on top of
 // pipelined.dev/audio/vst2.
 //
 // The package currently provides plugin inspection (Probe) and the host
 // callback implementation that plugins use to query the host. Audio
 // processing is intentionally out of scope for now.
-package host
+package vst2
 
 import (
 	"unsafe"

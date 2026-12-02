@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/host"
 	"pipelined.dev/audio/vst2"
 )
@@ -10,12 +11,12 @@ import (
 func TestMakePortPlan(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		info *host.Info
+		info *vst2host.Info
 		want portPlan
 	}{
 		{
 			name: "instrument",
-			info: &host.Info{
+			info: &vst2host.Info{
 				HeaderAvailable: true,
 				Kind:            host.KindInstrument,
 				Inputs:          0,
@@ -25,7 +26,7 @@ func TestMakePortPlan(t *testing.T) {
 		},
 		{
 			name: "instrument with audio input",
-			info: &host.Info{
+			info: &vst2host.Info{
 				HeaderAvailable: true,
 				Kind:            host.KindInstrument,
 				Inputs:          2,
@@ -35,7 +36,7 @@ func TestMakePortPlan(t *testing.T) {
 		},
 		{
 			name: "effect",
-			info: &host.Info{
+			info: &vst2host.Info{
 				HeaderAvailable: true,
 				Kind:            host.KindEffect,
 				Inputs:          2,
@@ -45,12 +46,12 @@ func TestMakePortPlan(t *testing.T) {
 		},
 		{
 			name: "effect with midi",
-			info: &host.Info{
+			info: &vst2host.Info{
 				HeaderAvailable: true,
 				Kind:            host.KindEffect,
 				Inputs:          2,
 				Outputs:         2,
-				Capabilities: []host.Capability{
+				Capabilities: []vst2host.Capability{
 					{Name: string(vst2.PluginCanReceiveMIDIEvent), Answer: 1},
 					{Name: string(vst2.PluginCanSendMIDIEvent), Answer: 1},
 				},
@@ -59,7 +60,7 @@ func TestMakePortPlan(t *testing.T) {
 		},
 		{
 			name: "generator",
-			info: &host.Info{
+			info: &vst2host.Info{
 				HeaderAvailable: true,
 				Kind:            host.KindGenerator,
 				Inputs:          0,
@@ -81,7 +82,7 @@ func TestMakePortPlan(t *testing.T) {
 }
 
 func TestMakePortPlanErrors(t *testing.T) {
-	for _, info := range []*host.Info{
+	for _, info := range []*vst2host.Info{
 		nil,
 		{HeaderAvailable: false, Kind: host.KindEffect, Inputs: 2, Outputs: 2},
 		{HeaderAvailable: true, Kind: host.KindUnknown},
@@ -93,14 +94,14 @@ func TestMakePortPlanErrors(t *testing.T) {
 }
 
 func TestClientName(t *testing.T) {
-	info := &host.Info{PluginName: "My Synth: 1", FileName: "synth.so"}
+	info := &vst2host.Info{PluginName: "My Synth: 1", FileName: "synth.so"}
 	if got, want := clientName("", info), "My_Synth__1"; got != want {
 		t.Errorf("clientName = %q, want %q", got, want)
 	}
 	if got, want := clientName("custom-name", info), "custom-name"; got != want {
 		t.Errorf("clientName = %q, want %q", got, want)
 	}
-	if got := clientName("", &host.Info{}); got != "plugwith" {
+	if got := clientName("", &vst2host.Info{}); got != "plugwith" {
 		t.Errorf("clientName = %q, want plugwith", got)
 	}
 }

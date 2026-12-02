@@ -14,7 +14,7 @@ const entrySymbol = "clap_entry"
 //
 // The check runs before dlopen so that an obvious mismatch is reported
 // clearly and the loader is never asked to resolve a file that is not a
-// CLAP plugin. dlerror is not touched, because host/preflight.go documents
+// CLAP plugin. dlerror is not touched, because format/vst2/preflight.go documents
 // a heap corruption bug in the existing VST2 loader when it frees the
 // error string; this package avoids the same trap.
 //

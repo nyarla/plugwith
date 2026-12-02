@@ -11,7 +11,7 @@ import (
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
-	"github.com/nyarla/plugwith/host"
+	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"pipelined.dev/audio/vst2"
 )
 
@@ -30,7 +30,7 @@ const (
 
 // x11Editor displays a VST2 plugin editor in an X11 window.
 type x11Editor struct {
-	inst   *host.Instance
+	inst   *vst2host.Instance
 	plugin *vst2.Plugin
 	logger *log.Logger
 	debug  bool
@@ -54,7 +54,7 @@ type x11Window struct {
 	wmSizeHints xproto.Atom
 }
 
-func newX11Editor(inst *host.Instance, logger *log.Logger, debug bool) *x11Editor {
+func newX11Editor(inst *vst2host.Instance, logger *log.Logger, debug bool) *x11Editor {
 	return &x11Editor{
 		inst:         inst,
 		plugin:       inst.Plugin(),
@@ -89,7 +89,7 @@ func (e *x11Editor) Close() {
 // Done is closed when the user closes the editor window.
 func (e *x11Editor) Done() <-chan struct{} { return e.done }
 
-// requestSize implements host.Host.SizeWindow. The plugin may call it from
+// requestSize implements vst2host.Host.SizeWindow. The plugin may call it from
 // the GUI thread while the X11 event loop is inside a dispatch, so the value
 // is handed over through a small non-blocking queue.
 func (e *x11Editor) requestSize(width, height int) {

@@ -7,12 +7,12 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/nyarla/plugwith/host"
-	"github.com/nyarla/plugwith/host/clap"
+	"github.com/nyarla/plugwith/format/clap"
+	vst2host "github.com/nyarla/plugwith/format/vst2"
 )
 
 // writeInfo prints the human readable form of a plugin information block.
-func writeInfo(w io.Writer, info *host.Info, short bool) {
+func writeInfo(w io.Writer, info *vst2host.Info, short bool) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	row := func(label, format string, args ...any) {
 		fmt.Fprintf(tw, "%s\t%s\n", label, fmt.Sprintf(format, args...))
@@ -145,7 +145,7 @@ func intPtrString(v *int) string {
 
 // writeScan prints one line per successfully inspected plugin. With short,
 // only the plugin name and path are printed.
-func writeScan(w io.Writer, results []host.Result, short bool) {
+func writeScan(w io.Writer, results []vst2host.Result, short bool) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	if short {
 		fmt.Fprintf(tw, "%s\t%s\n", "Name", "Path")
@@ -179,7 +179,7 @@ func writeScan(w io.Writer, results []host.Result, short bool) {
 	tw.Flush()
 }
 
-func pluginName(info *host.Info) string {
+func pluginName(info *vst2host.Info) string {
 	if info.PluginName != "" {
 		return info.PluginName
 	}
@@ -193,7 +193,7 @@ func vstVersionString(v int32) string {
 	return fmt.Sprintf("VST %d.%d", v/1000, (v%1000)/100)
 }
 
-func uniqueIDString(info *host.Info) string {
+func uniqueIDString(info *vst2host.Info) string {
 	if !info.HeaderAvailable {
 		return "unknown"
 	}
@@ -203,14 +203,14 @@ func uniqueIDString(info *host.Info) string {
 	return fmt.Sprintf("%s (0x%08x)", info.UniqueID, uint32(info.UniqueIDValue))
 }
 
-func ioString(info *host.Info) string {
+func ioString(info *vst2host.Info) string {
 	if !info.HeaderAvailable {
 		return "unknown"
 	}
 	return fmt.Sprintf("%d in / %d out", info.Inputs, info.Outputs)
 }
 
-func precisionString(info *host.Info) string {
+func precisionString(info *vst2host.Info) string {
 	var kinds []string
 	if info.FloatProcessing {
 		kinds = append(kinds, "float32")
@@ -221,7 +221,7 @@ func precisionString(info *host.Info) string {
 	return joinOrDash(kinds)
 }
 
-func parameterKind(p host.Parameter) string {
+func parameterKind(p vst2host.Parameter) string {
 	switch {
 	case p.Switch:
 		return "switch"

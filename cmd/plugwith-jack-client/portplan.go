@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nyarla/plugwith/host"
+	vst2host "github.com/nyarla/plugwith/format/vst2"
 )
 
 // portPlan describes the JACK ports that reflect a VST2 plugin's type and
@@ -16,7 +16,7 @@ type portPlan struct {
 	midiOut  bool
 }
 
-func makePortPlan(info *host.Info) (portPlan, error) {
+func makePortPlan(info *vst2host.Info) (portPlan, error) {
 	if info == nil {
 		return portPlan{}, errors.New("plugin information is missing")
 	}

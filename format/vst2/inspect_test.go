@@ -1,4 +1,4 @@
-package host
+package vst2
 
 import (
 	"os"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nyarla/plugwith/host"
 	"pipelined.dev/audio/vst2"
 )
 
@@ -75,7 +76,7 @@ func TestProbe(t *testing.T) {
 	if info.Category != vst2.PluginCategoryEffect || info.CategoryName != "Effect" {
 		t.Errorf("Category = %v (%q)", info.Category, info.CategoryName)
 	}
-	if info.Kind != KindEffect || info.Kind.IsInstrument() {
+	if info.Kind != host.KindEffect || info.Kind.IsInstrument() {
 		t.Errorf("Kind = %q", info.Kind)
 	}
 	if !info.HeaderAvailable {

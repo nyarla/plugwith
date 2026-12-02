@@ -1,4 +1,4 @@
-package host
+package vst2
 
 import (
 	"fmt"

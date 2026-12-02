@@ -1,4 +1,4 @@
-package host
+package vst2
 
 import (
 	"bytes"
@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/nyarla/plugwith/host"
 	"pipelined.dev/audio/vst2"
 	"pipelined.dev/signal"
 )
@@ -86,7 +87,7 @@ type Info struct {
 	VSTVersion         int32               `json:"vstVersion"`
 	Category           vst2.PluginCategory `json:"category"`
 	CategoryName       string              `json:"categoryName"`
-	Kind               Kind                `json:"kind"`
+	Kind               host.Kind           `json:"kind"`
 	UniqueID           string              `json:"uniqueID,omitempty"`
 	UniqueIDValue      int32               `json:"uniqueIDValue,omitempty"`
 	Version            int32               `json:"version"`
