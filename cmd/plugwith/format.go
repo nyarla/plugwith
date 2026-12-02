@@ -3,10 +3,12 @@ package main
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/nyarla/plugwith/host"
+	"github.com/nyarla/plugwith/host/clap"
 )
 
 // writeInfo prints the human readable form of a plugin information block.
@@ -75,6 +77,70 @@ func writeInfo(w io.Writer, info *host.Info, short bool) {
 	}
 
 	tw.Flush()
+}
+
+// writeCLAPInfo prints the human readable form of a CLAP plugin.
+func writeCLAPInfo(w io.Writer, info *clap.Info, short bool) {
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	row := func(label, format string, args ...any) {
+		fmt.Fprintf(tw, "%s\t%s\n", label, fmt.Sprintf(format, args...))
+	}
+
+	row("Path:", "%s", info.Path)
+	row("Format:", "%s %s", info.Format, info.Details.CLAPVersion)
+	row("Name:", "%s", orDash(info.PluginName))
+	row("Product:", "%s", orDash(info.ProductName))
+	row("Vendor:", "%s", orDash(info.Vendor))
+	row("Kind:", "%s", info.Kind)
+	row("Unique ID:", "%s", orDash(info.Details.ID))
+	row("Version:", "%s", orDash(info.Version))
+	row("Inputs / outputs:", "%s", clapIOString(info))
+	row("MIDI inputs / outputs:", "%s", clapMIDIString(info))
+	row("Parameters:", "%s", intPtrString(info.NumParams))
+	row("Programs:", "%s", intPtrString(info.NumPrograms))
+	row("Editor:", "%s", yesNo(info.HasEditor))
+
+	if short {
+		tw.Flush()
+		return
+	}
+
+	if info.Details.Description != "" {
+		row("Description:", "%s", info.Details.Description)
+	}
+	if info.Details.URL != "" {
+		row("URL:", "%s", info.Details.URL)
+	}
+	if info.Details.ManualURL != "" {
+		row("Manual:", "%s", info.Details.ManualURL)
+	}
+	if info.Details.SupportURL != "" {
+		row("Support:", "%s", info.Details.SupportURL)
+	}
+	row("Features:", "%s", joinOrDash(info.Details.Features))
+
+	tw.Flush()
+}
+
+func clapIOString(info *clap.Info) string {
+	if info.Inputs == nil || info.Outputs == nil {
+		return "unknown"
+	}
+	return fmt.Sprintf("%d in / %d out", *info.Inputs, *info.Outputs)
+}
+
+func clapMIDIString(info *clap.Info) string {
+	if info.MIDIInputChannels == nil || info.MIDIOutputChannels == nil {
+		return "unknown"
+	}
+	return fmt.Sprintf("%d / %d", *info.MIDIInputChannels, *info.MIDIOutputChannels)
+}
+
+func intPtrString(v *int) string {
+	if v == nil {
+		return "unknown"
+	}
+	return strconv.Itoa(*v)
 }
 
 // writeScan prints one line per successfully inspected plugin. With short,
