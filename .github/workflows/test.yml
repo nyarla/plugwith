@@ -5,6 +5,12 @@ permissions: {}
 on:
   pull_request:
     branches: ["*"]
+    paths:
+      - "**/*.c"
+      - "**/*.h"
+      - "**/*.go"
+      - "go.mod"
+      - "go.sum"
   push:
     branches:
       - main
