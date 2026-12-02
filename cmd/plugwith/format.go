@@ -22,10 +22,14 @@ func writeInfo(w io.Writer, info *host.Info, short bool) {
 	row("Product:", "%s", orDash(info.ProductName))
 	row("Vendor:", "%s", orDash(info.Vendor))
 	row("Category:", "%s", info.CategoryName)
+	row("Kind:", "%s", info.Kind)
 	row("Unique ID:", "%s", uniqueIDString(info))
 	row("Version:", "%d", info.Version)
 	row("Vendor version:", "%d", info.VendorVersion)
 	row("Inputs / outputs:", "%s", ioString(info))
+	if info.HeaderAvailable {
+		row("MIDI inputs / outputs:", "%d / %d", info.MIDIInputChannels, info.MIDIOutputChannels)
+	}
 	row("Parameters:", "%d", info.NumParams)
 	row("Programs:", "%d", info.NumPrograms)
 	if info.CurrentProgram != "" {
@@ -87,17 +91,18 @@ func writeScan(w io.Writer, results []host.Result, short bool) {
 		tw.Flush()
 		return
 	}
-	fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-		"Name", "Vendor", "Category", "I/O", "Params", "Programs", "Path")
+	fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		"Name", "Vendor", "Category", "Kind", "I/O", "Params", "Programs", "Path")
 	for _, r := range results {
 		if r.Info == nil {
 			continue
 		}
 		info := r.Info
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
 			pluginName(info),
 			orDash(info.Vendor),
 			info.CategoryName,
+			info.Kind,
 			ioString(info),
 			info.NumParams,
 			info.NumPrograms,

@@ -42,6 +42,17 @@ type Host struct {
 	// TimeInfo is returned for HostGetTime. A nil value tells the plugin
 	// that time information is not available.
 	TimeInfo *vst2.TimeInfo
+	// SendEvents reports whether the host can send events (including MIDI)
+	// to the plugin. It answers the HostCanDo queries "sendVstEvents" and
+	// "sendVstMidiEvent".
+	SendEvents bool
+	// ReceiveEvents reports whether the host can receive events (including
+	// MIDI) from the plugin. It answers the HostCanDo queries
+	// "receiveVstEvents" and "receiveVstMidiEvent".
+	ReceiveEvents bool
+	// ProcessEvents, when not nil, is called when the plugin sends events
+	// to the host. It must not retain the events after it returns.
+	ProcessEvents func(*vst2.EventsPtr)
 	// Debug, when not nil, is called for every callback the plugin sends.
 	// It is used for verbose logging and must be cheap.
 	Debug func(op vst2.HostOpcode, index int32, value int64, opt float32)
@@ -85,8 +96,15 @@ func (h *Host) Callback() vst2.HostCallbackFunc {
 				return 0
 			}
 			return int64(uintptr(unsafe.Pointer(h.TimeInfo)))
-		case vst2.HostCanDo, vst2.HostGetDirectory, vst2.HostCurrentID:
-			// Not supported. Returning 0 means "unknown" for CanDo.
+		case vst2.HostProcessEvents:
+			if h.ProcessEvents == nil {
+				return 0
+			}
+			h.ProcessEvents((*vst2.EventsPtr)(ptr))
+			return 1
+		case vst2.HostCanDo:
+			return h.canDo(vst2.HostCanDoString(cString(ptr)))
+		case vst2.HostGetDirectory, vst2.HostCurrentID:
 			return 0
 		case vst2.HostIdle:
 			return 0
@@ -97,6 +115,41 @@ func (h *Host) Callback() vst2.HostCallbackFunc {
 			return 0
 		}
 	}
+}
+
+func (h *Host) canDo(name vst2.HostCanDoString) int64 {
+	switch name {
+	case vst2.HostCanSendEvents, vst2.HostCanSendMIDIEvent, vst2.HostCanSendRealtimeMIDIEvent:
+		if h.SendEvents {
+			return 1
+		}
+	case vst2.HostCanReceiveEvents, vst2.HostCanReceiveMIDIEvent:
+		if h.ReceiveEvents {
+			return 1
+		}
+	case vst2.HostCanSendTimeInfo:
+		if h.TimeInfo != nil {
+			return 1
+		}
+	case vst2.HostCanStartStopProcess:
+		return 1
+	}
+	return 0
+}
+
+// cString converts a NUL terminated C string to a Go string. It reads at most
+// 1024 bytes so a missing terminator can not make it run off the end.
+func cString(ptr unsafe.Pointer) string {
+	if ptr == nil {
+		return ""
+	}
+	const max = 1024
+	for n := 0; n < max; n++ {
+		if *(*byte)(unsafe.Add(ptr, n)) == 0 {
+			return string(unsafe.Slice((*byte)(ptr), n))
+		}
+	}
+	return string(unsafe.Slice((*byte)(ptr), max))
 }
 
 // writeASCII writes s as a NUL terminated ASCII string to ptr. Bytes above

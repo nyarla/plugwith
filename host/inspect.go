@@ -3,7 +3,6 @@ package host
 import (
 	"bytes"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"unsafe"
 
@@ -32,6 +31,10 @@ type Options struct {
 	// Debug, when not nil, receives a line for every plugin dispatch and
 	// host callback. It is meant for troubleshooting misbehaving plugins.
 	Debug func(string)
+	// ConfigureHost, when not nil, is called with the host implementation
+	// before the plugin is instantiated. It can enable MIDI support or set
+	// callback hooks that the plugin may call while it is running.
+	ConfigureHost func(*Host)
 }
 
 // Parameter describes a single plugin parameter.
@@ -76,25 +79,28 @@ type Info struct {
 	// read. It is false on unsupported platforms.
 	HeaderAvailable bool `json:"headerAvailable"`
 
-	PluginName       string              `json:"pluginName"`
-	ProductName      string              `json:"productName"`
-	Vendor           string              `json:"vendor"`
-	VendorVersion    int32               `json:"vendorVersion"`
-	VSTVersion       int32               `json:"vstVersion"`
-	Category         vst2.PluginCategory `json:"category"`
-	CategoryName     string              `json:"categoryName"`
-	UniqueID         string              `json:"uniqueID,omitempty"`
-	UniqueIDValue    int32               `json:"uniqueIDValue,omitempty"`
-	Version          int32               `json:"version"`
-	Flags            vst2.PluginFlag     `json:"flags"`
-	FlagNames        []string            `json:"flagNames"`
-	Inputs           int                 `json:"inputs"`
-	Outputs          int                 `json:"outputs"`
-	NumParams        int                 `json:"numParams"`
-	NumPrograms      int                 `json:"numPrograms"`
-	CurrentProgram   string              `json:"currentProgram,omitempty"`
-	FloatProcessing  bool                `json:"floatProcessing"`
-	DoubleProcessing bool                `json:"doubleProcessing"`
+	PluginName         string              `json:"pluginName"`
+	ProductName        string              `json:"productName"`
+	Vendor             string              `json:"vendor"`
+	VendorVersion      int32               `json:"vendorVersion"`
+	VSTVersion         int32               `json:"vstVersion"`
+	Category           vst2.PluginCategory `json:"category"`
+	CategoryName       string              `json:"categoryName"`
+	Kind               Kind                `json:"kind"`
+	UniqueID           string              `json:"uniqueID,omitempty"`
+	UniqueIDValue      int32               `json:"uniqueIDValue,omitempty"`
+	Version            int32               `json:"version"`
+	Flags              vst2.PluginFlag     `json:"flags"`
+	FlagNames          []string            `json:"flagNames"`
+	Inputs             int                 `json:"inputs"`
+	Outputs            int                 `json:"outputs"`
+	MIDIInputChannels  int                 `json:"midiInputChannels"`
+	MIDIOutputChannels int                 `json:"midiOutputChannels"`
+	NumParams          int                 `json:"numParams"`
+	NumPrograms        int                 `json:"numPrograms"`
+	CurrentProgram     string              `json:"currentProgram,omitempty"`
+	FloatProcessing    bool                `json:"floatProcessing"`
+	DoubleProcessing   bool                `json:"doubleProcessing"`
 
 	Parameters   []Parameter  `json:"parameters,omitempty"`
 	Programs     []string     `json:"programs,omitempty"`
@@ -136,76 +142,12 @@ func Probe(path string) (*Info, error) {
 
 // ProbeWith is Probe with explicit options.
 func ProbeWith(path string, opts Options) (*Info, error) {
-	abs, err := filepath.Abs(path)
+	inst, err := Open(path, opts)
 	if err != nil {
 		return nil, err
 	}
-	if err := Preflight(abs); err != nil {
-		return nil, err
-	}
-	opts = opts.withDefaults()
-
-	vst, err := vst2.Open(abs)
-	if err != nil {
-		return nil, err
-	}
-	defer vst.Close()
-
-	h := &Host{
-		SampleRate:   opts.SampleRate,
-		BufferSize:   opts.BufferSize,
-		ProcessLevel: vst2.ProcessLevelUser,
-	}
-	if opts.Debug != nil {
-		h.Debug = func(op vst2.HostOpcode, index int32, value int64, opt float32) {
-			opts.Debug(fmt.Sprintf("host callback: %s (index=%d value=%d)", op, index, value))
-		}
-	}
-
-	plugin := vst.Plugin(h.Callback())
-	if plugin == nil {
-		return nil, fmt.Errorf("failed to instantiate plugin %s", abs)
-	}
-	defer plugin.Close()
-
-	plugin.Start()
-	plugin.SetSampleRate(opts.SampleRate)
-	plugin.SetBufferSize(opts.BufferSize)
-
-	i := &inspector{plugin: plugin, debug: opts.Debug}
-	info := &Info{
-		Path:             abs,
-		FileName:         filepath.Base(abs),
-		PluginName:       i.string(vst2.PlugGetPluginName, maxPluginNameLen),
-		ProductName:      i.string(vst2.PlugGetProductString, maxProductStrLen),
-		Vendor:           i.string(vst2.PlugGetVendorString, maxVendorStrLen),
-		VendorVersion:    int32(i.dispatch(vst2.PlugGetVendorVersion, 0, 0, nil, 0)),
-		VSTVersion:       int32(i.dispatch(vst2.PlugGetVstVersion, 0, 0, nil, 0)),
-		Category:         vst2.PluginCategory(i.dispatch(vst2.PlugGetPlugCategory, 0, 0, nil, 0)),
-		NumParams:        plugin.NumParams(),
-		NumPrograms:      plugin.NumPrograms(),
-		Flags:            plugin.Flags(),
-		FloatProcessing:  plugin.CanProcessFloat32(),
-		DoubleProcessing: plugin.CanProcessFloat64(),
-	}
-	info.CategoryName = CategoryName(info.Category)
-	info.FlagNames = FlagNames(info.Flags)
-
-	if hdr, ok := effect(plugin); ok {
-		info.HeaderAvailable = true
-		info.Inputs = int(hdr.NumInputs)
-		info.Outputs = int(hdr.NumOutputs)
-		info.UniqueID = uniqueIDString(hdr.UniqueID)
-		info.UniqueIDValue = hdr.UniqueID
-		info.Version = hdr.Version
-	}
-
-	info.Parameters = i.parameters(info.NumParams)
-	info.Programs = i.programs(info.NumPrograms)
-	info.CurrentProgram = plugin.CurrentProgramName()
-	info.Capabilities = i.capabilities()
-
-	return info, nil
+	defer inst.Close()
+	return inst.Info, nil
 }
 
 func (o Options) withDefaults() Options {

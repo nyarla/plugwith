@@ -203,6 +203,16 @@ static int64_t dispatch(CPlugin *plugin, int32_t opcode, int32_t index,
 	return 0;
 }
 
+static void processFloat(CPlugin *plugin, float **inputs, float **outputs,
+                         int32_t sampleFrames) {
+	int32_t channel;
+	int32_t frame;
+	for (channel = 0; channel < plugin->numOutputs; channel++) {
+		for (frame = 0; frame < sampleFrames; frame++)
+			outputs[channel][frame] = inputs[channel][frame];
+	}
+}
+
 static void setParameter(CPlugin *plugin, int32_t index, float value) {
 	if (index >= 0 && index < plugin->numParams)
 		parameterValues[index] = value;
@@ -218,6 +228,7 @@ static float getParameter(CPlugin *plugin, int32_t index) {
 static CPlugin plugin = {
 	.magic = 0x56737450, /* 'VstP' */
 	.dispatcher = dispatch,
+	.processFloat = processFloat,
 	.setParameter = setParameter,
 	.getParameter = getParameter,
 	.numPrograms = 2,

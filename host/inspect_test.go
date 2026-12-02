@@ -75,6 +75,9 @@ func TestProbe(t *testing.T) {
 	if info.Category != vst2.PluginCategoryEffect || info.CategoryName != "Effect" {
 		t.Errorf("Category = %v (%q)", info.Category, info.CategoryName)
 	}
+	if info.Kind != KindEffect || info.Kind.IsInstrument() {
+		t.Errorf("Kind = %q", info.Kind)
+	}
 	if !info.HeaderAvailable {
 		t.Fatal("HeaderAvailable = false")
 	}
@@ -89,6 +92,9 @@ func TestProbe(t *testing.T) {
 	}
 	if info.NumParams != 2 || info.NumPrograms != 2 {
 		t.Errorf("params/programs = %d/%d", info.NumParams, info.NumPrograms)
+	}
+	if info.MIDIInputChannels != 0 || info.MIDIOutputChannels != 0 {
+		t.Errorf("MIDI channels = %d/%d", info.MIDIInputChannels, info.MIDIOutputChannels)
 	}
 	if info.CurrentProgram != "Init" {
 		t.Errorf("CurrentProgram = %q", info.CurrentProgram)

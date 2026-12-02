@@ -1,3 +1,5 @@
+github.com/xthexder/go-jack v0.0.0-20220805234212-bc8604043aba h1:QighQ8fJJOqipXXurg9WghoImtvl7CHTpe21GDYdIkk=
+github.com/xthexder/go-jack v0.0.0-20220805234212-bc8604043aba/go.mod h1:T6DswVPJzBW/Xg64l/gohXVgSW81GwXyMws1fkqxlUg=
 pipelined.dev/audio/vst2 v0.11.0 h1:f1ePUZIfrz2JsX2SKyLU2I4ct2XOnOl83VxHE9y9Wd0=
 pipelined.dev/audio/vst2 v0.11.0/go.mod h1:wETLxsbBPftj6t4iVBCXvH/Xgd27ZgIC4hNnHDYNuz8=
 pipelined.dev/pipe v0.10.0 h1:qDYvTB5PjqV7xn5YTL7JYqA+I1bDNC0sxUGMVeoB8Pg=
