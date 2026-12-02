@@ -9,7 +9,7 @@ CLI `plugwith` と、VST2 プラグインを JACK クライアントとして動
 
 - Go 1.26 以降
 - cgo が使える C コンパイラ（`pipelined.dev/audio/vst2` が cgo を使います）
-- CLAP の C ヘッダ（`host/clap/include/clap` に同梱、追加の依存は不要）
+- CLAP の C ヘッダ（`include/clap` に同梱、追加の依存は不要）
 - JACK 2 の開発ファイル（`plugwith-jack-client` が `libjack` を使います）
 - `plugwith-jack-client -gui` を使う場合は X11 の `DISPLAY`
 
@@ -192,16 +192,45 @@ GUI スレッドで呼び出します。プラグインが `audioMasterSizeWindo
 ## 構成
 
 ```
-cmd/plugwith/            スタンドアロン CLI
-cmd/plugwith-jack-client/ JACK クライアント
-host/                    VST2 ホスト側の実装
-host/clap/               CLAP ホスト側の実装（情報表示のみ）
-host/clap/include/clap/  同梱した CLAP ヘッダ（MIT）
-host/testdata/           テスト用の最小ネイティブ VST2 プラグイン（C）
-host/clap/testdata/      テスト用の最小ネイティブ CLAP プラグイン（C）
+cmd/plugwith/             スタンドアロン CLI のエントリポイント
+cmd/plugwith-jack-client/ JACK クライアントのエントリポイント
+runtime/standalone/       スタンドアロン CLI の実装
+runtime/jack/             JACK クライアントの実装
+gui/x11/                  X11 ウィンドウと VST2 エディタの実装
+format/vst2/             VST2 ホスト側の実装
+format/clap/             CLAP ホスト側の実装（情報表示のみ）
+host/                    プラグイン形式に依存しない共通語彙（`Kind`）
+include/clap/            同梱した CLAP ヘッダ（MIT）
+format/vst2/testdata/    テスト用の最小ネイティブ VST2 プラグイン（C）
+format/clap/testdata/    テスト用の最小ネイティブ CLAP プラグイン（C）
 ```
 
+`cmd` 以下の `main` は `runtime/standalone` / `runtime/jack` の
+`Main` を呼ぶだけです。
+
+`runtime/standalone` パッケージ:
+
+- `Main` / `Run` — `plugwith` の引数解析、`info` / `scan` / `paths` /
+  `version`、子プロセス probe を実装する。
+
+`runtime/jack` パッケージ:
+
+- `Main` / `Run` — JACK クライアントの起動、ポート構成、VST2 音声処理、
+  MIDI 変換を実装する。X11 エディタは `gui/x11` を利用する。
+
+`gui/x11` パッケージ:
+
+- `Editor` — X11 ウィンドウを作成し、VST2 の `effEditOpen` /
+  `effEditIdle` / `effEditClose` を呼び出す。
+- `NewEditor` / `Start` / `Close` / `Done` — エディタのライフサイクル。
+- `RequestSize` — `audioMasterSizeWindow` によるサイズ変更を X11 へ反映する。
+
 `host` パッケージ:
+
+- `Kind` — VST2 のカテゴリとフラグ、CLAP の features から決める
+  プラグイン種別の共通語彙。
+
+`format/vst2` パッケージ:
 
 - `Host` — プラグインからのコールバック（サンプルレート、バッファサイズ、
   ベンダー名、MIDI イベント、ウィンドウサイズ変更など）に応答する実装。
@@ -213,7 +242,7 @@ host/clap/testdata/      テスト用の最小ネイティブ CLAP プラグイ�
 - `Kind` / `kindOf` — カテゴリと `effFlagsIsSynth` からプラグイン種別を
   判定する。
 
-`host/clap` パッケージ:
+`format/clap` パッケージ:
 
 - `Probe` / `ProbeWith` — `.clap` 共有ライブラリを `dlopen` し、エントリを
   初期化して、ファクトリが公開するプラグインの descriptor を `Info` に
@@ -230,7 +259,7 @@ host/clap/testdata/      テスト用の最小ネイティブ CLAP プラグイ�
 
 - **AEffect の読み取り**: `pipelined.dev/audio/vst2` はホスト側から
   `AEffect` のフィールド（入出力数、UniqueID、バージョン）を公開していない
-  ため、`host/effect.go` で先頭部分だけをミラーした構造体を `unsafe` で
+  ため、`format/vst2/effect.go` で先頭部分だけをミラーした構造体を `unsafe` で
   読んでいます。マジック値（`VstP`）を検証し、一致しなければ読まずに
   諦めます。
 - **別プロセスでの走査**: プラグインはネイティブコードで、クラッシュや
@@ -272,5 +301,5 @@ host/clap/testdata/      テスト用の最小ネイティブ CLAP プラグイ�
 
 ## ライセンス
 
-CLAP の C ヘッダは MIT ライセンスで、`host/clap/include/clap` に同梱して
-います。全文と著作権表示は `LICENSES/clap/LICENSE` にあります。
+CLAP の C ヘッダは MIT ライセンスで、`include/clap` に同梱して
+います。全文と著作権表示は `include/clap/LICENSE` にあります。

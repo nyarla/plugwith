@@ -1,0 +1,129 @@
+package jack
+
+import (
+	"testing"
+
+	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/host"
+	"pipelined.dev/audio/vst2"
+)
+
+func TestMakePortPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		info *vst2host.Info
+		want portPlan
+	}{
+		{
+			name: "instrument",
+			info: &vst2host.Info{
+				HeaderAvailable: true,
+				Kind:            host.KindInstrument,
+				Inputs:          0,
+				Outputs:         2,
+			},
+			want: portPlan{audioIn: 0, audioOut: 2, midiIn: true},
+		},
+		{
+			name: "instrument with audio input",
+			info: &vst2host.Info{
+				HeaderAvailable: true,
+				Kind:            host.KindInstrument,
+				Inputs:          2,
+				Outputs:         2,
+			},
+			want: portPlan{audioIn: 2, audioOut: 2, midiIn: true},
+		},
+		{
+			name: "effect",
+			info: &vst2host.Info{
+				HeaderAvailable: true,
+				Kind:            host.KindEffect,
+				Inputs:          2,
+				Outputs:         2,
+			},
+			want: portPlan{audioIn: 2, audioOut: 2},
+		},
+		{
+			name: "effect with midi",
+			info: &vst2host.Info{
+				HeaderAvailable: true,
+				Kind:            host.KindEffect,
+				Inputs:          2,
+				Outputs:         2,
+				Capabilities: []vst2host.Capability{
+					{Name: string(vst2.PluginCanReceiveMIDIEvent), Answer: 1},
+					{Name: string(vst2.PluginCanSendMIDIEvent), Answer: 1},
+				},
+			},
+			want: portPlan{audioIn: 2, audioOut: 2, midiIn: true, midiOut: true},
+		},
+		{
+			name: "generator",
+			info: &vst2host.Info{
+				HeaderAvailable: true,
+				Kind:            host.KindGenerator,
+				Inputs:          0,
+				Outputs:         1,
+			},
+			want: portPlan{audioIn: 0, audioOut: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := makePortPlan(tc.info)
+			if err != nil {
+				t.Fatalf("makePortPlan: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("makePortPlan = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMakePortPlanErrors(t *testing.T) {
+	for _, info := range []*vst2host.Info{
+		nil,
+		{HeaderAvailable: false, Kind: host.KindEffect, Inputs: 2, Outputs: 2},
+		{HeaderAvailable: true, Kind: host.KindUnknown},
+	} {
+		if _, err := makePortPlan(info); err == nil {
+			t.Errorf("makePortPlan(%+v) returned no error", info)
+		}
+	}
+}
+
+func TestClientName(t *testing.T) {
+	info := &vst2host.Info{PluginName: "My Synth: 1", FileName: "synth.so"}
+	if got, want := clientName("", info), "My_Synth__1"; got != want {
+		t.Errorf("clientName = %q, want %q", got, want)
+	}
+	if got, want := clientName("custom-name", info), "custom-name"; got != want {
+		t.Errorf("clientName = %q, want %q", got, want)
+	}
+	if got := clientName("", &vst2host.Info{}); got != "plugwith" {
+		t.Errorf("clientName = %q, want plugwith", got)
+	}
+}
+
+func TestMIDIMessageLength(t *testing.T) {
+	for _, tc := range []struct {
+		status byte
+		want   int
+	}{
+		{0x90, 3}, // note on
+		{0x80, 3}, // note off
+		{0xC0, 2}, // program change
+		{0xD0, 2}, // channel pressure
+		{0xF1, 2}, // MTC quarter frame
+		{0xF2, 3}, // song position
+		{0xF6, 1}, // tune request
+		{0xF8, 1}, // clock
+		{0xF0, 1}, // sysex start (handled separately)
+		{0x00, 0},
+	} {
+		if got := midiMessageLength(tc.status); got != tc.want {
+			t.Errorf("midiMessageLength(%#x) = %d, want %d", tc.status, got, tc.want)
+		}
+	}
+}
