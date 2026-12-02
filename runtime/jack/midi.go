@@ -1,13 +1,13 @@
-package main
+package jack
 
 import (
-	"github.com/xthexder/go-jack"
+	jacklib "github.com/xthexder/go-jack"
 	"pipelined.dev/audio/vst2"
 )
 
 // midiToVST converts JACK MIDI events to a VST2 event container. The caller
 // must free the returned container and the SysEx data values.
-func midiToVST(events []*jack.MidiData, frames int) (*vst2.EventsPtr, []vst2.SysExDataPtr) {
+func midiToVST(events []*jacklib.MidiData, frames int) (*vst2.EventsPtr, []vst2.SysExDataPtr) {
 	vstEvents := make([]vst2.Event, 0, len(events))
 	var sysex []vst2.SysExDataPtr
 	for _, event := range events {

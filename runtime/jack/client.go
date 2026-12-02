@@ -1,4 +1,4 @@
-package main
+package jack
 
 import (
 	"errors"
@@ -9,7 +9,7 @@ import (
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
-	"github.com/xthexder/go-jack"
+	jacklib "github.com/xthexder/go-jack"
 	"pipelined.dev/audio/vst2"
 	"pipelined.dev/signal"
 )
@@ -27,13 +27,13 @@ type runtime struct {
 	plugin *vst2.Plugin
 	host   *vst2host.Host
 	plan   portPlan
-	client *jack.Client
+	client *jacklib.Client
 	logger *log.Logger
 
-	audioIn  []*jack.Port
-	audioOut []*jack.Port
-	midiIn   *jack.Port
-	midiOut  *jack.Port
+	audioIn  []*jacklib.Port
+	audioOut []*jacklib.Port
+	midiIn   *jacklib.Port
+	midiOut  *jacklib.Port
 
 	portNames []string
 
@@ -49,7 +49,7 @@ type runtime struct {
 	inDouble  vst2.DoubleBuffer
 	outDouble vst2.DoubleBuffer
 
-	midiOutBuffer jack.MidiBuffer
+	midiOutBuffer jacklib.MidiBuffer
 
 	mu sync.Mutex
 
@@ -59,7 +59,7 @@ type runtime struct {
 	sizeWarning atomic.Bool
 }
 
-func newRuntime(inst *vst2host.Instance, plan portPlan, client *jack.Client, logger *log.Logger) (*runtime, error) {
+func newRuntime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*runtime, error) {
 	mode, err := chooseProcessMode(inst.Info)
 	if err != nil {
 		return nil, err
@@ -105,13 +105,13 @@ func (r *runtime) start() error {
 	r.host.ProcessLevel = vst2.ProcessLevelRealtime
 
 	if code := r.client.SetProcessCallback(r.process); code != 0 {
-		return fmt.Errorf("cannot set the JACK process callback: %w", jack.StrError(code))
+		return fmt.Errorf("cannot set the JACK process callback: %w", jacklib.StrError(code))
 	}
 	if code := r.client.SetBufferSizeCallback(r.bufferSizeChanged); code != 0 {
-		return fmt.Errorf("cannot set the JACK buffer size callback: %w", jack.StrError(code))
+		return fmt.Errorf("cannot set the JACK buffer size callback: %w", jacklib.StrError(code))
 	}
 	if code := r.client.SetSampleRateCallback(r.sampleRateChanged); code != 0 {
-		return fmt.Errorf("cannot set the JACK sample rate callback: %w", jack.StrError(code))
+		return fmt.Errorf("cannot set the JACK sample rate callback: %w", jacklib.StrError(code))
 	}
 	r.client.OnShutdown(func() { r.signalDone() })
 
@@ -119,7 +119,7 @@ func (r *runtime) start() error {
 	// callback as soon as the client is active.
 	r.plugin.Resume()
 	if code := r.client.Activate(); code != 0 {
-		return fmt.Errorf("cannot activate the JACK client: %w", jack.StrError(code))
+		return fmt.Errorf("cannot activate the JACK client: %w", jacklib.StrError(code))
 	}
 	return nil
 }
@@ -141,7 +141,7 @@ func (r *runtime) signalDone() {
 func (r *runtime) registerPorts() error {
 	for i := 1; i <= r.plan.audioIn; i++ {
 		name := fmt.Sprintf("audio_in_%d", i)
-		port := r.client.PortRegister(name, jack.DEFAULT_AUDIO_TYPE, jack.PortIsInput, 0)
+		port := r.client.PortRegister(name, jacklib.DEFAULT_AUDIO_TYPE, jacklib.PortIsInput, 0)
 		if port == nil {
 			return fmt.Errorf("cannot register JACK port %s", name)
 		}
@@ -150,7 +150,7 @@ func (r *runtime) registerPorts() error {
 	}
 	for i := 1; i <= r.plan.audioOut; i++ {
 		name := fmt.Sprintf("audio_out_%d", i)
-		port := r.client.PortRegister(name, jack.DEFAULT_AUDIO_TYPE, jack.PortIsOutput, 0)
+		port := r.client.PortRegister(name, jacklib.DEFAULT_AUDIO_TYPE, jacklib.PortIsOutput, 0)
 		if port == nil {
 			return fmt.Errorf("cannot register JACK port %s", name)
 		}
@@ -158,7 +158,7 @@ func (r *runtime) registerPorts() error {
 		r.portNames = append(r.portNames, name)
 	}
 	if r.plan.midiIn {
-		port := r.client.PortRegister("midi_in", jack.DEFAULT_MIDI_TYPE, jack.PortIsInput, 0)
+		port := r.client.PortRegister("midi_in", jacklib.DEFAULT_MIDI_TYPE, jacklib.PortIsInput, 0)
 		if port == nil {
 			return errors.New("cannot register JACK port midi_in")
 		}
@@ -166,7 +166,7 @@ func (r *runtime) registerPorts() error {
 		r.portNames = append(r.portNames, "midi_in")
 	}
 	if r.plan.midiOut {
-		port := r.client.PortRegister("midi_out", jack.DEFAULT_MIDI_TYPE, jack.PortIsOutput, 0)
+		port := r.client.PortRegister("midi_out", jacklib.DEFAULT_MIDI_TYPE, jacklib.PortIsOutput, 0)
 		if port == nil {
 			return errors.New("cannot register JACK port midi_out")
 		}
@@ -338,7 +338,7 @@ func (r *runtime) processDouble(frames int) {
 	}
 }
 
-func (r *runtime) sendEvents(events []*jack.MidiData) {
+func (r *runtime) sendEvents(events []*jacklib.MidiData) {
 	vstEvents, sysex := midiToVST(events, r.frames)
 	if vstEvents == nil {
 		for _, data := range sysex {
@@ -377,10 +377,10 @@ func (r *runtime) writeMIDI(delta int32, data []byte) {
 	if r.frames > 0 && int(delta) >= r.frames {
 		delta = int32(r.frames - 1)
 	}
-	r.midiOut.MidiEventWrite(&jack.MidiData{Time: uint32(delta), Buffer: data}, r.midiOutBuffer)
+	r.midiOut.MidiEventWrite(&jacklib.MidiData{Time: uint32(delta), Buffer: data}, r.midiOutBuffer)
 }
 
-func copyToFloat(dst []float32, src []jack.AudioSample) {
+func copyToFloat(dst []float32, src []jacklib.AudioSample) {
 	if len(dst) > len(src) {
 		dst = dst[:len(src)]
 	}
@@ -389,7 +389,7 @@ func copyToFloat(dst []float32, src []jack.AudioSample) {
 	}
 }
 
-func copyToDouble(dst []float64, src []jack.AudioSample) {
+func copyToDouble(dst []float64, src []jacklib.AudioSample) {
 	if len(dst) > len(src) {
 		dst = dst[:len(src)]
 	}
@@ -398,21 +398,21 @@ func copyToDouble(dst []float64, src []jack.AudioSample) {
 	}
 }
 
-func copyToJack(dst []jack.AudioSample, src []float32) {
+func copyToJack(dst []jacklib.AudioSample, src []float32) {
 	if len(dst) > len(src) {
 		dst = dst[:len(src)]
 	}
 	for i := range dst {
-		dst[i] = jack.AudioSample(src[i])
+		dst[i] = jacklib.AudioSample(src[i])
 	}
 }
 
-func copyToJackDouble(dst []jack.AudioSample, src []float64) {
+func copyToJackDouble(dst []jacklib.AudioSample, src []float64) {
 	if len(dst) > len(src) {
 		dst = dst[:len(src)]
 	}
 	for i := range dst {
-		dst[i] = jack.AudioSample(src[i])
+		dst[i] = jacklib.AudioSample(src[i])
 	}
 }
 

@@ -192,8 +192,10 @@ GUI スレッドで呼び出します。プラグインが `audioMasterSizeWindo
 ## 構成
 
 ```
-cmd/plugwith/            スタンドアロン CLI
-cmd/plugwith-jack-client/ JACK クライアント
+cmd/plugwith/             スタンドアロン CLI のエントリポイント
+cmd/plugwith-jack-client/ JACK クライアントのエントリポイント
+runtime/standalone/       スタンドアロン CLI の実装
+runtime/jack/             JACK クライアントの実装
 format/vst2/             VST2 ホスト側の実装
 format/clap/             CLAP ホスト側の実装（情報表示のみ）
 host/                    プラグイン形式に依存しない共通語彙（`Kind`）
@@ -201,6 +203,19 @@ include/clap/            同梱した CLAP ヘッダ（MIT）
 format/vst2/testdata/    テスト用の最小ネイティブ VST2 プラグイン（C）
 format/clap/testdata/    テスト用の最小ネイティブ CLAP プラグイン（C）
 ```
+
+`cmd` 以下の `main` は `runtime/standalone` / `runtime/jack` の
+`Main` を呼ぶだけです。
+
+`runtime/standalone` パッケージ:
+
+- `Main` / `Run` — `plugwith` の引数解析、`info` / `scan` / `paths` /
+  `version`、子プロセス probe を実装する。
+
+`runtime/jack` パッケージ:
+
+- `Main` / `Run` — JACK クライアントの起動、ポート構成、VST2 音声処理、
+  MIDI 変換、X11 エディタを実装する。
 
 `host` パッケージ:
 
