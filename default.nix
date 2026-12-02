@@ -12,7 +12,7 @@ buildGoModule {
 
   proxyVendor = true;
   # vendorHash = lib.fakeHash;
-  vendorHash = "sha256-eA3Eo7Z9C7YjFgLH+pHi89ywq1e9QJ7hmmGT9cBbFVY=";
+  vendorHash = "sha256-O6rMHxDB6LdfMMHA2yu0/TS4J+8RNkT5gkkqPCbc/5s=";
 
   subPackages = [
     "cmd/plugwith"

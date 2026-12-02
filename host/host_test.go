@@ -142,6 +142,23 @@ func TestHostCanDo(t *testing.T) {
 	if got := canDo("sendVstTimeInfo"); got != 0 {
 		t.Errorf("sendVstTimeInfo = %d, want 0", got)
 	}
+	if got := canDo("sizeWindow"); got != 0 {
+		t.Errorf("sizeWindow = %d, want 0", got)
+	}
+
+	var width, height int
+	h.SizeWindow = func(w, hgt int) {
+		width, height = w, hgt
+	}
+	if got := canDo("sizeWindow"); got != 1 {
+		t.Errorf("sizeWindow = %d, want 1", got)
+	}
+	if got := cb(vst2.HostSizeWindow, 640, 480, nil, 0); got != 1 {
+		t.Errorf("HostSizeWindow = %d, want 1", got)
+	}
+	if width != 640 || height != 480 {
+		t.Errorf("SizeWindow received %dx%d, want 640x480", width, height)
+	}
 
 	h.SendEvents = true
 	h.ReceiveEvents = true

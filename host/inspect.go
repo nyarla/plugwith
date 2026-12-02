@@ -92,6 +92,7 @@ type Info struct {
 	Version            int32               `json:"version"`
 	Flags              vst2.PluginFlag     `json:"flags"`
 	FlagNames          []string            `json:"flagNames"`
+	HasEditor          bool                `json:"hasEditor"`
 	Inputs             int                 `json:"inputs"`
 	Outputs            int                 `json:"outputs"`
 	MIDIInputChannels  int                 `json:"midiInputChannels"`

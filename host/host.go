@@ -53,6 +53,10 @@ type Host struct {
 	// ProcessEvents, when not nil, is called when the plugin sends events
 	// to the host. It must not retain the events after it returns.
 	ProcessEvents func(*vst2.EventsPtr)
+	// SizeWindow, when not nil, is called when the plugin asks the host to
+	// resize its editor window. index is the requested width and value the
+	// requested height.
+	SizeWindow func(width, height int)
 	// Debug, when not nil, is called for every callback the plugin sends.
 	// It is used for verbose logging and must be cheap.
 	Debug func(op vst2.HostOpcode, index int32, value int64, opt float32)
@@ -108,7 +112,13 @@ func (h *Host) Callback() vst2.HostCallbackFunc {
 			return 0
 		case vst2.HostIdle:
 			return 0
-		case vst2.HostIOChanged, vst2.HostSizeWindow, vst2.HostUpdateDisplay,
+		case vst2.HostSizeWindow:
+			if h.SizeWindow == nil {
+				return 0
+			}
+			h.SizeWindow(int(index), int(value))
+			return 1
+		case vst2.HostIOChanged, vst2.HostUpdateDisplay,
 			vst2.HostBeginEdit, vst2.HostEndEdit:
 			return 1
 		default:
@@ -129,6 +139,10 @@ func (h *Host) canDo(name vst2.HostCanDoString) int64 {
 		}
 	case vst2.HostCanSendTimeInfo:
 		if h.TimeInfo != nil {
+			return 1
+		}
+	case vst2.HostCanSizeWindow:
+		if h.SizeWindow != nil {
 			return 1
 		}
 	case vst2.HostCanStartStopProcess:

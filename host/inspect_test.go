@@ -90,6 +90,9 @@ func TestProbe(t *testing.T) {
 	if info.Version != 1000 {
 		t.Errorf("Version = %d", info.Version)
 	}
+	if info.HasEditor {
+		t.Error("HasEditor = true, want false")
+	}
 	if info.NumParams != 2 || info.NumPrograms != 2 {
 		t.Errorf("params/programs = %d/%d", info.NumParams, info.NumPrograms)
 	}

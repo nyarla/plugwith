@@ -122,6 +122,7 @@ func (i *Instance) inspect(abs string, opts Options) (*Info, error) {
 		NumParams:        plugin.NumParams(),
 		NumPrograms:      plugin.NumPrograms(),
 		Flags:            plugin.Flags(),
+		HasEditor:        plugin.Flags()&vst2.PluginHasEditor != 0,
 		FloatProcessing:  plugin.CanProcessFloat32(),
 		DoubleProcessing: plugin.CanProcessFloat64(),
 	}

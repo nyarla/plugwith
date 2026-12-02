@@ -3,7 +3,7 @@
 // The plugin's VST2 type is detected from its category and flags. Instruments
 // get a MIDI input port and effects get the audio ports the plugin declares;
 // plugins that can exchange MIDI events with their host get the matching MIDI
-// ports as well.
+// ports as well. With -gui, the plugin editor is shown in an X11 window.
 package main
 
 import (
@@ -33,6 +33,7 @@ Usage:
 
 Options:
   -name <name>   JACK client name (default: the plugin name)
+  -gui           show the plugin editor in an X11 window
   -debug         print plugin dispatches and host callbacks
   -version       print the version
   -h, -help      print this message
@@ -50,6 +51,7 @@ host. Connect the ports with a JACK patchbay or with jack_connect(1).
 
 type config struct {
 	name    string
+	gui     bool
 	debug   bool
 	version bool
 }
@@ -66,6 +68,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("plugwith-jack-client", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(fs.Output(), usageText) }
 	fs.StringVar(&cfg.name, "name", "", "JACK client name")
+	fs.BoolVar(&cfg.gui, "gui", false, "show the plugin editor in an X11 window")
 	fs.BoolVar(&cfg.debug, "debug", false, "log plugin dispatches and host callbacks")
 	fs.BoolVar(&cfg.version, "version", false, "print the version")
 	if err := fs.Parse(args); err != nil {
@@ -88,6 +91,9 @@ func run(args []string) error {
 func runClient(path string, cfg config) error {
 	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
 
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
 	opts := host.Options{
 		// The final MIDI port plan is known only after the plugin has been
 		// opened, but many plugins ask the host about MIDI in effOpen. Tell
@@ -106,6 +112,17 @@ func runClient(path string, cfg config) error {
 		return err
 	}
 	defer inst.Close()
+
+	var editor *x11Editor
+	if cfg.gui {
+		if !inst.Info.HasEditor {
+			return fmt.Errorf("plugin %s does not provide an editor", pluginName(inst.Info))
+		}
+		editor = newX11Editor(inst, logger, cfg.debug)
+		// Set this before the plugin is resumed so sizeWindow requests made
+		// from the audio thread can not race with a later assignment.
+		inst.Host().SizeWindow = editor.requestSize
+	}
 
 	plan, err := makePortPlan(inst.Info)
 	if err != nil {
@@ -130,6 +147,12 @@ func runClient(path string, cfg config) error {
 	if err := r.start(); err != nil {
 		return err
 	}
+	if editor != nil {
+		if err := editor.start(ctx); err != nil {
+			return err
+		}
+		defer editor.Close()
+	}
 
 	fmt.Printf("Plugin: %s (%s)\n", pluginName(inst.Info), inst.Info.Kind)
 	if vendor := inst.Info.Vendor; vendor != "" {
@@ -137,15 +160,22 @@ func runClient(path string, cfg config) error {
 	}
 	fmt.Printf("Client: %s\n", client.GetName())
 	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
+	if editor != nil {
+		fmt.Println("Editor: X11 window opened")
+	}
 	logger.Printf("active; press Ctrl-C to quit")
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	var editorDone <-chan struct{}
+	if editor != nil {
+		editorDone = editor.Done()
+	}
 	select {
 	case <-ctx.Done():
 		logger.Printf("shutting down")
 	case <-r.done:
 		logger.Printf("JACK server shut down")
+	case <-editorDone:
+		logger.Printf("editor closed, shutting down")
 	}
 	return nil
 }

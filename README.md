@@ -9,8 +9,11 @@ CLI `plugwith` と、VST2 プラグインを JACK クライアントとして動
 - Go 1.26 以降
 - cgo が使える C コンパイラ（`pipelined.dev/audio/vst2` が cgo を使います）
 - JACK 2 の開発ファイル（`plugwith-jack-client` が `libjack` を使います）
+- `plugwith-jack-client -gui` を使う場合は X11 の `DISPLAY`
 
 Debian / Ubuntu では `libjack-jackd2-dev` をインストールしてください。
+X11 接続は Go のバインディングを使うため、ビルドに `libX11` の開発ファイルは
+必要ありません。
 
 ## ビルド
 
@@ -39,6 +42,7 @@ Parameters:        2
 Programs:          2
 Current program:   Init
 Precision:         float32
+Editor:            no
 Flags:             floatProcessing, programChunks
 
 Capabilities:
@@ -95,6 +99,7 @@ plugwith-jack-client: active; press Ctrl-C to quit
 | オプション | 説明 |
 | --- | --- |
 | `-name <name>` | JACK クライアント名（既定: プラグイン名） |
+| `-gui` | プラグインのエディタを X11 ウィンドウで表示する |
 | `-debug` | プラグインへの dispatch とホストコールバックを表示する |
 | `-version` | バージョンを表示する |
 
@@ -131,6 +136,28 @@ $ jack_connect Gain:audio_out_2 system:playback_2
 処理精度はプラグインが float 処理に対応していれば float32、そうでなければ
 float64 を使います。
 
+### X11 GUI
+
+`effFlagsHasEditor` を持つプラグインは `-gui` でエディタを表示できます。
+
+```console
+$ plugwith-jack-client -gui /usr/lib/vst/some-synth.so
+Plugin: Some Synth (instrument)
+Client: Some_Synth
+Ports:  audio_out_1, audio_out_2, midi_in
+Editor: X11 window opened
+plugwith-jack-client: active; press Ctrl-C to quit
+```
+
+X11 への接続は Go の X11 バインディング（`github.com/jezek/xgb`）で行い、
+VST2 の `effEditGetRect` / `effEditOpen` / `effEditIdle` / `effEditClose` を
+GUI スレッドで呼び出します。プラグインが `audioMasterSizeWindow` で要求
+したサイズ変更も X11 ウィンドウへ反映します。GUI を閉じると JACK
+クライアントも終了します。
+
+`-gui` は `DISPLAY` が設定された X11 環境で使用してください。プラグインが
+エディタを持たない場合はエラーになります。
+
 ## 構成
 
 ```
@@ -143,7 +170,7 @@ host/testdata/           テスト用の最小ネイティブ VST2 プラグイ�
 `host` パッケージ:
 
 - `Host` — プラグインからのコールバック（サンプルレート、バッファサイズ、
-  ベンダー名、MIDI イベントなど）に応答する実装。
+  ベンダー名、MIDI イベント、ウィンドウサイズ変更など）に応答する実装。
 - `Open` — プラグインをロードし、`Info` を収集したまま処理可能な状態で
   保持する。`Instance.Close` で終了する。
 - `Probe` / `ProbeWith` — プラグインをロードして `Info` を収集し、閉じる。
@@ -173,13 +200,14 @@ host/testdata/           テスト用の最小ネイティブ VST2 プラグイ�
 ## 既知の制限
 
 - `plugwith` は情報表示のみで、音声処理は行いません。
-- `plugwith-jack-client` はパラメータや MIDI プログラムを切り替える UI を
-  持たず、MIDI 入出力と音声処理だけを行います。パラメータはプラグインの
-  初期値のままです。
+- `plugwith-jack-client` はパラメータや MIDI プログラムを切り替える独自 UI
+  を持ちません。パラメータはプラグインの初期値のままです。操作はプラグイン
+  自身のエディタ（`-gui`）に依存します。
 - JACK のリアルタイムスレッド内で Go の割り当て（MIDI イベントの変換や
   バッファサイズ変更時の再確保）が発生します。通常のバッファサイズでは
   動作しますが、厳密なリアルタイム性は保証しません。
-- プラグイン GUI（エディタ）には未対応です。
+- プラグイン GUI は X11 のみ対応しています。Wayland ネイティブや macOS、
+  Windows のエディタ表示は未対応です。
 - Linux での動作を確認しています。macOS の `.vst` バンドルと Windows の
   読み込みは未検証です。
 - パラメータ・プログラムの一覧は 4096 件で打ち切ります。

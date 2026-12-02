@@ -36,6 +36,7 @@ func writeInfo(w io.Writer, info *host.Info, short bool) {
 		row("Current program:", "%s", info.CurrentProgram)
 	}
 	row("Precision:", "%s", precisionString(info))
+	row("Editor:", "%s", yesNo(info.HasEditor))
 	row("Flags:", "%s", joinOrDash(info.FlagNames))
 	if !info.HeaderAvailable {
 		row("Note:", "%s", "plugin header not readable on this platform; inputs, outputs and unique ID are unknown")
@@ -165,6 +166,13 @@ func parameterKind(p host.Parameter) string {
 	default:
 		return "-"
 	}
+}
+
+func yesNo(v bool) string {
+	if v {
+		return "yes"
+	}
+	return "no"
 }
 
 func answerString(answer int8) string {
