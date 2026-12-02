@@ -54,8 +54,9 @@ type Info struct {
 	Version     string    `json:"version"`
 	Kind        host.Kind `json:"kind"`
 
-	// The fields below need extensions that are not implemented yet; nil
-	// means the host does not know the value.
+	// The fields below are only known after the plugin is opened with
+	// Open; Probe leaves them nil. A nil pointer means the host does not
+	// know the value.
 	Inputs             *int `json:"inputs,omitempty"`
 	Outputs            *int `json:"outputs,omitempty"`
 	MIDIInputChannels  *int `json:"midiInputChannels,omitempty"`

@@ -16,6 +16,13 @@ import (
 // plugins are loaded.
 func buildFixture(t *testing.T, extra ...string) string {
 	t.Helper()
+	return buildSource(t, filepath.Join("testdata", "minimal.c"), extra...)
+}
+
+// buildSource compiles one of the C fixtures into a native CLAP library and
+// returns its path.
+func buildSource(t *testing.T, source string, extra ...string) string {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping native plugin build in short mode")
 	}
@@ -30,14 +37,15 @@ func buildFixture(t *testing.T, extra ...string) string {
 	if err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "minimal.clap")
+	name := strings.TrimSuffix(filepath.Base(source), ".c") + ".clap"
+	out := filepath.Join(t.TempDir(), name)
 	args := []string{
 		"-shared", "-fPIC",
 		"-I", filepath.Join("..", "..", "include"),
 		"-o", out,
 	}
 	args = append(args, extra...)
-	args = append(args, filepath.Join("testdata", "minimal.c"))
+	args = append(args, source)
 	cmd := exec.Command(ccPath, args...)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("failed to build fixture: %v\n%s", err, b)

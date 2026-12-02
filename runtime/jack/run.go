@@ -1,9 +1,15 @@
 // Package jack implements the plugwith-jack-client runtime.
 //
-// The plugin's VST2 type is detected from its category and flags. Instruments
-// get a MIDI input port and effects get the audio ports the plugin declares;
-// plugins that can exchange MIDI events with their host get the matching MIDI
-// ports as well. With -gui, the plugin editor is shown in an X11 window.
+// VST2 and CLAP plugins are supported. The format is detected from the file
+// before it is loaded; the two formats share the CLI and the JACK port
+// layout, but keep separate implementations until their plugin APIs are
+// abstracted.
+//
+// For VST2 the plugin type is detected from its category and flags. CLAP uses
+// its audio and note port extensions. Instruments get a MIDI input port and
+// effects get the audio ports the plugin declares; plugins that can exchange
+// MIDI events with their host get the matching MIDI ports as well. With -gui,
+// a VST2 plugin editor is shown in an X11 window.
 package jack
 
 import (
@@ -18,6 +24,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/gui/x11"
 	jacklib "github.com/xthexder/go-jack"
@@ -28,34 +35,40 @@ import (
 // -ldflags "-X github.com/nyarla/plugwith/runtime/jack.Version=...".
 var Version = "0.1.0-dev"
 
-const usageText = `plugwith-jack-client - run a VST2 plugin as a JACK client
+const usageText = `plugwith-jack-client - run a VST2 or CLAP plugin as a JACK client
 
 Usage:
   plugwith-jack-client [options] <plugin>
 
 Options:
-  -name <name>   JACK client name (default: the plugin name)
-  -gui           show the plugin editor in an X11 window
-  -debug         print plugin dispatches and host callbacks
-  -version       print the version
-  -h, -help      print this message
+  -name <name>       JACK client name (default: the plugin name)
+  -plugin-id <id>    select a plugin inside a bundled CLAP library
+  -gui               show a VST2 plugin editor in an X11 window
+  -debug             print plugin calls and host callbacks
+  -version           print the version
+  -h, -help          print this message
 
-The plugin type reported by VST2 decides which ports are created:
+The plugin format is detected from the file. For VST2 the plugin type
+reported by the plugin decides which ports are created:
 
   instrument     MIDI input, plus the audio inputs/outputs the plugin declares
   effect         audio inputs/outputs the plugin declares
   generator      audio outputs, usually without audio inputs
   other          audio inputs/outputs the plugin declares
 
+For CLAP the audio-ports and note-ports extensions are used. Plugins without
+the audio-ports extension get no audio ports.
+
 MIDI output ports are created only for plugins that can send events to their
 host. Connect the ports with a JACK patchbay or with jack_connect(1).
 `
 
 type config struct {
-	name    string
-	gui     bool
-	debug   bool
-	version bool
+	name     string
+	pluginID string
+	gui      bool
+	debug    bool
+	version  bool
 }
 
 // Main runs the JACK client CLI and returns the process exit code.
@@ -73,6 +86,7 @@ func Run(args []string) error {
 	fs := flag.NewFlagSet("plugwith-jack-client", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(fs.Output(), usageText) }
 	fs.StringVar(&cfg.name, "name", "", "JACK client name")
+	fs.StringVar(&cfg.pluginID, "plugin-id", "", "select a plugin inside a bundled CLAP library")
 	fs.BoolVar(&cfg.gui, "gui", false, "show the plugin editor in an X11 window")
 	fs.BoolVar(&cfg.debug, "debug", false, "log plugin dispatches and host callbacks")
 	fs.BoolVar(&cfg.version, "version", false, "print the version")
@@ -90,10 +104,55 @@ func Run(args []string) error {
 		fs.Usage()
 		return errors.New("exactly one plugin path is required")
 	}
-	return runClient(fs.Arg(0), cfg)
+	path := fs.Arg(0)
+	format, err := detectFormat(path)
+	if err != nil {
+		return err
+	}
+	switch format {
+	case formatCLAP:
+		return runCLAPClient(path, cfg)
+	default:
+		if cfg.pluginID != "" {
+			return errors.New("-plugin-id is only supported for CLAP plugins")
+		}
+		return runVST2Client(path, cfg)
+	}
 }
 
-func runClient(path string, cfg config) error {
+// pluginFormat is the plugin API detected from a plugin path.
+type pluginFormat int
+
+const (
+	formatVST2 pluginFormat = iota
+	formatCLAP
+)
+
+// detectFormat decides which loader to use. A .clap extension always means
+// CLAP. Otherwise the VST2 entry point is checked first, because VST2 is the
+// format the client supported first, and because Preflight is a no-op for
+// non-shared-library paths on platforms without ELF support. A file that
+// exports both entry points (which no reasonable plugin does) is treated as
+// VST2.
+func detectFormat(path string) (pluginFormat, error) {
+	if strings.EqualFold(filepath.Ext(path), ".clap") {
+		if err := clap.Preflight(path); err != nil {
+			return 0, fmt.Errorf("CLAP plugin: %w", err)
+		}
+		return formatCLAP, nil
+	}
+	vst2Err := vst2host.Preflight(path)
+	if vst2Err == nil {
+		return formatVST2, nil
+	}
+	clapErr := clap.Preflight(path)
+	if clapErr == nil {
+		return formatCLAP, nil
+	}
+	return 0, fmt.Errorf("not a VST2 or CLAP plugin: %v; %v", vst2Err, clapErr)
+}
+
+func runVST2Client(path string, cfg config) error {
 	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -193,12 +252,18 @@ func pluginName(info *vst2host.Info) string {
 }
 
 func clientName(requested string, info *vst2host.Info) string {
+	return composeClientName(requested, info.PluginName, info.FileName)
+}
+
+// composeClientName picks the JACK client name from the requested name or the
+// plugin name, falling back to the file name.
+func composeClientName(requested, pluginName, fileName string) string {
 	name := requested
 	if name == "" {
-		name = info.PluginName
+		name = pluginName
 	}
 	if name == "" {
-		name = strings.TrimSuffix(info.FileName, filepath.Ext(info.FileName))
+		name = strings.TrimSuffix(fileName, filepath.Ext(fileName))
 	}
 	name = sanitizeClientName(name)
 	if name == "" {
