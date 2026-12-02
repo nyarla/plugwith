@@ -49,6 +49,11 @@ in
         gotools
 
         stdenv.cc
+        libjack2
+        libjack2.dev
+        pkg-config
+
+        helm
 
         # for editors
         neovim

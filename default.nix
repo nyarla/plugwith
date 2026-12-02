@@ -2,6 +2,8 @@
   lib,
 
   buildGoModule,
+  pkg-config,
+  libjack2,
 }:
 buildGoModule {
   pname = "plugwith";
@@ -10,12 +12,18 @@ buildGoModule {
 
   proxyVendor = true;
   # vendorHash = lib.fakeHash;
-  vendorHash = "sha256-oZtN/xrp/uFtErwIlfOrieLGN0NyrYNjS4+XMaWVUNg=";
+  vendorHash = "sha256-O6rMHxDB6LdfMMHA2yu0/TS4J+8RNkT5gkkqPCbc/5s=";
 
-  subPackages = [ "cmd/plugwith" ];
+  subPackages = [
+    "cmd/plugwith"
+    "cmd/plugwith-jack-client"
+  ];
+
+  nativeBuildInputs = [ pkg-config ];
+  buildInputs = [ libjack2 libjack2.dev ];
 
   env = {
-    CGO_ENABLE = "1";
+    CGO_ENABLED = "1";
   };
 
   ldflags = [

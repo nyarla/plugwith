@@ -122,3 +122,82 @@ func TestHostCallbackDefaults(t *testing.T) {
 		t.Errorf("debug calls = %d, want 1", calls)
 	}
 }
+
+func TestHostCanDo(t *testing.T) {
+	h := &Host{}
+	cb := h.Callback()
+	canDo := func(name string) int64 {
+		buf := append([]byte(name), 0)
+		return cb(vst2.HostCanDo, 0, 0, unsafe.Pointer(&buf[0]), 0)
+	}
+
+	for _, name := range []string{"sendVstEvents", "sendVstMidiEvent", "receiveVstEvents", "receiveVstMidiEvent"} {
+		if got := canDo(name); got != 0 {
+			t.Errorf("%s = %d, want 0", name, got)
+		}
+	}
+	if got := canDo("startStopProcess"); got != 1 {
+		t.Errorf("startStopProcess = %d, want 1", got)
+	}
+	if got := canDo("sendVstTimeInfo"); got != 0 {
+		t.Errorf("sendVstTimeInfo = %d, want 0", got)
+	}
+	if got := canDo("sizeWindow"); got != 0 {
+		t.Errorf("sizeWindow = %d, want 0", got)
+	}
+
+	var width, height int
+	h.SizeWindow = func(w, hgt int) {
+		width, height = w, hgt
+	}
+	if got := canDo("sizeWindow"); got != 1 {
+		t.Errorf("sizeWindow = %d, want 1", got)
+	}
+	if got := cb(vst2.HostSizeWindow, 640, 480, nil, 0); got != 1 {
+		t.Errorf("HostSizeWindow = %d, want 1", got)
+	}
+	if width != 640 || height != 480 {
+		t.Errorf("SizeWindow received %dx%d, want 640x480", width, height)
+	}
+
+	h.SendEvents = true
+	h.ReceiveEvents = true
+	h.TimeInfo = &vst2.TimeInfo{}
+	for _, name := range []string{"sendVstEvents", "sendVstMidiEvent", "sendVstMidiEventFlagIsRealtime", "receiveVstEvents", "receiveVstMidiEvent", "sendVstTimeInfo"} {
+		if got := canDo(name); got != 1 {
+			t.Errorf("%s = %d, want 1", name, got)
+		}
+	}
+	if got := canDo("acceptIOChanges"); got != 0 {
+		t.Errorf("acceptIOChanges = %d, want 0", got)
+	}
+}
+
+func TestHostProcessEvents(t *testing.T) {
+	h := &Host{}
+	events := vst2.Events()
+	defer events.Free()
+
+	if got := h.Callback()(vst2.HostProcessEvents, 0, 0, unsafe.Pointer(events), 0); got != 0 {
+		t.Errorf("HostProcessEvents without handler = %d, want 0", got)
+	}
+
+	var received *vst2.EventsPtr
+	h.ProcessEvents = func(e *vst2.EventsPtr) { received = e }
+	if got := h.Callback()(vst2.HostProcessEvents, 0, 0, unsafe.Pointer(events), 0); got != 1 {
+		t.Errorf("HostProcessEvents with handler = %d, want 1", got)
+	}
+	if received != events {
+		t.Errorf("handler received %p, want %p", received, events)
+	}
+}
+
+func TestCString(t *testing.T) {
+	buf := append([]byte("sendVstMidiEvent"), 0, 'x')
+	if got := cString(unsafe.Pointer(&buf[0])); got != "sendVstMidiEvent" {
+		t.Errorf("cString = %q", got)
+	}
+	if got := cString(nil); got != "" {
+		t.Errorf("cString(nil) = %q", got)
+	}
+}

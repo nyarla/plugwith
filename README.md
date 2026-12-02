@@ -1,17 +1,25 @@
 # plugwith
 
-VST2 プラグインホスト（開発中）。まずは VST2 プラグインの情報を表示できる
-スタンドアロン CLI `plugwith` を実装しています。
+VST2 プラグインホスト（開発中）。プラグインの情報を表示するスタンドアロン
+CLI `plugwith` と、VST2 プラグインを JACK クライアントとして動かす
+`plugwith-jack-client` を実装しています。
 
 ## 必要なもの
 
 - Go 1.26 以降
 - cgo が使える C コンパイラ（`pipelined.dev/audio/vst2` が cgo を使います）
+- JACK 2 の開発ファイル（`plugwith-jack-client` が `libjack` を使います）
+- `plugwith-jack-client -gui` を使う場合は X11 の `DISPLAY`
+
+Debian / Ubuntu では `libjack-jackd2-dev` をインストールしてください。
+X11 接続は Go のバインディングを使うため、ビルドに `libX11` の開発ファイルは
+必要ありません。
 
 ## ビルド
 
 ```console
 $ go build -o plugwith ./cmd/plugwith
+$ go build -o plugwith-jack-client ./cmd/plugwith-jack-client
 ```
 
 ## 使い方
@@ -24,14 +32,17 @@ Name:              Gain
 Product:           plugwith test plugin
 Vendor:            nyarla
 Category:          Effect
+Kind:              effect
 Unique ID:         tset (0x74736574)
 Version:           1000
 Vendor version:    1234
 Inputs / outputs:  2 in / 2 out
+MIDI inputs / outputs: 0 / 0
 Parameters:        2
 Programs:          2
 Current program:   Init
 Precision:         float32
+Editor:            no
 Flags:             floatProcessing, programChunks
 
 Capabilities:
@@ -69,21 +80,104 @@ Programs:
 オプションはプラグインのパスの後ろに書いても構いません
 （`plugwith info plugin.so -json`）。
 
+## JACK クライアント
+
+VST2 プラグインを読み込み、そのプラグインを JACK クライアントとして
+公開します。
+
+```console
+$ plugwith-jack-client /usr/lib/vst/gain.so
+Plugin: Gain (effect)
+Vendor: nyarla
+Client: Gain
+Ports:  audio_in_1, audio_in_2, audio_out_1, audio_out_2
+plugwith-jack-client: active; press Ctrl-C to quit
+```
+
+オプション:
+
+| オプション | 説明 |
+| --- | --- |
+| `-name <name>` | JACK クライアント名（既定: プラグイン名） |
+| `-gui` | プラグインのエディタを X11 ウィンドウで表示する |
+| `-debug` | プラグインへの dispatch とホストコールバックを表示する |
+| `-version` | バージョンを表示する |
+
+### プラグイン種別とポート
+
+VST2 のカテゴリ（`effGetPlugCategory`）と `effFlagsIsSynth` から
+プラグイン種別を判定し、JACK のポート構成に反映します。
+
+| 種別 | ポート |
+| --- | --- |
+| Instrument（Synth / IsSynth） | `midi_in` と、プラグインが宣言する音声出力。音声入力があるプラグインでは `audio_in_*` も作成 |
+| Effect / Analysis / Mastering など | プラグインが宣言する `audio_in_*` と `audio_out_*` |
+| Generator | プラグインが宣言する音声出力（通常は入力なし） |
+| MIDI 送受信に対応するプラグイン | 上記に加えて `midi_in` / `midi_out` |
+
+MIDI を受け取れるかは `receiveVstEvents` / `receiveVstMidiEvent` の
+`effCanDo`、`effGetNumMidiInputChannels`、および Instrument かどうかで
+判定します。MIDI を送信できるかは `sendVstEvents` / `sendVstMidiEvent` と
+`effGetNumMidiOutputChannels` で判定し、Yes の場合だけ `midi_out` を
+作成します。
+
+ポートは自動接続しません。`jack_connect` や patchbay で接続してください。
+
+```console
+$ jack_connect system:capture_1 Gain:audio_in_1
+$ jack_connect system:capture_2 Gain:audio_in_2
+$ jack_connect Gain:audio_out_1 system:playback_1
+$ jack_connect Gain:audio_out_2 system:playback_2
+```
+
+サンプルレートとバッファサイズは JACK から取得し、プラグインへ
+`effSetSampleRate` / `effSetBufferSize` で通知します。JACK 側でバッファ
+サイズが変わった場合はプラグインのバッファも再確保します。
+処理精度はプラグインが float 処理に対応していれば float32、そうでなければ
+float64 を使います。
+
+### X11 GUI
+
+`effFlagsHasEditor` を持つプラグインは `-gui` でエディタを表示できます。
+
+```console
+$ plugwith-jack-client -gui /usr/lib/vst/some-synth.so
+Plugin: Some Synth (instrument)
+Client: Some_Synth
+Ports:  audio_out_1, audio_out_2, midi_in
+Editor: X11 window opened
+plugwith-jack-client: active; press Ctrl-C to quit
+```
+
+X11 への接続は Go の X11 バインディング（`github.com/jezek/xgb`）で行い、
+VST2 の `effEditGetRect` / `effEditOpen` / `effEditIdle` / `effEditClose` を
+GUI スレッドで呼び出します。プラグインが `audioMasterSizeWindow` で要求
+したサイズ変更も X11 ウィンドウへ反映します。GUI を閉じると JACK
+クライアントも終了します。
+
+`-gui` は `DISPLAY` が設定された X11 環境で使用してください。プラグインが
+エディタを持たない場合はエラーになります。
+
 ## 構成
 
 ```
-cmd/plugwith/   スタンドアロン CLI
-host/           VST2 ホスト側の実装
-host/testdata/  テスト用の最小ネイティブ VST2 プラグイン（C）
+cmd/plugwith/            スタンドアロン CLI
+cmd/plugwith-jack-client/ JACK クライアント
+host/                    VST2 ホスト側の実装
+host/testdata/           テスト用の最小ネイティブ VST2 プラグイン（C）
 ```
 
 `host` パッケージ:
 
 - `Host` — プラグインからのコールバック（サンプルレート、バッファサイズ、
-  ベンダー名など）に応答する実装。
-- `Probe` / `ProbeWith` — プラグインをロードして `Info` を収集する。
+  ベンダー名、MIDI イベント、ウィンドウサイズ変更など）に応答する実装。
+- `Open` — プラグインをロードし、`Info` を収集したまま処理可能な状態で
+  保持する。`Instance.Close` で終了する。
+- `Probe` / `ProbeWith` — プラグインをロードして `Info` を収集し、閉じる。
 - `Scan` / `PluginPaths` — ディレクトリからプラグインを探す。
 - `Preflight` — ロード前にプラグインらしいファイルかを検証する。
+- `Kind` / `kindOf` — カテゴリと `effFlagsIsSynth` からプラグイン種別を
+  判定する。
 
 ## 設計メモ
 
@@ -105,15 +199,22 @@ host/testdata/  テスト用の最小ネイティブ VST2 プラグイン（C）
 
 ## 既知の制限
 
-- 音声処理はまだ実装していません（情報表示のみ）。
-- プラグイン GUI（エディタ）には未対応です。
+- `plugwith` は情報表示のみで、音声処理は行いません。
+- `plugwith-jack-client` はパラメータや MIDI プログラムを切り替える独自 UI
+  を持ちません。パラメータはプラグインの初期値のままです。操作はプラグイン
+  自身のエディタ（`-gui`）に依存します。
+- JACK のリアルタイムスレッド内で Go の割り当て（MIDI イベントの変換や
+  バッファサイズ変更時の再確保）が発生します。通常のバッファサイズでは
+  動作しますが、厳密なリアルタイム性は保証しません。
+- プラグイン GUI は X11 のみ対応しています。Wayland ネイティブや macOS、
+  Windows のエディタ表示は未対応です。
 - Linux での動作を確認しています。macOS の `.vst` バンドルと Windows の
   読み込みは未検証です。
 - パラメータ・プログラムの一覧は 4096 件で打ち切ります。
 
 ## 今後の予定
 
-1. プラグインのロードと音声処理（オフラインレンダリング、WAV 入出力）
-2. パラメータの設定・プリセット（チャンク）の保存
-3. リアルタイム再生と MIDI 入力
-4. 複数プラグインのチェイン
+1. パラメータの設定・プリセット（チャンク）の保存
+2. MIDI プログラム・ベンド情報の扱い
+3. 複数プラグインのチェイン
+4. オフラインレンダリング（WAV 入出力）
