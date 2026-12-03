@@ -1,14 +1,20 @@
 package jack
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	ossignal "os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/gui/x11"
 	jacklib "github.com/xthexder/go-jack"
 	"pipelined.dev/audio/vst2"
 	"pipelined.dev/signal"
@@ -421,4 +427,136 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func runVST2Client(path string, cfg config) error {
+	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
+
+	ctx, stopSignals := ossignal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	opts := vst2host.Options{
+		// The final MIDI port plan is known only after the plugin has been
+		// opened, but many plugins ask the host about MIDI in effOpen. Tell
+		// them yes while loading; start() narrows this to the ports that
+		// were actually created.
+		ConfigureHost: func(h *vst2host.Host) {
+			h.SendEvents = true
+			h.ReceiveEvents = true
+		},
+	}
+	if cfg.debug {
+		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
+	}
+	inst, err := vst2host.Open(path, opts)
+	if err != nil {
+		return err
+	}
+	defer inst.Close()
+
+	var editor *x11.VST2Editor
+	if cfg.gui {
+		if !inst.Info.HasEditor {
+			return fmt.Errorf("plugin %s does not provide an editor", vst2PluginName(inst.Info))
+		}
+		editor = x11.NewVST2Editor(inst, logger, cfg.debug)
+		// Set this before the plugin is resumed so sizeWindow requests made
+		// from the audio thread can not race with a later assignment.
+		inst.Host().SizeWindow = editor.RequestSize
+	}
+
+	plan, err := makeVST2PortPlan(inst.Info)
+	if err != nil {
+		return err
+	}
+
+	client, status := jacklib.ClientOpen(vst2ClientName(cfg.name, inst.Info), jacklib.NoStartServer)
+	if client == nil {
+		if err := jacklib.StrError(status); err != nil {
+			return fmt.Errorf("cannot connect to JACK: %w", err)
+		}
+		return errors.New("cannot connect to JACK")
+	}
+
+	r, err := newVST2Runtime(inst, plan, client, logger)
+	if err != nil {
+		client.Close()
+		return err
+	}
+	defer r.stop()
+
+	if err := r.start(); err != nil {
+		return err
+	}
+	if editor != nil {
+		if err := editor.Start(ctx); err != nil {
+			return err
+		}
+		defer editor.Close()
+	}
+
+	fmt.Printf("Plugin: %s (%s)\n", vst2PluginName(inst.Info), inst.Info.Kind)
+	if vendor := inst.Info.Vendor; vendor != "" {
+		fmt.Printf("Vendor: %s\n", vendor)
+	}
+	fmt.Printf("Client: %s\n", client.GetName())
+	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
+	if editor != nil {
+		fmt.Println("Editor: X11 window opened")
+	}
+	logger.Printf("active; press Ctrl-C to quit")
+
+	var editorDone <-chan struct{}
+	if editor != nil {
+		editorDone = editor.Done()
+	}
+	select {
+	case <-ctx.Done():
+		logger.Printf("shutting down")
+	case <-r.done:
+		logger.Printf("JACK server shut down")
+	case <-editorDone:
+		logger.Printf("editor closed, shutting down")
+	}
+	return nil
+}
+
+// makeVST2PortPlan builds the JACK ports that reflect a VST2 plugin's type
+// and declared connectivity.
+func makeVST2PortPlan(info *vst2host.Info) (portPlan, error) {
+	if info == nil {
+		return portPlan{}, errors.New("plugin information is missing")
+	}
+	if !info.HeaderAvailable {
+		return portPlan{}, errors.New("cannot determine the plugin audio I/O on this platform")
+	}
+	if info.Inputs < 0 || info.Outputs < 0 {
+		return portPlan{}, fmt.Errorf("invalid plugin I/O: %d in / %d out", info.Inputs, info.Outputs)
+	}
+
+	plan := portPlan{
+		audioIn:  info.Inputs,
+		audioOut: info.Outputs,
+		// CanReceiveMIDI treats instruments as receiving MIDI even when the
+		// plugin does not answer the capability query.
+		midiIn: info.CanReceiveMIDI(),
+		// A synth may also emit MIDI (arpeggiators, MIDI effects, ...), but
+		// only create an output port when the plugin actually says it can.
+		midiOut: info.CanSendMIDI(),
+	}
+	if plan.audioIn == 0 && plan.audioOut == 0 && !plan.midiIn && !plan.midiOut {
+		return portPlan{}, errors.New("plugin exposes no usable JACK ports")
+	}
+	return plan, nil
+}
+
+func vst2PluginName(info *vst2host.Info) string {
+	if info.PluginName != "" {
+		return info.PluginName
+	}
+	return info.FileName
+}
+
+func vst2ClientName(requested string, info *vst2host.Info) string {
+	return composeClientName(requested, info.PluginName, info.FileName)
 }

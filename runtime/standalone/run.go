@@ -101,22 +101,6 @@ func (o *options) register(fs *flag.FlagSet) {
 	fs.DurationVar(&o.timeout, "timeout", defaultProbeTimeout, "per plugin probe timeout")
 }
 
-func (o *options) vst2Options() vst2host.Options {
-	opts := vst2host.Options{}
-	if o.debug {
-		opts.Debug = func(line string) { fmt.Fprintf(os.Stderr, "debug: %s\n", line) }
-	}
-	return opts
-}
-
-func (o *options) clapOptions() clap.Options {
-	opts := clap.Options{}
-	if o.debug {
-		opts.Debug = func(line string) { fmt.Fprintf(os.Stderr, "debug: %s\n", line) }
-	}
-	return opts
-}
-
 func runInfo(args []string) error {
 	var opts options
 	fs := newFlagSet("info", &opts)
