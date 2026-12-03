@@ -1,15 +1,12 @@
 #define _GNU_SOURCE
 
 #include <dlfcn.h>
-#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "shim.h"
-
-_Static_assert(sizeof(VstParameterProperties) == 152, "VstParameterProperties layout changed");
 
 typedef intptr_t (*audioMasterCallback)(AEffect* effect, int32_t opcode, int32_t index,
                                         intptr_t value, void* ptr, float opt);
@@ -52,7 +49,6 @@ AEffect* pw_vst2_alloc(void) {
 	if (effect == NULL) {
 		return NULL;
 	}
-	effect->magic = VST2_MAGIC;
 	effect->dispatcher = bridge_dispatch;
 	effect->process = bridge_process_float;
 	effect->processReplacing = bridge_process_float;
@@ -95,36 +91,6 @@ intptr_t pw_vst2_call_master(uintptr_t callback, AEffect* effect, int32_t opcode
 
 void* pw_vst2_uintptr_to_ptr(uintptr_t value) {
 	return (void*)value;
-}
-
-uint32_t pw_vst2_event_count(const VstEvents* events) {
-	if (events == NULL || events->numEvents <= 0) {
-		return 0;
-	}
-	return (uint32_t)events->numEvents;
-}
-
-const VstEvent* pw_vst2_event_at(const VstEvents* events, uint32_t index) {
-	if (events == NULL || index >= pw_vst2_event_count(events)) {
-		return NULL;
-	}
-	VstEvent** items = (VstEvent**)((const char*)events + offsetof(VstEvents, events));
-	return items[index];
-}
-
-int32_t pw_vst2_event_type(const VstEvent* event) {
-	return event == NULL ? 0 : event->type;
-}
-
-int32_t pw_vst2_event_delta(const VstEvent* event) {
-	return event == NULL ? 0 : event->deltaFrames;
-}
-
-const uint8_t* pw_vst2_event_midi_data(const VstEvent* event) {
-	if (event == NULL || event->type != kVstMidiType || event->byteSize < (int32_t)sizeof(VstMidiEvent)) {
-		return NULL;
-	}
-	return ((const VstMidiEvent*)event)->midiData;
 }
 
 AEffect* VSTPluginMain(audioMasterCallback audioMaster) {

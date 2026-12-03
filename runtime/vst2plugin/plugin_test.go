@@ -7,9 +7,54 @@ import (
 	"pipelined.dev/audio/vst2"
 )
 
-func TestParamPropertiesLayout(t *testing.T) {
-	if got := unsafe.Sizeof(paramProperties{}); got != 152 {
-		t.Fatalf("paramProperties size = %d, want 152", got)
+func TestFillParameterProperties(t *testing.T) {
+	if got := unsafe.Sizeof(vst2.ParameterProperties{}); got != 152 {
+		t.Fatalf("ParameterProperties size = %d, want 152", got)
+	}
+
+	info := ParamInfo{
+		Unit:         "dB",
+		Short:        "gain",
+		Switch:       true,
+		IntegerRange: true,
+		MinInteger:   -12,
+		MaxInteger:   12,
+		FloatSteps:   true,
+		Step:         0.1,
+		LargeStep:    0.5,
+	}
+	var props vst2.ParameterProperties
+	info.fillProperties(unsafe.Pointer(&props))
+
+	wantFlags := vst2.ParameterIsSwitch | vst2.ParameterUsesIntegerMinMax | vst2.ParameterUsesFloatStep
+	if props.Flags != wantFlags {
+		t.Errorf("flags = %v, want %v", props.Flags, wantFlags)
+	}
+	if props.MinInteger != -12 || props.MaxInteger != 12 {
+		t.Errorf("integer range = %d..%d", props.MinInteger, props.MaxInteger)
+	}
+	if props.StepInteger != 1 || props.LargeStepInteger != 1 {
+		t.Errorf("integer steps = %d/%d", props.StepInteger, props.LargeStepInteger)
+	}
+	if got := readCString(unsafe.Pointer(&props.Label), len(props.Label)); got != "dB" {
+		t.Errorf("label = %q", got)
+	}
+	if got := readCString(unsafe.Pointer(&props.ShortLabel), len(props.ShortLabel)); got != "gain" {
+		t.Errorf("short label = %q", got)
+	}
+}
+
+func TestPinProperties(t *testing.T) {
+	plugin := &Plugin{inputs: 2, outputs: 2}
+	var props vst2.PinProperties
+	if got := plugin.pinProperties(unsafe.Pointer(&props), 0, true); got != 1 {
+		t.Fatalf("pinProperties = %d, want 1", got)
+	}
+	if props.Flags != vst2.PinIsActive|vst2.PinIsStereo {
+		t.Errorf("flags = %v", props.Flags)
+	}
+	if got := readCString(unsafe.Pointer(&props.Label), len(props.Label)); got != "Input 1" {
+		t.Errorf("label = %q", got)
 	}
 }
 

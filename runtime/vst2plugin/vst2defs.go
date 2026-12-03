@@ -70,6 +70,14 @@ const (
 	hostEndEdit                int32 = 44
 )
 
+// vstEventHeader is the common prefix of VstEvent and VstMidiEvent. It is
+// used to validate the byteSize of an event received from the host before
+// casting it to a pipelined vst2.MIDIEvent.
+type vstEventHeader struct {
+	Type     int32
+	ByteSize int32
+}
+
 // Buffer sizes from the VST2 specification.
 const (
 	maxEffectNameLen = 32

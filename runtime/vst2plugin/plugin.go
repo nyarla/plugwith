@@ -44,7 +44,7 @@ type Plugin struct {
 
 	pendingEvents []MIDIEvent
 
-	rect *C.ERect
+	rect unsafe.Pointer
 
 	errorMu    sync.Mutex
 	lastError  string
@@ -62,6 +62,7 @@ func createPlugin(audioMaster uintptr) unsafe.Pointer {
 		logger.Printf("cannot allocate the VST2 AEffect")
 		return nil
 	}
+	effect.magic = C.int32_t(vst2.EffectMagic)
 	p := &Plugin{
 		effect:     effect,
 		master:     audioMaster,
@@ -69,7 +70,7 @@ func createPlugin(audioMaster uintptr) unsafe.Pointer {
 		debug:      debug,
 		sampleRate: 44100,
 		blockSize:  512,
-		rect:       (*C.ERect)(C.calloc(1, C.sizeof_ERect)),
+		rect:       C.calloc(1, C.size_t(unsafe.Sizeof(vst2.EditorRectangle{}))),
 	}
 	if p.rect == nil {
 		C.pw_vst2_free(effect)
@@ -148,12 +149,12 @@ func (p *Plugin) writeEffect() {
 	p.effect.numParams = C.int32_t(maxInt(0, p.host.NumParams()))
 	p.effect.numInputs = C.int32_t(p.inputs)
 	p.effect.numOutputs = C.int32_t(p.outputs)
-	flags := int32(C.VST2_CAN_REPLACING | C.VST2_CAN_DOUBLE_REPLACING | C.VST2_PROGRAM_CHUNKS)
+	flags := int32(vst2.PluginFloatProcessing | vst2.PluginDoubleProcessing | vst2.PluginProgramChunks)
 	if p.host.HasEditor() {
-		flags |= int32(C.VST2_HAS_EDITOR)
+		flags |= int32(vst2.PluginHasEditor)
 	}
 	if p.host.Describe().IsInstrument {
-		flags |= int32(C.VST2_IS_SYNTH)
+		flags |= int32(vst2.PluginIsSynth)
 	}
 	p.effect.flags = C.int32_t(flags)
 	p.effect.uniqueID = C.int32_t(p.uniqueID)
@@ -333,12 +334,13 @@ func (p *Plugin) pinProperties(ptr unsafe.Pointer, index int32, input bool) int6
 	if int(index) >= count {
 		return 0
 	}
-	props := (*C.VstPinProperties)(ptr)
-	*props = C.VstPinProperties{}
-	writeCString(unsafe.Pointer(&props.label[0]), len(props.label), fmt.Sprintf("%s %d", label, index+1))
-	props.flags = C.kVstPinIsActive
+	props := (*vst2.PinProperties)(ptr)
+	*props = vst2.PinProperties{}
+	labelBuffer := unsafe.Slice((*byte)(unsafe.Pointer(&props.Label)), len(props.Label))
+	copyASCII(labelBuffer, fmt.Sprintf("%s %d", label, index+1))
+	props.Flags = vst2.PinIsActive
 	if count >= 2 {
-		props.flags |= C.kVstPinIsStereo
+		props.Flags |= vst2.PinIsStereo
 	}
 	return 1
 }
@@ -398,11 +400,14 @@ func (p *Plugin) editorRect(ptr unsafe.Pointer) int64 {
 	if height < 1 {
 		height = 1
 	}
-	p.rect.top = 0
-	p.rect.left = 0
-	p.rect.bottom = C.int16_t(height)
-	p.rect.right = C.int16_t(width)
-	*(*unsafe.Pointer)(ptr) = unsafe.Pointer(p.rect)
+	rect := (*vst2.EditorRectangle)(p.rect)
+	*rect = vst2.EditorRectangle{
+		Top:    0,
+		Left:   0,
+		Bottom: int16(height),
+		Right:  int16(width),
+	}
+	*(*unsafe.Pointer)(ptr) = p.rect
 	return 1
 }
 
@@ -777,7 +782,7 @@ func (p *Plugin) closeLocked() {
 		p.logger.Printf("%v", err)
 	}
 	if p.rect != nil {
-		C.free(unsafe.Pointer(p.rect))
+		C.free(p.rect)
 		p.rect = nil
 	}
 	if p.effect != nil {
@@ -791,8 +796,8 @@ func parseEvents(ptr unsafe.Pointer) []MIDIEvent {
 	if ptr == nil {
 		return nil
 	}
-	events := (*C.VstEvents)(ptr)
-	count := int(C.pw_vst2_event_count(events))
+	events := (*vst2.EventsPtr)(ptr)
+	count := events.NumEvents()
 	if count <= 0 {
 		return nil
 	}
@@ -801,24 +806,25 @@ func parseEvents(ptr unsafe.Pointer) []MIDIEvent {
 	}
 	out := make([]MIDIEvent, 0, count)
 	for index := 0; index < count; index++ {
-		event := C.pw_vst2_event_at(events, C.uint32_t(index))
-		if event == nil || int32(C.pw_vst2_event_type(event)) != 1 {
+		event, ok := events.Event(index).(*vst2.MIDIEvent)
+		if !ok {
 			continue
 		}
-		data := C.pw_vst2_event_midi_data(event)
-		if data == nil {
+		header := (*vstEventHeader)(unsafe.Pointer(event))
+		if header.ByteSize < int32(unsafe.Sizeof(vst2.MIDIEvent{})) {
 			continue
 		}
-		length := midiMessageLength(byte(*data))
+		length := midiMessageLength(event.Data[0])
 		if length <= 0 {
 			continue
 		}
-		if length > 3 {
-			length = 3
+		if length > len(event.Data) {
+			length = len(event.Data)
 		}
-		payload := C.GoBytes(unsafe.Pointer(data), C.int(length))
+		payload := make([]byte, length)
+		copy(payload, event.Data[:length])
 		out = append(out, MIDIEvent{
-			Frame: int32(C.pw_vst2_event_delta(event)),
+			Frame: event.DeltaFrames,
 			Data:  payload,
 		})
 	}

@@ -4,7 +4,11 @@
 // inside it.
 package vst2plugin
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"pipelined.dev/audio/vst2"
+)
 
 // MIDIEvent is a raw MIDI message at a sample offset inside a process block.
 type MIDIEvent struct {
@@ -105,59 +109,29 @@ type hosted interface {
 	Close() error
 }
 
-// paramProperties is the layout of the VST2 VstParameterProperties structure.
-// The wrapper fills it from ParamInfo when the host asks.
-type paramProperties struct {
-	StepFloat        float32
-	SmallStepFloat   float32
-	LargeStepFloat   float32
-	Label            [64]byte
-	Flags            int32
-	MinInteger       int32
-	MaxInteger       int32
-	StepInteger      int32
-	LargeStepInteger int32
-	ShortLabel       [8]byte
-	DisplayIndex     int16
-	Category         int16
-	NumInCategory    int16
-	Reserved         int16
-	CategoryLabel    [24]byte
-	Future           [16]byte
-}
-
-// VST2 parameter properties flags.
-const (
-	paramIsSwitch          int32 = 1 << 0
-	paramUsesIntegerMinMax int32 = 1 << 1
-	paramUsesFloatStep     int32 = 1 << 2
-	paramUsesIntStep       int32 = 1 << 3
-)
-
-// fill copies p into the C VstParameterProperties buffer. It is kept on the
-// Go side as a mirror of the C layout; the field offsets are checked by the
-// tests.
+// fillProperties copies p into the VST2 parameter properties buffer. The
+// layout comes from pipelined.dev/audio/vst2 so it stays in sync with the SDK.
 func (p ParamInfo) fillProperties(dst unsafe.Pointer) {
 	if dst == nil {
 		return
 	}
-	buf := (*paramProperties)(dst)
-	*buf = paramProperties{}
+	buf := (*vst2.ParameterProperties)(dst)
+	*buf = vst2.ParameterProperties{}
 	buf.StepFloat = p.Step
 	buf.LargeStepFloat = p.LargeStep
-	copyASCII(buf.Label[:], p.Unit)
+	copyASCII(unsafe.Slice((*byte)(unsafe.Pointer(&buf.Label)), len(buf.Label)), p.Unit)
 	if p.Switch {
-		buf.Flags |= paramIsSwitch
+		buf.Flags |= vst2.ParameterIsSwitch
 	}
 	if p.IntegerRange {
-		buf.Flags |= paramUsesIntegerMinMax
+		buf.Flags |= vst2.ParameterUsesIntegerMinMax
 		buf.MinInteger = p.MinInteger
 		buf.MaxInteger = p.MaxInteger
 		buf.StepInteger = 1
 		buf.LargeStepInteger = 1
 	}
 	if p.FloatSteps {
-		buf.Flags |= paramUsesFloatStep
+		buf.Flags |= vst2.ParameterUsesFloatStep
 	}
-	copyASCII(buf.ShortLabel[:], p.Short)
+	copyASCII(unsafe.Slice((*byte)(unsafe.Pointer(&buf.ShortLabel)), len(buf.ShortLabel)), p.Short)
 }
