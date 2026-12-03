@@ -1,0 +1,36 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSharedLibraryExportsVSTPluginMain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping c-shared build in short mode")
+	}
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Skipf("go tool not available: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "plugwith-vst2.so")
+	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", out, ".")
+	cmd.Dir = "."
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("c-shared build: %v\n%s", err, output)
+	}
+	cmd = exec.Command(goTool, "tool", "nm", out)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go tool nm: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), " T VSTPluginMain") {
+		t.Fatalf("VSTPluginMain is missing from the shared library:\n%s", output)
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Fatalf("built library is missing: %v", err)
+	}
+}

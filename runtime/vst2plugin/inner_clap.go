@@ -1,0 +1,488 @@
+package vst2plugin
+
+import (
+	"fmt"
+	"log"
+	"sync"
+
+	"github.com/nyarla/plugwith/format/clap"
+)
+
+const clapMaxBlock = 8192
+
+// clapHosted adapts format/clap.Instance to the hosted interface.
+type clapHosted struct {
+	inst   *clap.Instance
+	outer  *Plugin
+	logger *log.Logger
+
+	mu         sync.Mutex
+	sampleRate float64
+	blockSize  int
+	active     bool
+	width      int
+	height     int
+	editorOpen bool
+	params     []clap.ParamInfo
+
+	// pending holds the normalized values set by the host since the last
+	// process call. CLAP has no main-thread set_value in clap.params, so
+	// values are delivered as CLAP_EVENT_PARAM_VALUE during process.
+	pending map[int]float32
+}
+
+func openCLAPHosted(path, pluginID string, outer *Plugin) (*clapHosted, error) {
+	opts := clap.OpenOptions{
+		PluginID:   pluginID,
+		SampleRate: 44100,
+		MaxFrames:  clapMaxBlock,
+	}
+	if outer.debug {
+		opts.Debug = func(line string) { outer.logger.Printf("debug: %s", line) }
+	}
+	inst, err := clap.Open(path, opts)
+	if err != nil {
+		return nil, err
+	}
+	a := &clapHosted{
+		inst:       inst,
+		outer:      outer,
+		logger:     outer.logger,
+		sampleRate: 44100,
+		blockSize:  512,
+		width:      320,
+		height:     240,
+		pending:    make(map[int]float32),
+	}
+	if count := inst.ParameterCount(); count > 0 {
+		if count > 4096 {
+			count = 4096
+		}
+		a.params = make([]clap.ParamInfo, 0, count)
+		for index := 0; index < count; index++ {
+			if info, ok := inst.ParameterInfo(index); ok {
+				a.params = append(a.params, info)
+			}
+		}
+	}
+	return a, nil
+}
+
+func (a *clapHosted) Describe() Description {
+	info := a.inst.Info
+	return Description{
+		Name:         info.PluginName,
+		Vendor:       info.Vendor,
+		Product:      info.PluginName,
+		Version:      versionNumber(info.Version),
+		UniqueID:     uniqueIDFor(info.Path, info.Details.ID),
+		Category:     vst2Category(info.Kind),
+		Inputs:       clapChannelCount(a.inst.AudioInputs()),
+		Outputs:      clapChannelCount(a.inst.AudioOutputs()),
+		IsInstrument: info.Kind.IsInstrument(),
+	}
+}
+
+func (a *clapHosted) NumParams() int { return len(a.params) }
+
+func (a *clapHosted) paramInfo(index int) (clap.ParamInfo, bool) {
+	if index < 0 {
+		return clap.ParamInfo{}, false
+	}
+	if index < len(a.params) {
+		return a.params[index], true
+	}
+	return a.inst.ParameterInfo(index)
+}
+
+func (a *clapHosted) ParamInfo(index int) ParamInfo {
+	info, ok := a.paramInfo(index)
+	if !ok {
+		return ParamInfo{}
+	}
+	p := ParamInfo{
+		ID:          info.ID,
+		Name:        info.Name,
+		Unit:        info.Module,
+		Value:       a.ParamValue(index),
+		Default:     normalizeCLAP(info, info.Default),
+		Flags:       int32(info.Flags),
+		Automatable: info.Automatable(),
+		ReadOnly:    info.ReadOnly(),
+	}
+	if info.Stepped() {
+		p.IntegerRange = true
+		p.MinInteger = int32(info.Min)
+		p.MaxInteger = int32(info.Max)
+		p.Switch = info.Max-info.Min <= 1
+		if info.Max > info.Min {
+			p.StepCount = int32(info.Max - info.Min)
+		}
+	}
+	return p
+}
+
+func (a *clapHosted) ParamValue(index int) float32 {
+	info, ok := a.paramInfo(index)
+	if !ok {
+		return 0
+	}
+	a.mu.Lock()
+	if value, ok := a.pending[index]; ok {
+		a.mu.Unlock()
+		return value
+	}
+	a.mu.Unlock()
+	value, ok := a.inst.ParameterValue(info.ID)
+	if !ok {
+		return normalizeCLAP(info, info.Default)
+	}
+	return normalizeCLAP(info, value)
+}
+
+func (a *clapHosted) SetParamValue(index int, value float32) {
+	info, ok := a.paramInfo(index)
+	if !ok || info.ReadOnly() {
+		return
+	}
+	if value < 0 {
+		value = 0
+	}
+	if value > 1 {
+		value = 1
+	}
+	plain := denormalizeCLAP(info, value)
+	if info.Stepped() {
+		plain = float64(int64(plain + 0.5))
+	}
+	if plain < info.Min {
+		plain = info.Min
+	}
+	if plain > info.Max {
+		plain = info.Max
+	}
+	if info.Stepped() && info.Max > info.Min {
+		value = normalizeCLAP(info, plain)
+	}
+	a.mu.Lock()
+	a.pending[index] = value
+	a.mu.Unlock()
+	a.inst.QueueParameter(info.ID, plain)
+}
+
+func (a *clapHosted) ParamDisplay(index int) string {
+	info, ok := a.paramInfo(index)
+	if !ok {
+		return ""
+	}
+	plain := denormalizeCLAP(info, a.ParamValue(index))
+	return a.inst.ParameterText(info.ID, plain)
+}
+
+func (a *clapHosted) ParamLabel(index int) string {
+	if info, ok := a.paramInfo(index); ok {
+		return info.Module
+	}
+	return ""
+}
+
+func (a *clapHosted) ParamName(index int) string {
+	if info, ok := a.paramInfo(index); ok {
+		return info.Name
+	}
+	return ""
+}
+
+func (a *clapHosted) CanAutomate(index int) bool {
+	if info, ok := a.paramInfo(index); ok {
+		return info.Automatable()
+	}
+	return false
+}
+
+func (a *clapHosted) NumPrograms() int             { return 0 }
+func (a *clapHosted) Program() int                 { return 0 }
+func (a *clapHosted) SetProgram(index int)         {}
+func (a *clapHosted) ProgramName(index int) string { return "" }
+func (a *clapHosted) CurrentProgramName() string   { return "" }
+
+func (a *clapHosted) SetCurrentProgramName(name string) {}
+
+func (a *clapHosted) CanReceiveMIDI() bool { return len(a.inst.NoteInputs()) > 0 }
+func (a *clapHosted) CanSendMIDI() bool    { return len(a.inst.NoteOutputs()) > 0 }
+
+func (a *clapHosted) GetChunk(isProgram bool) []byte { return nil }
+func (a *clapHosted) SetChunk(data []byte, isProgram bool) error {
+	return nil
+}
+
+func (a *clapHosted) SupportsDouble() bool { return true }
+
+func (a *clapHosted) SetSampleRate(rate float64) {
+	if rate <= 0 {
+		return
+	}
+	a.mu.Lock()
+	a.sampleRate = rate
+	a.reconfigureLocked()
+	a.mu.Unlock()
+}
+
+func (a *clapHosted) SetBlockSize(frames int) {
+	if frames <= 0 {
+		return
+	}
+	a.mu.Lock()
+	a.blockSize = frames
+	a.reconfigureLocked()
+	a.mu.Unlock()
+}
+
+func (a *clapHosted) Resume() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.activateLocked()
+}
+
+func (a *clapHosted) Suspend() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.active {
+		a.inst.Deactivate()
+		a.active = false
+	}
+}
+
+func (a *clapHosted) reconfigureLocked() {
+	if !a.active {
+		return
+	}
+	a.inst.Deactivate()
+	a.active = false
+	if err := a.activateLocked(); err != nil {
+		a.logger.Printf("CLAP reactivate failed: %v", err)
+	}
+}
+
+func (a *clapHosted) activateLocked() error {
+	maxFrames := a.blockSize
+	if maxFrames < clapMaxBlock {
+		maxFrames = clapMaxBlock
+	}
+	if err := a.inst.Activate(a.sampleRate, 1, uint32(maxFrames)); err != nil {
+		return err
+	}
+	a.active = true
+	return nil
+}
+
+func (a *clapHosted) ProcessFloat(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error) {
+	if frames <= 0 {
+		return nil, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.active {
+		return nil, nil
+	}
+	leave := a.inst.EnterAudioThread()
+	result, err := a.inst.Process(clap.ProcessFrame{
+		Frames:  frames,
+		Inputs:  inputs,
+		Outputs: outputs,
+		Events:  clapEvents(events),
+	})
+	leave()
+	if err == nil {
+		clear(a.pending)
+	}
+	return midiEventsFromCLAP(result.Events), err
+}
+
+func (a *clapHosted) ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error) {
+	if frames <= 0 {
+		return nil, nil
+	}
+	floatIn := make([][]float32, len(inputs))
+	for ch := range inputs {
+		floatIn[ch] = make([]float32, frames)
+		for i := 0; i < frames && i < len(inputs[ch]); i++ {
+			floatIn[ch][i] = float32(inputs[ch][i])
+		}
+	}
+	floatOut := make([][]float32, len(outputs))
+	for ch := range outputs {
+		floatOut[ch] = make([]float32, frames)
+	}
+	out, err := a.ProcessFloat(frames, floatIn, floatOut, events)
+	for ch := range outputs {
+		for i := 0; i < frames && i < len(outputs[ch]); i++ {
+			outputs[ch][i] = float64(floatOut[ch][i])
+		}
+	}
+	return out, err
+}
+
+func clapEvents(events []MIDIEvent) []clap.MIDIEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]clap.MIDIEvent, 0, len(events))
+	for _, event := range events {
+		if len(event.Data) == 0 {
+			continue
+		}
+		frame := event.Frame
+		if frame < 0 {
+			frame = 0
+		}
+		out = append(out, clap.MIDIEvent{Frame: uint32(frame), Data: event.Data})
+	}
+	return out
+}
+
+func midiEventsFromCLAP(events []clap.MIDIEvent) []MIDIEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]MIDIEvent, 0, len(events))
+	for _, event := range events {
+		if len(event.Data) == 0 {
+			continue
+		}
+		out = append(out, MIDIEvent{Frame: int32(event.Frame), Data: event.Data})
+	}
+	return out
+}
+
+func (a *clapHosted) HasEditor() bool {
+	return a.inst.HasGUI() && a.inst.GUISupported(clap.GUIApiX11, false)
+}
+
+func (a *clapHosted) EditorRect() (width, height int, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.editorOpen {
+		if w, h, ok := a.inst.GUISize(); ok {
+			a.width, a.height = w, h
+		}
+	}
+	return a.width, a.height, a.width > 0 && a.height > 0
+}
+
+func (a *clapHosted) OpenEditor(parent uintptr) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.editorOpen {
+		return nil
+	}
+	if err := a.inst.CreateGUI(clap.GUIApiX11, false); err != nil {
+		return err
+	}
+	if err := a.inst.SetGUIParent(clap.GUIApiX11, parent); err != nil {
+		a.inst.DestroyGUI()
+		return err
+	}
+	if err := a.inst.ShowGUI(); err != nil {
+		a.inst.DestroyGUI()
+		return err
+	}
+	if width, height, ok := a.inst.GUISize(); ok {
+		a.width, a.height = width, height
+	}
+	a.editorOpen = true
+	if a.outer != nil {
+		a.outer.sizeWindow(a.width, a.height)
+	}
+	return nil
+}
+
+func (a *clapHosted) CloseEditor() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.editorOpen {
+		return
+	}
+	_ = a.inst.HideGUI()
+	a.inst.DestroyGUI()
+	a.editorOpen = false
+}
+
+func (a *clapHosted) EditorIdle() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inst == nil {
+		return
+	}
+	if a.editorOpen {
+		a.inst.OnMainThread()
+		a.inst.FireTimers()
+		requests := a.inst.TakeGUIRequests()
+		if requests.Closed && !requests.WasDestroyed {
+			a.inst.DestroyGUI()
+			a.editorOpen = false
+		}
+		if requests.Resize {
+			a.width, a.height = int(requests.Width), int(requests.Height)
+			_ = a.inst.SetGUISize(a.width, a.height)
+			if a.outer != nil {
+				a.outer.sizeWindow(a.width, a.height)
+			}
+		}
+		if requests.Show && !a.editorOpen {
+			_ = a.inst.ShowGUI()
+		}
+	}
+	hostRequests := a.inst.TakeRequests()
+	if hostRequests.Restart && a.active {
+		a.inst.Deactivate()
+		a.active = false
+		if err := a.activateLocked(); err != nil {
+			a.logger.Printf("CLAP restart failed: %v", err)
+		}
+	}
+}
+
+func (a *clapHosted) Close() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.editorOpen {
+		_ = a.inst.HideGUI()
+		a.inst.DestroyGUI()
+		a.editorOpen = false
+	}
+	if a.active {
+		a.inst.Deactivate()
+		a.active = false
+	}
+	if err := a.inst.Close(); err != nil {
+		return fmt.Errorf("closing CLAP plugin: %w", err)
+	}
+	return nil
+}
+
+func normalizeCLAP(info clap.ParamInfo, value float64) float32 {
+	if info.Max <= info.Min {
+		return 0
+	}
+	normalized := (value - info.Min) / (info.Max - info.Min)
+	if normalized < 0 {
+		return 0
+	}
+	if normalized > 1 {
+		return 1
+	}
+	return float32(normalized)
+}
+
+func denormalizeCLAP(info clap.ParamInfo, value float32) float64 {
+	return info.Min + float64(value)*(info.Max-info.Min)
+}
+
+func clapChannelCount(ports []clap.AudioPort) int {
+	total := 0
+	for _, port := range ports {
+		total += port.ChannelCount
+	}
+	return total
+}

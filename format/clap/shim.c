@@ -605,6 +605,63 @@ const char *pw_string_or_null(const char *value) {
 }
 
 // ---------------------------------------------------------------------------
+// Parameters
+// ---------------------------------------------------------------------------
+
+static const clap_plugin_params_t *pw_params(const clap_plugin_t *plugin) {
+	return (const clap_plugin_params_t *)pw_plugin_get_extension(plugin, CLAP_EXT_PARAMS);
+}
+
+uint32_t pw_plugin_param_count(const clap_plugin_t *plugin) {
+	const clap_plugin_params_t *params = pw_params(plugin);
+	if (params == NULL || params->count == NULL) {
+		return 0;
+	}
+	return params->count(plugin);
+}
+
+bool pw_plugin_param_info(const clap_plugin_t *plugin, uint32_t index,
+                          pw_clap_param_info *info) {
+	const clap_plugin_params_t *params = pw_params(plugin);
+	if (params == NULL || params->get_info == NULL || info == NULL) {
+		return false;
+	}
+	clap_param_info_t param_info;
+	memset(&param_info, 0, sizeof(param_info));
+	if (!params->get_info(plugin, index, &param_info)) {
+		return false;
+	}
+	memset(info, 0, sizeof(*info));
+	info->id = param_info.id;
+	info->flags = param_info.flags;
+	info->min_value = param_info.min_value;
+	info->max_value = param_info.max_value;
+	info->default_value = param_info.default_value;
+	memcpy(info->name, param_info.name, sizeof(info->name));
+	memcpy(info->module, param_info.module, sizeof(info->module));
+	info->name[sizeof(info->name) - 1] = '\0';
+	info->module[sizeof(info->module) - 1] = '\0';
+	return true;
+}
+
+bool pw_plugin_param_get_value(const clap_plugin_t *plugin, clap_id id, double *value) {
+	const clap_plugin_params_t *params = pw_params(plugin);
+	if (params == NULL || params->get_value == NULL || value == NULL) {
+		return false;
+	}
+	return params->get_value(plugin, id, value);
+}
+
+bool pw_plugin_param_value_to_text(const clap_plugin_t *plugin, clap_id id, double value,
+                                   char *buffer, uint32_t capacity) {
+	const clap_plugin_params_t *params = pw_params(plugin);
+	if (params == NULL || params->value_to_text == NULL || buffer == NULL || capacity == 0) {
+		return false;
+	}
+	return params->value_to_text(plugin, id, value, buffer, capacity);
+}
+
+// ---------------------------------------------------------------------------
 // GUI
 // ---------------------------------------------------------------------------
 
@@ -941,6 +998,29 @@ int pw_event_list_push_midi(pw_event_list *list, uint32_t time, uint16_t port_in
 		return 0;
 	}
 	list->items[list->size++] = event;
+	return 1;
+}
+
+int pw_event_list_push_param_value(pw_event_list *list, uint32_t time, clap_id param_id,
+                                   double value) {
+	if (list == NULL || list->size >= list->capacity) {
+		return 0;
+	}
+	clap_event_param_value_t event;
+	memset(&event, 0, sizeof(event));
+	event.header.size = sizeof(event);
+	event.header.time = time;
+	event.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+	event.header.type = CLAP_EVENT_PARAM_VALUE;
+	event.param_id = param_id;
+	event.note_id = -1;
+	event.port_index = -1;
+	event.channel = -1;
+	event.key = -1;
+	event.value = value;
+	if (!pw_event_list_push_copy(list, &event.header)) {
+		return 0;
+	}
 	return 1;
 }
 

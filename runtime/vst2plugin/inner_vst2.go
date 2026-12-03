@@ -1,0 +1,639 @@
+package vst2plugin
+
+import (
+	"fmt"
+	"log"
+	"sync"
+	"unsafe"
+
+	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"pipelined.dev/audio/vst2"
+	"pipelined.dev/signal"
+)
+
+type vst2Mode int
+
+const (
+	vst2ModeFloat vst2Mode = iota
+	vst2ModeDouble
+)
+
+// vst2Hosted adapts format/vst2.Instance to the hosted interface.
+type vst2Hosted struct {
+	inst   *vst2host.Instance
+	info   *vst2host.Info
+	outer  *Plugin
+	logger *log.Logger
+
+	mode        vst2Mode
+	inChannels  int
+	outChannels int
+	capacity    int
+	hasFloat    bool
+	hasDouble   bool
+	inFloat     vst2.FloatBuffer
+	outFloat    vst2.FloatBuffer
+	inDouble    vst2.DoubleBuffer
+	outDouble   vst2.DoubleBuffer
+
+	outputMu sync.Mutex
+	output   []MIDIEvent
+}
+
+func openVST2Hosted(path string, opts openOptions, outer *Plugin) (*vst2Hosted, error) {
+	a := &vst2Hosted{outer: outer, logger: outer.logger}
+	hostOpts := vst2host.Options{
+		SampleRate: signal.Frequency(opts.sampleRate),
+		BufferSize: opts.blockSize,
+	}
+	if opts.debug != nil {
+		hostOpts.Debug = opts.debug
+	}
+	hostOpts.ConfigureHost = func(h *vst2host.Host) {
+		// Be permissive while the plugin is opened: many plugins ask
+		// about MIDI and time info in effOpen before their capabilities
+		// can be queried.
+		h.SendEvents = true
+		h.ReceiveEvents = true
+		h.TimeInfoFunc = func(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
+			if a.outer == nil {
+				return nil
+			}
+			return a.outer.timeInfo(flags)
+		}
+		h.Automate = func(index int32, value float32) {
+			if a.outer != nil {
+				a.outer.automate(index, value)
+			}
+		}
+		h.BeginEdit = func(index int32) {
+			if a.outer != nil {
+				a.outer.beginEdit(index)
+			}
+		}
+		h.EndEdit = func(index int32) {
+			if a.outer != nil {
+				a.outer.endEdit(index)
+			}
+		}
+		h.UpdateDisplay = func() {
+			if a.outer != nil {
+				a.outer.updateDisplay()
+			}
+		}
+		h.NeedIdle = func() {
+			if a.outer != nil {
+				a.outer.needIdle()
+			}
+		}
+		h.Idle = func() {
+			if a.outer != nil {
+				a.outer.hostIdle()
+			}
+		}
+		h.SizeWindow = func(width, height int) {
+			if a.outer != nil {
+				a.outer.sizeWindow(width, height)
+			}
+		}
+		h.ProcessEvents = a.receiveEvents
+		h.Forward = a.forwardHost
+	}
+
+	inst, err := vst2host.Open(path, hostOpts)
+	if err != nil {
+		return nil, err
+	}
+	a.inst = inst
+	a.info = inst.Info
+	if a.info.FloatProcessing || inst.Plugin().CanProcessFloat32() {
+		a.mode = vst2ModeFloat
+	} else if a.info.DoubleProcessing || inst.Plugin().CanProcessFloat64() {
+		a.mode = vst2ModeDouble
+	} else {
+		_ = inst.Close()
+		return nil, fmt.Errorf("plugin does not support the VST2 replacing process")
+	}
+	a.inChannels = a.info.Inputs
+	a.outChannels = a.info.Outputs
+	if a.inChannels < 0 {
+		a.inChannels = 0
+	}
+	if a.outChannels < 0 {
+		a.outChannels = 0
+	}
+
+	host := inst.Host()
+	host.SendEvents = a.info.CanReceiveMIDI()
+	host.ReceiveEvents = a.info.CanSendMIDI()
+	if !host.ReceiveEvents {
+		host.ProcessEvents = nil
+	}
+	return a, nil
+}
+
+func (a *vst2Hosted) Describe() Description {
+	info := a.info
+	name := info.PluginName
+	product := info.ProductName
+	if product == "" {
+		product = name
+	}
+	return Description{
+		Name:         name,
+		Vendor:       info.Vendor,
+		Product:      product,
+		Version:      info.VendorVersion,
+		UniqueID:     info.UniqueIDValue,
+		Category:     int32(info.Category),
+		Inputs:       a.inChannels,
+		Outputs:      a.outChannels,
+		IsInstrument: info.Kind.IsInstrument(),
+	}
+}
+
+func (a *vst2Hosted) plugin() *vst2.Plugin { return a.inst.Plugin() }
+
+func (a *vst2Hosted) NumParams() int { return a.info.NumParams }
+
+func (a *vst2Hosted) ParamInfo(index int) ParamInfo {
+	if index >= 0 && index < len(a.info.Parameters) {
+		cached := a.info.Parameters[index]
+		p := ParamInfo{
+			Name:         cached.Name,
+			Unit:         cached.Unit,
+			Value:        cached.Value,
+			Default:      cached.Value,
+			Switch:       cached.Switch,
+			IntegerRange: cached.IntegerRange,
+			MinInteger:   cached.Min,
+			MaxInteger:   cached.Max,
+			FloatSteps:   cached.FloatSteps,
+			Step:         cached.Step,
+			LargeStep:    cached.LargeStep,
+			Short:        cached.ShortLabel,
+			Automatable:  cached.Automated,
+		}
+		if cached.Switch {
+			p.StepCount = 1
+		} else if cached.IntegerRange && cached.Max >= cached.Min {
+			p.StepCount = cached.Max - cached.Min
+		}
+		return p
+	}
+	plugin := a.plugin()
+	p := ParamInfo{
+		Name:        plugin.ParamName(index),
+		Unit:        plugin.ParamUnitName(index),
+		Value:       plugin.ParamValue(index),
+		Automatable: a.CanAutomate(index),
+	}
+	p.Default = p.Value
+	return p
+}
+
+func (a *vst2Hosted) ParamValue(index int) float32 { return a.plugin().ParamValue(index) }
+
+func (a *vst2Hosted) SetParamValue(index int, value float32) {
+	if value < 0 {
+		value = 0
+	}
+	if value > 1 {
+		value = 1
+	}
+	a.plugin().SetParamValue(index, value)
+}
+
+func (a *vst2Hosted) ParamDisplay(index int) string { return a.plugin().ParamValueName(index) }
+func (a *vst2Hosted) ParamLabel(index int) string   { return a.plugin().ParamUnitName(index) }
+func (a *vst2Hosted) ParamName(index int) string    { return a.plugin().ParamName(index) }
+
+func (a *vst2Hosted) CanAutomate(index int) bool {
+	return a.plugin().Dispatch(vst2.PluginOpcode(opCanBeAutomated), int32(index), 0, nil, 0) != 0
+}
+
+func (a *vst2Hosted) NumPrograms() int { return a.info.NumPrograms }
+func (a *vst2Hosted) Program() int     { return a.plugin().Program() }
+
+func (a *vst2Hosted) SetProgram(index int) { a.plugin().SetProgram(index) }
+
+func (a *vst2Hosted) ProgramName(index int) string {
+	if index >= 0 && index < len(a.info.Programs) {
+		return a.info.Programs[index]
+	}
+	return a.plugin().ProgramName(index)
+}
+
+func (a *vst2Hosted) CurrentProgramName() string { return a.plugin().CurrentProgramName() }
+
+func (a *vst2Hosted) SetCurrentProgramName(name string) {
+	a.plugin().SetCurrentProgramName(name)
+}
+
+func (a *vst2Hosted) CanReceiveMIDI() bool { return a.info.CanReceiveMIDI() }
+func (a *vst2Hosted) CanSendMIDI() bool    { return a.info.CanSendMIDI() }
+
+func (a *vst2Hosted) GetChunk(isProgram bool) []byte {
+	index := int32(0)
+	if isProgram {
+		index = 1
+	}
+	var ptr unsafe.Pointer
+	length := a.plugin().Dispatch(vst2.PluginOpcode(opGetChunk), index, 0, unsafe.Pointer(&ptr), 0)
+	if length == 0 || ptr == nil {
+		return nil
+	}
+	defer freeCPointer(ptr)
+	return goBytes(ptr, int(length))
+}
+
+func (a *vst2Hosted) SetChunk(data []byte, isProgram bool) error {
+	index := int32(0)
+	if isProgram {
+		index = 1
+	}
+	ptr := unsafe.Pointer(nil)
+	if len(data) > 0 {
+		ptr = unsafe.Pointer(&data[0])
+	}
+	a.plugin().Dispatch(vst2.PluginOpcode(opSetChunk), index, int64(len(data)), ptr, 0)
+	return nil
+}
+
+func (a *vst2Hosted) SupportsDouble() bool {
+	return a.info.DoubleProcessing || a.plugin().CanProcessFloat64()
+}
+
+func (a *vst2Hosted) SetSampleRate(rate float64) {
+	a.plugin().SetSampleRate(signal.Frequency(rate))
+	if host := a.inst.Host(); host != nil {
+		host.SampleRate = signal.Frequency(rate)
+	}
+}
+
+func (a *vst2Hosted) SetBlockSize(frames int) {
+	if frames > 0 {
+		a.plugin().SetBufferSize(frames)
+		if host := a.inst.Host(); host != nil {
+			host.BufferSize = frames
+		}
+	}
+}
+
+func (a *vst2Hosted) Resume() error {
+	a.plugin().Resume()
+	return nil
+}
+
+func (a *vst2Hosted) Suspend() { a.plugin().Suspend() }
+
+func (a *vst2Hosted) processFloatInner(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error) {
+	a.ensureFloat(frames)
+	a.clearFloatOutputs()
+	a.copyFloatInputs(frames, inputs)
+	a.sendEvents(frames, events)
+	host := a.inst.Host()
+	if host != nil {
+		host.ProcessLevel = vst2.ProcessLevelRealtime
+		defer func() { host.ProcessLevel = vst2.ProcessLevelUser }()
+	}
+	a.plugin().ProcessFloat(a.inFloat, a.outFloat)
+	a.copyFloatOutputs(frames, outputs)
+	return a.takeOutput(), nil
+}
+
+func (a *vst2Hosted) processDoubleInner(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error) {
+	a.ensureDouble(frames)
+	a.clearDoubleOutputs()
+	a.copyDoubleInputs(frames, inputs)
+	a.sendEvents(frames, events)
+	host := a.inst.Host()
+	if host != nil {
+		host.ProcessLevel = vst2.ProcessLevelRealtime
+		defer func() { host.ProcessLevel = vst2.ProcessLevelUser }()
+	}
+	a.plugin().ProcessDouble(a.inDouble, a.outDouble)
+	a.copyDoubleOutputs(frames, outputs)
+	return a.takeOutput(), nil
+}
+
+func (a *vst2Hosted) ProcessFloat(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error) {
+	if a.mode == vst2ModeFloat {
+		return a.processFloatInner(frames, inputs, outputs, events)
+	}
+	doubleIn := make([][]float64, len(inputs))
+	for ch := range inputs {
+		doubleIn[ch] = make([]float64, frames)
+		for i := 0; i < frames && i < len(inputs[ch]); i++ {
+			doubleIn[ch][i] = float64(inputs[ch][i])
+		}
+	}
+	doubleOut := make([][]float64, len(outputs))
+	for ch := range outputs {
+		doubleOut[ch] = make([]float64, frames)
+	}
+	out, err := a.processDoubleInner(frames, doubleIn, doubleOut, events)
+	for ch := range outputs {
+		for i := 0; i < frames && i < len(outputs[ch]); i++ {
+			outputs[ch][i] = float32(doubleOut[ch][i])
+		}
+	}
+	return out, err
+}
+
+func (a *vst2Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error) {
+	if a.mode == vst2ModeDouble {
+		return a.processDoubleInner(frames, inputs, outputs, events)
+	}
+	floatIn := make([][]float32, len(inputs))
+	for ch := range inputs {
+		floatIn[ch] = make([]float32, frames)
+		for i := 0; i < frames && i < len(inputs[ch]); i++ {
+			floatIn[ch][i] = float32(inputs[ch][i])
+		}
+	}
+	floatOut := make([][]float32, len(outputs))
+	for ch := range outputs {
+		floatOut[ch] = make([]float32, frames)
+	}
+	out, err := a.processFloatInner(frames, floatIn, floatOut, events)
+	for ch := range outputs {
+		for i := 0; i < frames && i < len(outputs[ch]); i++ {
+			outputs[ch][i] = float64(floatOut[ch][i])
+		}
+	}
+	return out, err
+}
+
+func (a *vst2Hosted) ensureFloat(frames int) {
+	if frames < 1 {
+		frames = 1
+	}
+	if a.capacity >= frames && a.hasFloat {
+		a.inFloat.Frames = frames
+		a.outFloat.Frames = frames
+		return
+	}
+	a.freeFloat()
+	a.inFloat = vst2.NewFloatBuffer(maxInt(1, a.inChannels), frames)
+	a.outFloat = vst2.NewFloatBuffer(maxInt(1, a.outChannels), frames)
+	a.capacity = frames
+	a.hasFloat = true
+}
+
+func (a *vst2Hosted) ensureDouble(frames int) {
+	if frames < 1 {
+		frames = 1
+	}
+	if a.capacity >= frames && a.hasDouble {
+		a.inDouble.Frames = frames
+		a.outDouble.Frames = frames
+		return
+	}
+	a.freeDouble()
+	a.inDouble = vst2.NewDoubleBuffer(maxInt(1, a.inChannels), frames)
+	a.outDouble = vst2.NewDoubleBuffer(maxInt(1, a.outChannels), frames)
+	a.capacity = frames
+	a.hasDouble = true
+}
+
+func (a *vst2Hosted) freeFloat() {
+	if a.hasFloat {
+		a.inFloat.Free()
+		a.outFloat.Free()
+	}
+	a.inFloat = vst2.FloatBuffer{}
+	a.outFloat = vst2.FloatBuffer{}
+	a.hasFloat = false
+}
+
+func (a *vst2Hosted) freeDouble() {
+	if a.hasDouble {
+		a.inDouble.Free()
+		a.outDouble.Free()
+	}
+	a.inDouble = vst2.DoubleBuffer{}
+	a.outDouble = vst2.DoubleBuffer{}
+	a.hasDouble = false
+}
+
+func (a *vst2Hosted) clearFloatOutputs() {
+	if !a.hasFloat {
+		return
+	}
+	for ch := 0; ch < maxInt(1, a.outChannels); ch++ {
+		clear(a.outFloat.Channel(ch))
+	}
+}
+
+func (a *vst2Hosted) clearDoubleOutputs() {
+	if !a.hasDouble {
+		return
+	}
+	for ch := 0; ch < maxInt(1, a.outChannels); ch++ {
+		clear(a.outDouble.Channel(ch))
+	}
+}
+
+func (a *vst2Hosted) copyFloatInputs(frames int, inputs [][]float32) {
+	for ch := 0; ch < maxInt(1, a.inChannels); ch++ {
+		dst := a.inFloat.Channel(ch)
+		if ch < len(inputs) && len(inputs[ch]) >= frames {
+			copy(dst, inputs[ch][:frames])
+		} else {
+			clear(dst)
+		}
+	}
+}
+
+func (a *vst2Hosted) copyDoubleInputs(frames int, inputs [][]float64) {
+	for ch := 0; ch < maxInt(1, a.inChannels); ch++ {
+		dst := a.inDouble.Channel(ch)
+		if ch < len(inputs) && len(inputs[ch]) >= frames {
+			copy(dst, inputs[ch][:frames])
+		} else {
+			clear(dst)
+		}
+	}
+}
+
+func (a *vst2Hosted) copyFloatOutputs(frames int, outputs [][]float32) {
+	for ch := 0; ch < a.outChannels && ch < len(outputs); ch++ {
+		if len(outputs[ch]) < frames {
+			continue
+		}
+		copy(outputs[ch][:frames], a.outFloat.Channel(ch))
+	}
+}
+
+func (a *vst2Hosted) copyDoubleOutputs(frames int, outputs [][]float64) {
+	for ch := 0; ch < a.outChannels && ch < len(outputs); ch++ {
+		if len(outputs[ch]) < frames {
+			continue
+		}
+		copy(outputs[ch][:frames], a.outDouble.Channel(ch))
+	}
+}
+
+func (a *vst2Hosted) sendEvents(frames int, events []MIDIEvent) {
+	if len(events) == 0 || !a.info.CanReceiveMIDI() {
+		return
+	}
+	vstEvents := make([]vst2.Event, 0, len(events))
+	var sysex []vst2.SysExDataPtr
+	for _, event := range events {
+		if len(event.Data) == 0 {
+			continue
+		}
+		delta := event.Frame
+		if delta < 0 {
+			delta = 0
+		}
+		if frames > 0 && int(delta) >= frames {
+			delta = int32(frames - 1)
+		}
+		if event.Data[0] == 0xF0 {
+			data := vst2.SysExData(event.Data)
+			sysex = append(sysex, data)
+			vstEvents = append(vstEvents, &vst2.SysExMIDIEvent{
+				DeltaFrames: delta,
+				SysExDump:   data,
+			})
+			continue
+		}
+		length := len(event.Data)
+		if length > 3 {
+			length = 3
+		}
+		midi := &vst2.MIDIEvent{DeltaFrames: delta}
+		copy(midi.Data[:], event.Data[:length])
+		vstEvents = append(vstEvents, midi)
+	}
+	if len(vstEvents) > 0 {
+		container := vst2.Events(vstEvents...)
+		a.plugin().Dispatch(vst2.PluginOpcode(opProcessEvents), 0, 0, unsafe.Pointer(container), 0)
+		container.Free()
+	}
+	for _, data := range sysex {
+		data.Free()
+	}
+}
+
+func (a *vst2Hosted) receiveEvents(events *vst2.EventsPtr) {
+	if events == nil {
+		return
+	}
+	a.outputMu.Lock()
+	defer a.outputMu.Unlock()
+	for i := 0; i < events.NumEvents(); i++ {
+		switch event := events.Event(i).(type) {
+		case *vst2.MIDIEvent:
+			data := midiBytes(event)
+			if len(data) > 0 {
+				a.output = append(a.output, MIDIEvent{Frame: event.DeltaFrames, Data: data})
+			}
+		case *vst2.SysExMIDIEvent:
+			data := event.SysExDump.Bytes()
+			if len(data) > 0 {
+				a.output = append(a.output, MIDIEvent{Frame: event.DeltaFrames, Data: data})
+			}
+		}
+	}
+}
+
+func (a *vst2Hosted) takeOutput() []MIDIEvent {
+	a.outputMu.Lock()
+	defer a.outputMu.Unlock()
+	if len(a.output) == 0 {
+		return nil
+	}
+	out := make([]MIDIEvent, len(a.output))
+	copy(out, a.output)
+	a.output = a.output[:0]
+	return out
+}
+
+func (a *vst2Hosted) HasEditor() bool { return a.info.HasEditor }
+
+type vst2Rect struct {
+	Top    int16
+	Left   int16
+	Bottom int16
+	Right  int16
+}
+
+func (a *vst2Hosted) EditorRect() (width, height int, ok bool) {
+	var rect *vst2Rect
+	a.plugin().Dispatch(vst2.PluginOpcode(opEditGetRect), 0, 0, unsafe.Pointer(&rect), 0)
+	if rect == nil {
+		return 0, 0, false
+	}
+	return int(rect.Right - rect.Left), int(rect.Bottom - rect.Top), true
+}
+
+func (a *vst2Hosted) OpenEditor(parent uintptr) error {
+	a.plugin().Dispatch(vst2.PluginOpcode(opEditOpen), 0, 0, pointerFromUintptr(parent), 0)
+	return nil
+}
+
+func (a *vst2Hosted) CloseEditor() { a.plugin().Dispatch(vst2.PluginOpcode(opEditClose), 0, 0, nil, 0) }
+func (a *vst2Hosted) EditorIdle()  { a.plugin().Dispatch(vst2.PluginOpcode(opEditIdle), 0, 0, nil, 0) }
+
+func (a *vst2Hosted) Close() error {
+	a.freeFloat()
+	a.freeDouble()
+	return a.inst.Close()
+}
+
+func (a *vst2Hosted) forwardHost(op vst2.HostOpcode, index int32, value int64, ptr unsafe.Pointer, opt float32) (int64, bool) {
+	if a.outer == nil {
+		return 0, false
+	}
+	switch int32(op) {
+	case hostGetInputLatency, hostGetOutputLatency, hostCurrentID, hostGetDirectory,
+		hostGetLanguage, hostGetAutomationState, hostVendorSpecific:
+		return a.outer.audioMaster(int32(op), index, value, ptr, opt), true
+	}
+	return 0, false
+}
+
+func midiBytes(event *vst2.MIDIEvent) []byte {
+	if event == nil || event.Data[0] == 0 {
+		return nil
+	}
+	length := midiMessageLength(event.Data[0])
+	if length <= 0 {
+		return nil
+	}
+	if length > len(event.Data) {
+		length = len(event.Data)
+	}
+	data := make([]byte, length)
+	copy(data, event.Data[:length])
+	return data
+}
+
+func midiMessageLength(status byte) int {
+	switch {
+	case status >= 0xF8:
+		return 1
+	case status == 0xF6 || status == 0xF7 || status == 0xF9 || status == 0xFD:
+		return 1
+	case status == 0xF1 || status == 0xF3:
+		return 2
+	case status == 0xF2:
+		return 3
+	case status >= 0xF0:
+		return 1
+	case status >= 0xE0:
+		return 3
+	case status >= 0xD0:
+		return 2
+	case status >= 0xC0:
+		return 2
+	case status >= 0x80:
+		return 3
+	default:
+		return 0
+	}
+}

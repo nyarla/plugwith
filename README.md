@@ -24,6 +24,7 @@ X11 接続は Go のバインディングを使うため、ビルドに `libX11`
 ```console
 $ go build -o plugwith ./cmd/plugwith
 $ go build -o plugwith-jack-client ./cmd/plugwith-jack-client
+$ go build -buildmode=c-shared -o plugwith-vst2.so ./cmd/plugwith-vst2
 ```
 
 ## 使い方
@@ -297,13 +298,89 @@ CLAP のホスト拡張として `clap.timer-support` と `clap.thread-check` �
 埋め込み GUI の起動に失敗した場合は、プラグインが対応していれば
 フローティング GUI で一度だけ再試行します。
 
+## VST2 プラグインとして使う
+
+`plugwith-vst2` は VST2 プラグイン（共有ライブラリ）としてビルドでき、
+VST2 ホストから読み込むと内部で VST2 / VST3 / CLAP のいずれか 1 つを
+ホストします。VST2 しか読み込めないホストで VST3 や CLAP を使うための
+ブリッジです。
+
+```console
+$ go build -buildmode=c-shared -o plugwith-vst2.so ./cmd/plugwith-vst2
+```
+
+Nix パッケージでは `$out/lib/vst/plugwith-vst2.so` にインストールされます。
+
+内部プラグインは環境変数で指定します。
+
+```console
+$ PLUGWITH_VST2_PLUGIN=/usr/lib/vst3/Surge.vst3 \
+  your-vst2-host /path/to/plugwith-vst2.so
+```
+
+| 環境変数 | 説明 |
+| --- | --- |
+| `PLUGWITH_VST2_PLUGIN` | 内部プラグインのパス |
+| `PLUGWITH_VST2_PLUGIN_ID` | bundled CLAP のプラグイン ID、または VST3 の class ID |
+| `PLUGWITH_VST2_NAME` | VST2 ホストに表示する名前（既定: 内部プラグイン名） |
+| `PLUGWITH_VST2_VENDOR` | ベンダー名（既定: 内部プラグインのベンダー） |
+| `PLUGWITH_VST2_PRODUCT` | プロダクト名 |
+| `PLUGWITH_VST2_CONFIG` | 下記の設定ファイルを明示する |
+| `PLUGWITH_VST2_DEBUG` | `1` で読み込みとホストコールバックを stderr に表示する |
+
+同じ `.so` を複数のプラグインで使う場合は、`.so` の隣に設定ファイルを
+置きます。設定ファイルは `<plugwith-vst2.so>.conf`、または拡張子を除いた
+`<plugwith-vst2>.conf` の順に探します。
+
+```ini
+# plugwith-vst2.so.conf
+plugin = /usr/lib/vst3/Surge.vst3
+plugin-id = 0123456789abcdef0123456789abcdef
+name = Surge XT (wrapped)
+vendor = nyarla
+```
+
+設定は環境変数、設定ファイル、`-ldflags -X` で埋め込んだ既定値の順に
+マージされ、環境変数が最も優先されます。ビルド時に固定する場合は次の
+変数を使えます。
+
+```console
+$ go build -buildmode=c-shared \
+  -ldflags "-X github.com/nyarla/plugwith/runtime/vst2plugin.defaultPluginPath=/usr/lib/vst3/Surge.vst3" \
+  -o plugwith-vst2.so ./cmd/plugwith-vst2
+```
+
+`defaultPluginID` / `defaultName` / `defaultVendor` も同様に指定できます。
+
+音声処理は float32 / float64 の両方を受け付けます。内部プラグインが
+float32 のみ、または float64 のみの場合は、ラッパーが変換します。内部
+プラグインが MIDI 入力を受け取れる場合は VST2 の `effProcessEvents` を
+転送し、MIDI 出力を持つ場合は `audioMasterProcessEvents` で VST2 ホストへ
+転送します。SysEx の入力は現時点では破棄します。
+
+エディタは X11 のみ対応しています。VST2 の `effEditOpen` で渡された
+親ウィンドウを内部プラグインへ渡します（VST3 / CLAP はホストのウィンドウに
+埋め込みます）。`effEditIdle` で VST3 の `IRunLoop` と CLAP のタイマー・
+`on_main_thread` を処理します。
+
+VST2 の state chunk には内部プラグインのパス・ID、VST2 の chunk、
+正規化パラメータ値を保存します。VST3 と CLAP の完全な state（modulation
+や内蔵シーケンスなど）には未対応で、パラメータ値だけが復元されます。
+VST3 / CLAP のプログラム切り替えにも未対応です。
+
+設定が見つからない場合や内部プラグインの読み込みに失敗した場合でも、
+`plugwith-vst2` は 2 in / 2 out のパススルー・プラグインとして読み込まれ、
+理由を stderr に出力します。
+
 ## 構成
 
 ```
 cmd/plugwith/             スタンドアロン CLI のエントリポイント
 cmd/plugwith-jack-client/ JACK クライアントのエントリポイント
+cmd/plugwith-vst2/        VST2 プラグイン（c-shared）のエントリポイント
 runtime/standalone/       スタンドアロン CLI の実装
 runtime/jack/             JACK クライアントの実装
+runtime/vst2plugin/       VST2 プラグイン側の実装と VST2 / VST3 / CLAP の内部ホスト
 gui/x11/                  X11 ウィンドウと VST2 / VST3 / CLAP エディタの実装
 format/vst2/             VST2 ホスト側の実装
 format/vst3/             VST3 ホスト側の実装（情報表示・音声処理・GUI ホスト）
@@ -317,7 +394,7 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 ```
 
 `cmd` 以下の `main` は `runtime/standalone` / `runtime/jack` の
-`Main` を呼ぶだけです。
+`Main` を呼ぶか、`runtime/vst2plugin` の C シムをリンクするだけです。
 
 `runtime/standalone` パッケージ:
 
@@ -330,6 +407,18 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - `runVST2Client` / `runVST3Client` / `runCLAPClient` — 形式ごとの音声処理と
   MIDI 変換。VST2 / VST3 / CLAP の抽象化は未実施で、実装を並置している。
   X11 エディタは VST2 / VST3 / CLAP が `gui/x11` を利用する。
+
+`runtime/vst2plugin` パッケージ:
+
+- `VSTPluginMain` / `AEffect` の C シム — VST2 ホストが呼ぶ
+  `dispatcher` / `process` / `processReplacing` / `processDoubleReplacing` /
+  `setParameter` / `getParameter` を Go へ橋渡しする。
+- `Plugin` — VST2 の opcode、パラメータ、state chunk、エディタ、
+  `audioMaster` コールバックを処理する。
+- `hosted` — VST2 / VST3 / CLAP の内部プラグインを同じ操作で扱う抽象。
+  `inner_vst2.go` / `inner_vst3.go` / `inner_clap.go` が各形式を実装する。
+- `config` — `PLUGWITH_VST2_*` 環境変数、sidecar 設定ファイル、
+  `-ldflags -X` の既定値から内部プラグインを選ぶ。
 
 `gui/x11` パッケージ:
 
@@ -371,6 +460,9 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - `CreateView` / `AttachView` / `ViewSize` / `OnViewSize` / `DestroyView` —
   VST3 エディタのライフサイクルと X11 埋め込み。`IPlugFrame` のリサイズ要求と
   Linux `IRunLoop` の fd / timer も shim 側で管理する。
+- `ParameterCount` / `Parameter` / `ParameterValue` / `SetParameterValue` /
+  `ParameterString` — `IEditController` のパラメータ参照とホストからの設定。
+  `SetParameterValue` は次の process の input parameter changes に予約する。
 - `Preflight` — ロード前に ELF 共有ライブラリと `GetPluginFactory` シンボル
   を検証する。
 - `Info` / `Details` — CLI 表示用の共通情報と、VST3 固有の category /
@@ -385,6 +477,9 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - `Open` / `Instance` — プラグインを選択して create / init し、audio-ports・
   note-ports 拡張を読み、activate / start_processing / process / destroy を
   提供する。
+- `ParameterCount` / `ParameterInfo` / `ParameterValue` / `ParameterText` /
+  `QueueParameter` — `clap.params` の参照と、process event としての
+  パラメータ変更の送信。
 - `Preflight` — ロード前に ELF 共有ライブラリと `clap_entry` シンボルを
   検証する。
 - `Info` / `Details` — CLI 表示用の共通情報と、CLAP 固有の descriptor
@@ -446,6 +541,21 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - Linux での動作を確認しています。macOS の `.vst` バンドルと Windows の
   読み込みは未検証です。
 - パラメータ・プログラムの一覧は 4096 件で打ち切ります。
+- `plugwith-vst2` の VST3 / CLAP state とプログラム切り替えは未対応です。
+  state chunk はラッパーの設定と正規化パラメータ値だけを保存します。
+- `plugwith-vst2` で VST3 / CLAP のエディタ上で変更したパラメータは、
+  VST2 ホストへのオートメーション通知にはまだ反映されません（VST2 内部
+  プラグインの変更は転送します）。VST2 ホスト側から `setParameter` で
+  設定した値は内部プラグインへ渡ります。
+- `plugwith-vst2` の VST2 は `effProcessEvents` の MIDI のみ転送し、SysEx は
+  破棄します。VST2 ホストと内部プラグインの float32 / float64 は相互変換
+  します。
+- `plugwith-vst2` は 1 つの共有ライブラリにつき 1 つの内部プラグインを
+  持ちます。複数の内部プラグインを同時に使う場合は、設定ファイルを変えた
+  別名の `.so`（コピーまたはシンボリックリンク）を用意してください。
+- `plugwith-vst2` の VST3 / CLAP のライフサイクルは、VST2 ホストが
+  `effOpen` / `effMainsChanged` / `effEditOpen` / `effClose` を同じメイン
+  スレッドから呼ぶことを前提にしています。
 
 ## 今後の予定
 
