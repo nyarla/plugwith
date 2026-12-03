@@ -122,7 +122,7 @@ func TestProbe(t *testing.T) {
 	if info.Inputs != 2 || info.Outputs != 2 {
 		t.Errorf("I/O = %d/%d", info.Inputs, info.Outputs)
 	}
-	if info.MIDIInputChannels != 1 || info.MIDIOutputChannels != 0 {
+	if info.MIDIInputChannels != 1 || info.MIDIOutputChannels != 1 {
 		t.Errorf("MIDI channels = %d/%d", info.MIDIInputChannels, info.MIDIOutputChannels)
 	}
 	if info.NumParams == nil || *info.NumParams != 2 {
@@ -166,6 +166,88 @@ func TestProbe(t *testing.T) {
 	}
 	if len(info.ProgramLists) != 1 || info.ProgramLists[0].Name != "Programs" {
 		t.Errorf("ProgramLists = %+v", info.ProgramLists)
+	}
+}
+
+func TestOpenProcess(t *testing.T) {
+	bundle := buildBundle(t, buildModule(t))
+
+	// VST3 expects create/activate/process/close to happen on one thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	inst, err := Open(bundle, OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+
+	if inst.Info.PluginName != "Gain" {
+		t.Errorf("PluginName = %q", inst.Info.PluginName)
+	}
+	if !inst.SupportsFloat() || !inst.SupportsDouble() {
+		t.Errorf("precision = float:%v double:%v", inst.SupportsFloat(), inst.SupportsDouble())
+	}
+	if inst.AudioInputs() != 2 || inst.AudioOutputs() != 2 {
+		t.Errorf("audio I/O = %d/%d", inst.AudioInputs(), inst.AudioOutputs())
+	}
+	if !inst.HasMIDIInput() || !inst.HasMIDIOutput() {
+		t.Errorf("MIDI I/O = %v/%v", inst.HasMIDIInput(), inst.HasMIDIOutput())
+	}
+	if err := inst.Activate(48000, 256, false); err != nil {
+		t.Fatalf("Activate float: %v", err)
+	}
+
+	in := [][]float32{
+		{0.25, -0.5, 0.75, -1.0},
+		{1.0, 0.5, -0.25, 0.0},
+	}
+	out := [][]float32{make([]float32, 4), make([]float32, 4)}
+	events := []MIDIEvent{{Frame: 1, Data: []byte{0x90, 60, 100}}}
+	processed, err := inst.ProcessFloat(4, in, out, events)
+	if err != nil {
+		t.Fatalf("ProcessFloat: %v", err)
+	}
+	for ch := range in {
+		for frame := range in[ch] {
+			if out[ch][frame] != in[ch][frame] {
+				t.Fatalf("float output[%d][%d] = %v, want %v", ch, frame,
+					out[ch][frame], in[ch][frame])
+			}
+		}
+	}
+	if len(processed) != 1 {
+		t.Fatalf("float output events = %d, want 1", len(processed))
+	}
+	if processed[0].Frame != 1 || len(processed[0].Data) != 3 ||
+		processed[0].Data[0] != 0x90 || processed[0].Data[1] != 60 ||
+		processed[0].Data[2] != 100 {
+		t.Errorf("float output event = %+v", processed[0])
+	}
+
+	inst.Deactivate()
+	if err := inst.Activate(44100, 128, true); err != nil {
+		t.Fatalf("Activate double: %v", err)
+	}
+	inDouble := [][]float64{
+		{0.25, -0.5, 0.75, -1.0},
+		{1.0, 0.5, -0.25, 0.0},
+	}
+	outDouble := [][]float64{make([]float64, 4), make([]float64, 4)}
+	processed, err = inst.ProcessDouble(4, inDouble, outDouble, nil)
+	if err != nil {
+		t.Fatalf("ProcessDouble: %v", err)
+	}
+	for ch := range inDouble {
+		for frame := range inDouble[ch] {
+			if outDouble[ch][frame] != inDouble[ch][frame] {
+				t.Fatalf("double output[%d][%d] = %v, want %v", ch, frame,
+					outDouble[ch][frame], inDouble[ch][frame])
+			}
+		}
+	}
+	if len(processed) != 0 {
+		t.Errorf("double output events = %d, want 0", len(processed))
 	}
 }
 
@@ -234,5 +316,28 @@ func TestKindOf(t *testing.T) {
 		if got := kindOf(tc.subs); got != tc.want {
 			t.Errorf("kindOf(%v) = %q, want %q", tc.subs, got, tc.want)
 		}
+	}
+}
+
+func TestSelectInfo(t *testing.T) {
+	infos := []Info{
+		{UniqueID: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+		{UniqueID: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"},
+	}
+	if _, err := selectInfo(nil, ""); err == nil {
+		t.Fatal("selectInfo accepted an empty list")
+	}
+	if _, err := selectInfo(infos, ""); err == nil {
+		t.Fatal("selectInfo accepted an ambiguous list")
+	}
+	info, err := selectInfo(infos, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	if err != nil {
+		t.Fatalf("selectInfo: %v", err)
+	}
+	if info.UniqueID != infos[1].UniqueID {
+		t.Errorf("selectInfo returned %q, want %q", info.UniqueID, infos[1].UniqueID)
+	}
+	if _, err := selectInfo(infos, "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"); err == nil {
+		t.Fatal("selectInfo accepted an unknown ID")
 	}
 }

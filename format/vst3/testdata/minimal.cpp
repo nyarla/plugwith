@@ -1,9 +1,10 @@
 // A minimal native VST3 plugin used by the format/vst3 tests.
 //
 // It exposes one audio module class with a separate edit controller, two
-// parameters and one program list. Audio processing and an editor view are
-// not implemented: the fixture exists to exercise module loading, class
-// enumeration and the information the host collects from a component.
+// parameters and one program list. Processing copies audio from input to
+// output and echoes input events to the event output bus. There is no editor:
+// the fixture exists to exercise module loading, class enumeration, the
+// information the host collects from a component and audio processing.
 //
 // Build (Linux):
 //   g++ -std=c++17 -shared -fPIC -I../../../include/vst3 -o minimal.vst3 minimal.cpp
@@ -17,6 +18,7 @@
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivsthostapplication.h"
 #include "pluginterfaces/vst/ivstunits.h"
 
@@ -98,7 +100,7 @@ public:
 	{
 		if (type == kAudio)
 			return 1;
-		if (type == kEvent && direction == kInput)
+		if (type == kEvent)
 			return 1;
 		return 0;
 	}
@@ -161,7 +163,57 @@ public:
 	uint32 PLUGIN_API getLatencySamples() override { return 7; }
 	tresult PLUGIN_API setupProcessing(ProcessSetup&) override { return kResultOk; }
 	tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
-	tresult PLUGIN_API process(ProcessData&) override { return kResultOk; }
+
+	tresult PLUGIN_API process(ProcessData& data) override
+	{
+		if (data.numSamples <= 0)
+			return kResultOk;
+
+		if (data.symbolicSampleSize == kSample32)
+		{
+			for (int32 bus = 0; bus < data.numOutputs; bus++)
+			{
+				AudioBusBuffers& output = data.outputs[bus];
+				for (int32 channel = 0; channel < output.numChannels; channel++)
+				{
+					float* dst = output.channelBuffers32[channel];
+					if (bus < data.numInputs && channel < data.inputs[bus].numChannels)
+						std::memcpy(dst, data.inputs[bus].channelBuffers32[channel],
+						            sizeof(float) * data.numSamples);
+					else
+						std::memset(dst, 0, sizeof(float) * data.numSamples);
+				}
+			}
+		}
+		else
+		{
+			for (int32 bus = 0; bus < data.numOutputs; bus++)
+			{
+				AudioBusBuffers& output = data.outputs[bus];
+				for (int32 channel = 0; channel < output.numChannels; channel++)
+				{
+					double* dst = output.channelBuffers64[channel];
+					if (bus < data.numInputs && channel < data.inputs[bus].numChannels)
+						std::memcpy(dst, data.inputs[bus].channelBuffers64[channel],
+						            sizeof(double) * data.numSamples);
+					else
+						std::memset(dst, 0, sizeof(double) * data.numSamples);
+				}
+			}
+		}
+
+		if (data.inputEvents != nullptr && data.outputEvents != nullptr)
+		{
+			for (int32 i = 0; i < data.inputEvents->getEventCount(); i++)
+			{
+				Event event = {};
+				if (data.inputEvents->getEvent(i, event) == kResultOk)
+					data.outputEvents->addEvent(event);
+			}
+		}
+		return kResultOk;
+	}
+
 	uint32 PLUGIN_API getTailSamples() override { return 0; }
 };
 
