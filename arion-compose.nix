@@ -55,7 +55,16 @@ in
         libjack2.dev
         pkg-config
 
-        helm
+        ffmpeg
+        gnumake
+        jack2
+        sox
+        weston
+        xdotool
+        xdpyinfo
+        xvfb
+        xwayland
+        xwininfo
 
         # for editors
         neovim
@@ -118,6 +127,7 @@ in
         LOCALE_ARCHIVE = "${pkgs.glibcLocales}/lib/locale/locale-archive";
 
         GOPATH = "/go";
+        PKG_CONFIG_PATH = "/lib/pkgconfig";
       };
     };
   };
