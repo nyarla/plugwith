@@ -78,7 +78,7 @@ func probeInProcess(path string, opts options) []probeResponse {
 			responses = append(responses, probeResponse{Path: path, Format: clap.Format, Error: err.Error()})
 		}
 	} else {
-		info, err := vst2host.ProbeWith(path, opts.probeOptions())
+		info, err := vst2host.ProbeWith(path, opts.vst2Options())
 		if err != nil {
 			responses = append(responses, probeResponse{Path: path, Format: vst2Format, Error: err.Error()})
 		} else {

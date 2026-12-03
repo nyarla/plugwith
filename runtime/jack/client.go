@@ -21,9 +21,9 @@ const (
 	processDouble
 )
 
-// runtime owns the JACK client and the audio buffers used to transfer samples
-// between JACK and the plugin.
-type runtime struct {
+// vst2Runtime owns the JACK client and the audio buffers used to transfer
+// samples between JACK and a VST2 plugin.
+type vst2Runtime struct {
 	plugin *vst2.Plugin
 	host   *vst2host.Host
 	plan   portPlan
@@ -59,12 +59,12 @@ type runtime struct {
 	sizeWarning atomic.Bool
 }
 
-func newRuntime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*runtime, error) {
-	mode, err := chooseProcessMode(inst.Info)
+func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*vst2Runtime, error) {
+	mode, err := chooseVST2ProcessMode(inst.Info)
 	if err != nil {
 		return nil, err
 	}
-	return &runtime{
+	return &vst2Runtime{
 		plugin:      inst.Plugin(),
 		host:        inst.Host(),
 		plan:        plan,
@@ -77,7 +77,7 @@ func newRuntime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, 
 	}, nil
 }
 
-func chooseProcessMode(info *vst2host.Info) (processMode, error) {
+func chooseVST2ProcessMode(info *vst2host.Info) (processMode, error) {
 	if info.FloatProcessing {
 		return processFloat, nil
 	}
@@ -87,7 +87,7 @@ func chooseProcessMode(info *vst2host.Info) (processMode, error) {
 	return 0, errors.New("plugin does not support the VST2 replacing process (neither float nor double)")
 }
 
-func (r *runtime) start() error {
+func (r *vst2Runtime) start() error {
 	r.mu.Lock()
 	r.configureLocked(int(r.client.GetSampleRate()), int(r.client.GetBufferSize()))
 	r.mu.Unlock()
@@ -124,7 +124,7 @@ func (r *runtime) start() error {
 	return nil
 }
 
-func (r *runtime) stop() {
+func (r *vst2Runtime) stop() {
 	if r.client != nil {
 		r.client.Close()
 		r.client = nil
@@ -134,11 +134,11 @@ func (r *runtime) stop() {
 	r.mu.Unlock()
 }
 
-func (r *runtime) signalDone() {
+func (r *vst2Runtime) signalDone() {
 	r.doneOnce.Do(func() { close(r.done) })
 }
 
-func (r *runtime) registerPorts() error {
+func (r *vst2Runtime) registerPorts() error {
 	for i := 1; i <= r.plan.audioIn; i++ {
 		name := fmt.Sprintf("audio_in_%d", i)
 		port := r.client.PortRegister(name, jacklib.DEFAULT_AUDIO_TYPE, jacklib.PortIsInput, 0)
@@ -176,7 +176,7 @@ func (r *runtime) registerPorts() error {
 	return nil
 }
 
-func (r *runtime) configureLocked(sampleRate, bufferSize int) {
+func (r *vst2Runtime) configureLocked(sampleRate, bufferSize int) {
 	if sampleRate <= 0 {
 		sampleRate = int(vst2host.DefaultSampleRate)
 	}
@@ -190,7 +190,7 @@ func (r *runtime) configureLocked(sampleRate, bufferSize int) {
 	r.allocateLocked(bufferSize)
 }
 
-func (r *runtime) bufferSizeChanged(nframes uint32) int {
+func (r *vst2Runtime) bufferSizeChanged(nframes uint32) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -204,7 +204,7 @@ func (r *runtime) bufferSizeChanged(nframes uint32) int {
 	return 0
 }
 
-func (r *runtime) sampleRateChanged(sampleRate uint32) int {
+func (r *vst2Runtime) sampleRateChanged(sampleRate uint32) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -217,7 +217,7 @@ func (r *runtime) sampleRateChanged(sampleRate uint32) int {
 	return 0
 }
 
-func (r *runtime) allocateLocked(frames int) {
+func (r *vst2Runtime) allocateLocked(frames int) {
 	if frames < 1 {
 		frames = 1
 	}
@@ -237,7 +237,7 @@ func (r *runtime) allocateLocked(frames int) {
 	r.allocated = true
 }
 
-func (r *runtime) freeBuffersLocked() {
+func (r *vst2Runtime) freeBuffersLocked() {
 	if !r.allocated {
 		return
 	}
@@ -260,7 +260,7 @@ func (r *runtime) freeBuffersLocked() {
 // process is the JACK realtime callback. All plugin calls happen under the
 // same mutex as buffer reallocation, so the plugin never sees half updated
 // sample buffers.
-func (r *runtime) process(nframes uint32) int {
+func (r *vst2Runtime) process(nframes uint32) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -302,7 +302,7 @@ func (r *runtime) process(nframes uint32) int {
 	return 0
 }
 
-func (r *runtime) processFloat(frames int) {
+func (r *vst2Runtime) processFloat(frames int) {
 	r.inFloat.Frames = frames
 	r.outFloat.Frames = frames
 
@@ -320,7 +320,7 @@ func (r *runtime) processFloat(frames int) {
 	}
 }
 
-func (r *runtime) processDouble(frames int) {
+func (r *vst2Runtime) processDouble(frames int) {
 	r.inDouble.Frames = frames
 	r.outDouble.Frames = frames
 
@@ -338,7 +338,7 @@ func (r *runtime) processDouble(frames int) {
 	}
 }
 
-func (r *runtime) sendEvents(events []*jacklib.MidiData) {
+func (r *vst2Runtime) sendEvents(events []*jacklib.MidiData) {
 	vstEvents, sysex := midiToVST(events, r.frames)
 	if vstEvents == nil {
 		for _, data := range sysex {
@@ -353,7 +353,7 @@ func (r *runtime) sendEvents(events []*jacklib.MidiData) {
 	}
 }
 
-func (r *runtime) processPluginEvents(events *vst2.EventsPtr) {
+func (r *vst2Runtime) processPluginEvents(events *vst2.EventsPtr) {
 	if events == nil || r.midiOut == nil || r.midiOutBuffer == nil {
 		return
 	}
@@ -367,7 +367,7 @@ func (r *runtime) processPluginEvents(events *vst2.EventsPtr) {
 	}
 }
 
-func (r *runtime) writeMIDI(delta int32, data []byte) {
+func (r *vst2Runtime) writeMIDI(delta int32, data []byte) {
 	if len(data) == 0 || r.midiOutBuffer == nil {
 		return
 	}

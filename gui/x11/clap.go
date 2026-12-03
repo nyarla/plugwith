@@ -14,7 +14,7 @@ import (
 
 // CLAPEditor displays a CLAP plugin GUI in an X11 window.
 //
-// Unlike the VST2 Editor, CLAPEditor does not create its own goroutine. The
+// Unlike VST2Editor, CLAPEditor does not create its own goroutine. The
 // CLAP specification wants GUI calls on the thread that created the plugin,
 // so Start and Pump must be called from the main thread of the JACK client.
 type CLAPEditor struct {

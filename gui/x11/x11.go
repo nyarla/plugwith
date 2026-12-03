@@ -29,8 +29,8 @@ const (
 	plugEditTop = vst2.PlugEditIdle + 1
 )
 
-// Editor displays a VST2 plugin editor in an X11 window.
-type Editor struct {
+// VST2Editor displays a VST2 plugin editor in an X11 window.
+type VST2Editor struct {
 	inst   *vst2host.Instance
 	plugin *vst2.Plugin
 	logger *log.Logger
@@ -55,10 +55,10 @@ type x11Window struct {
 	wmSizeHints xproto.Atom
 }
 
-// NewEditor returns an editor for inst. Start actually opens the X11
+// NewVST2Editor returns an editor for inst. Start actually opens the X11
 // window and the plugin editor.
-func NewEditor(inst *vst2host.Instance, logger *log.Logger, debug bool) *Editor {
-	return &Editor{
+func NewVST2Editor(inst *vst2host.Instance, logger *log.Logger, debug bool) *VST2Editor {
+	return &VST2Editor{
 		inst:         inst,
 		plugin:       inst.Plugin(),
 		logger:       logger,
@@ -73,7 +73,7 @@ func NewEditor(inst *vst2host.Instance, logger *log.Logger, debug bool) *Editor 
 
 // Start opens the X11 window and the plugin editor. It returns after the
 // editor is visible.
-func (e *Editor) Start(ctx context.Context) error {
+func (e *VST2Editor) Start(ctx context.Context) error {
 	go e.run(ctx)
 	if err := <-e.ready; err != nil {
 		<-e.finished
@@ -84,18 +84,18 @@ func (e *Editor) Start(ctx context.Context) error {
 
 // Close closes the editor and waits for the X11 event loop to finish. It is
 // safe to call more than once.
-func (e *Editor) Close() {
+func (e *VST2Editor) Close() {
 	e.closeOnce.Do(func() { close(e.stop) })
 	<-e.finished
 }
 
 // Done is closed when the user closes the editor window.
-func (e *Editor) Done() <-chan struct{} { return e.done }
+func (e *VST2Editor) Done() <-chan struct{} { return e.done }
 
 // RequestSize implements vst2host.Host.SizeWindow. The plugin may call it
 // from the GUI thread while the X11 event loop is inside a dispatch, so the
 // value is handed over through a small non-blocking queue.
-func (e *Editor) RequestSize(width, height int) {
+func (e *VST2Editor) RequestSize(width, height int) {
 	if width <= 0 || height <= 0 {
 		return
 	}
@@ -105,7 +105,7 @@ func (e *Editor) RequestSize(width, height int) {
 	}
 }
 
-func (e *Editor) run(ctx context.Context) {
+func (e *VST2Editor) run(ctx context.Context) {
 	// GUI toolkits used by plugins commonly expect all X11 calls to happen
 	// on the same thread.
 	goruntime.LockOSThread()
@@ -136,7 +136,7 @@ func (e *Editor) run(ctx context.Context) {
 	conn.Sync()
 }
 
-func (e *Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
+func (e *VST2Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 	screen := xproto.Setup(conn).DefaultScreen(conn)
 	width, height := e.editorSize()
 
@@ -161,7 +161,7 @@ func (e *Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 		return nil, fmt.Errorf("cannot create X11 window: %w", err)
 	}
 
-	title := pluginName(e.inst.Info)
+	title := vst2PluginName(e.inst.Info)
 	if title == "" {
 		title = "VST2 plugin"
 	}
@@ -218,7 +218,7 @@ func (e *Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 	return win, nil
 }
 
-func (e *Editor) loop(ctx context.Context, conn *xgb.Conn, win *x11Window) {
+func (e *VST2Editor) loop(ctx context.Context, conn *xgb.Conn, win *x11Window) {
 	ticker := time.NewTicker(editorIdleInterval)
 	defer ticker.Stop()
 
@@ -239,7 +239,7 @@ func (e *Editor) loop(ctx context.Context, conn *xgb.Conn, win *x11Window) {
 	}
 }
 
-func (e *Editor) pumpEvents(conn *xgb.Conn, win *x11Window) bool {
+func (e *VST2Editor) pumpEvents(conn *xgb.Conn, win *x11Window) bool {
 	for {
 		event, xerr := conn.PollForEvent()
 		if xerr != nil {
@@ -269,7 +269,7 @@ func (e *Editor) pumpEvents(conn *xgb.Conn, win *x11Window) bool {
 	}
 }
 
-func (e *Editor) pumpSizes(conn *xgb.Conn, win *x11Window) {
+func (e *VST2Editor) pumpSizes(conn *xgb.Conn, win *x11Window) {
 	for {
 		select {
 		case size := <-e.sizeRequests:
@@ -280,7 +280,7 @@ func (e *Editor) pumpSizes(conn *xgb.Conn, win *x11Window) {
 	}
 }
 
-func (e *Editor) resize(conn *xgb.Conn, win *x11Window, width, height int) {
+func (e *VST2Editor) resize(conn *xgb.Conn, win *x11Window, width, height int) {
 	width, height = normalizeEditorSize(width, height)
 	if win.wmNormal != 0 && win.wmSizeHints != 0 {
 		if err := e.setSizeHints(conn, win, width, height); err != nil && e.debug {
@@ -302,11 +302,11 @@ func (e *Editor) resize(conn *xgb.Conn, win *x11Window, width, height int) {
 	conn.Sync()
 }
 
-func (e *Editor) setSizeHints(conn *xgb.Conn, win *x11Window, width, height int) error {
+func (e *VST2Editor) setSizeHints(conn *xgb.Conn, win *x11Window, width, height int) error {
 	return changeProperty32(conn, win.id, win.wmNormal, win.wmSizeHints, sizeHintValues(width, height))
 }
 
-func (e *Editor) editorSize() (int, int) {
+func (e *VST2Editor) editorSize() (int, int) {
 	var rect *vst2.EditorRectangle
 	e.dispatch(vst2.PlugEditGetRect, 0, 0, unsafe.Pointer(&rect), 0)
 	if rect == nil {
@@ -315,14 +315,14 @@ func (e *Editor) editorSize() (int, int) {
 	return normalizeEditorSize(int(rect.Right)-int(rect.Left), int(rect.Bottom)-int(rect.Top))
 }
 
-func (e *Editor) dispatch(op vst2.PluginOpcode, index int32, value int64, ptr unsafe.Pointer, opt float32) uintptr {
+func (e *VST2Editor) dispatch(op vst2.PluginOpcode, index int32, value int64, ptr unsafe.Pointer, opt float32) uintptr {
 	if e.debug {
 		e.logger.Printf("editor dispatch: %s (index=%d value=%d)", op, index, value)
 	}
 	return e.plugin.Dispatch(op, index, value, ptr, opt)
 }
 
-func (e *Editor) signalDone() {
+func (e *VST2Editor) signalDone() {
 	e.doneOnce.Do(func() { close(e.done) })
 }
 
@@ -406,7 +406,7 @@ func sizeHintValues(width, height int) []uint32 {
 	return values
 }
 
-func pluginName(info *vst2host.Info) string {
+func vst2PluginName(info *vst2host.Info) string {
 	if info.PluginName != "" {
 		return info.PluginName
 	}

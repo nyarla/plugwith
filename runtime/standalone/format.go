@@ -11,24 +11,25 @@ import (
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 )
 
-// writeInfo prints the human readable form of a plugin information block.
-func writeInfo(w io.Writer, info *vst2host.Info, short bool) {
+// writeVST2Info prints the human readable form of a VST2 plugin information
+// block.
+func writeVST2Info(w io.Writer, info *vst2host.Info, short bool) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	row := func(label, format string, args ...any) {
 		fmt.Fprintf(tw, "%s\t%s\n", label, fmt.Sprintf(format, args...))
 	}
 
 	row("Path:", "%s", info.Path)
-	row("Format:", "%s", vstVersionString(info.VSTVersion))
+	row("Format:", "%s", vst2VersionString(info.VSTVersion))
 	row("Name:", "%s", orDash(info.PluginName))
 	row("Product:", "%s", orDash(info.ProductName))
 	row("Vendor:", "%s", orDash(info.Vendor))
 	row("Category:", "%s", info.CategoryName)
 	row("Kind:", "%s", info.Kind)
-	row("Unique ID:", "%s", uniqueIDString(info))
+	row("Unique ID:", "%s", vst2UniqueIDString(info))
 	row("Version:", "%d", info.Version)
 	row("Vendor version:", "%d", info.VendorVersion)
-	row("Inputs / outputs:", "%s", ioString(info))
+	row("Inputs / outputs:", "%s", vst2IOString(info))
 	if info.HeaderAvailable {
 		row("MIDI inputs / outputs:", "%d / %d", info.MIDIInputChannels, info.MIDIOutputChannels)
 	}
@@ -37,7 +38,7 @@ func writeInfo(w io.Writer, info *vst2host.Info, short bool) {
 	if info.CurrentProgram != "" {
 		row("Current program:", "%s", info.CurrentProgram)
 	}
-	row("Precision:", "%s", precisionString(info))
+	row("Precision:", "%s", vst2PrecisionString(info))
 	row("Editor:", "%s", yesNo(info.HasEditor))
 	row("Flags:", "%s", joinOrDash(info.FlagNames))
 	if !info.HeaderAvailable {
@@ -53,7 +54,7 @@ func writeInfo(w io.Writer, info *vst2host.Info, short bool) {
 		fmt.Fprintln(tw)
 		fmt.Fprintln(tw, "Capabilities:")
 		for _, c := range info.Capabilities {
-			fmt.Fprintf(tw, "  %s\t%s\n", c.Name, answerString(c.Answer))
+			fmt.Fprintf(tw, "  %s\t%s\n", c.Name, vst2AnswerString(c.Answer))
 		}
 	}
 
@@ -63,7 +64,7 @@ func writeInfo(w io.Writer, info *vst2host.Info, short bool) {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n", "#", "Name", "Value", "Display", "Unit", "Kind")
 		for _, p := range info.Parameters {
 			fmt.Fprintf(tw, "  %d\t%s\t%.4g\t%s\t%s\t%s\n",
-				p.Index, orDash(p.Name), p.Value, orDash(p.Display), orDash(p.Unit), parameterKind(p),
+				p.Index, orDash(p.Name), p.Value, orDash(p.Display), orDash(p.Unit), vst2ParameterKind(p),
 			)
 		}
 	}
@@ -143,9 +144,9 @@ func intPtrString(v *int) string {
 	return strconv.Itoa(*v)
 }
 
-// writeScan prints one line per successfully inspected plugin. With short,
+// writeVST2Scan prints one line per successfully inspected plugin. With short,
 // only the plugin name and path are printed.
-func writeScan(w io.Writer, results []vst2host.Result, short bool) {
+func writeVST2Scan(w io.Writer, results []vst2host.Result, short bool) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	if short {
 		fmt.Fprintf(tw, "%s\t%s\n", "Name", "Path")
@@ -153,7 +154,7 @@ func writeScan(w io.Writer, results []vst2host.Result, short bool) {
 			if r.Info == nil {
 				continue
 			}
-			fmt.Fprintf(tw, "%s\t%s\n", pluginName(r.Info), r.Info.Path)
+			fmt.Fprintf(tw, "%s\t%s\n", vst2PluginName(r.Info), r.Info.Path)
 		}
 		tw.Flush()
 		return
@@ -166,11 +167,11 @@ func writeScan(w io.Writer, results []vst2host.Result, short bool) {
 		}
 		info := r.Info
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
-			pluginName(info),
+			vst2PluginName(info),
 			orDash(info.Vendor),
 			info.CategoryName,
 			info.Kind,
-			ioString(info),
+			vst2IOString(info),
 			info.NumParams,
 			info.NumPrograms,
 			info.Path,
@@ -179,21 +180,21 @@ func writeScan(w io.Writer, results []vst2host.Result, short bool) {
 	tw.Flush()
 }
 
-func pluginName(info *vst2host.Info) string {
+func vst2PluginName(info *vst2host.Info) string {
 	if info.PluginName != "" {
 		return info.PluginName
 	}
 	return info.FileName
 }
 
-func vstVersionString(v int32) string {
+func vst2VersionString(v int32) string {
 	if v <= 0 {
 		return "unknown"
 	}
 	return fmt.Sprintf("VST %d.%d", v/1000, (v%1000)/100)
 }
 
-func uniqueIDString(info *vst2host.Info) string {
+func vst2UniqueIDString(info *vst2host.Info) string {
 	if !info.HeaderAvailable {
 		return "unknown"
 	}
@@ -203,14 +204,14 @@ func uniqueIDString(info *vst2host.Info) string {
 	return fmt.Sprintf("%s (0x%08x)", info.UniqueID, uint32(info.UniqueIDValue))
 }
 
-func ioString(info *vst2host.Info) string {
+func vst2IOString(info *vst2host.Info) string {
 	if !info.HeaderAvailable {
 		return "unknown"
 	}
 	return fmt.Sprintf("%d in / %d out", info.Inputs, info.Outputs)
 }
 
-func precisionString(info *vst2host.Info) string {
+func vst2PrecisionString(info *vst2host.Info) string {
 	var kinds []string
 	if info.FloatProcessing {
 		kinds = append(kinds, "float32")
@@ -221,7 +222,7 @@ func precisionString(info *vst2host.Info) string {
 	return joinOrDash(kinds)
 }
 
-func parameterKind(p vst2host.Parameter) string {
+func vst2ParameterKind(p vst2host.Parameter) string {
 	switch {
 	case p.Switch:
 		return "switch"
@@ -241,7 +242,7 @@ func yesNo(v bool) string {
 	return "no"
 }
 
-func answerString(answer int8) string {
+func vst2AnswerString(answer int8) string {
 	switch {
 	case answer > 0:
 		return "yes"

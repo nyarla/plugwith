@@ -183,23 +183,23 @@ func runVST2Client(path string, cfg config) error {
 	}
 	defer inst.Close()
 
-	var editor *x11.Editor
+	var editor *x11.VST2Editor
 	if cfg.gui {
 		if !inst.Info.HasEditor {
-			return fmt.Errorf("plugin %s does not provide an editor", pluginName(inst.Info))
+			return fmt.Errorf("plugin %s does not provide an editor", vst2PluginName(inst.Info))
 		}
-		editor = x11.NewEditor(inst, logger, cfg.debug)
+		editor = x11.NewVST2Editor(inst, logger, cfg.debug)
 		// Set this before the plugin is resumed so sizeWindow requests made
 		// from the audio thread can not race with a later assignment.
 		inst.Host().SizeWindow = editor.RequestSize
 	}
 
-	plan, err := makePortPlan(inst.Info)
+	plan, err := makeVST2PortPlan(inst.Info)
 	if err != nil {
 		return err
 	}
 
-	client, status := jacklib.ClientOpen(clientName(cfg.name, inst.Info), jacklib.NoStartServer)
+	client, status := jacklib.ClientOpen(vst2ClientName(cfg.name, inst.Info), jacklib.NoStartServer)
 	if client == nil {
 		if err := jacklib.StrError(status); err != nil {
 			return fmt.Errorf("cannot connect to JACK: %w", err)
@@ -207,7 +207,7 @@ func runVST2Client(path string, cfg config) error {
 		return errors.New("cannot connect to JACK")
 	}
 
-	r, err := newRuntime(inst, plan, client, logger)
+	r, err := newVST2Runtime(inst, plan, client, logger)
 	if err != nil {
 		client.Close()
 		return err
@@ -224,7 +224,7 @@ func runVST2Client(path string, cfg config) error {
 		defer editor.Close()
 	}
 
-	fmt.Printf("Plugin: %s (%s)\n", pluginName(inst.Info), inst.Info.Kind)
+	fmt.Printf("Plugin: %s (%s)\n", vst2PluginName(inst.Info), inst.Info.Kind)
 	if vendor := inst.Info.Vendor; vendor != "" {
 		fmt.Printf("Vendor: %s\n", vendor)
 	}
@@ -250,14 +250,14 @@ func runVST2Client(path string, cfg config) error {
 	return nil
 }
 
-func pluginName(info *vst2host.Info) string {
+func vst2PluginName(info *vst2host.Info) string {
 	if info.PluginName != "" {
 		return info.PluginName
 	}
 	return info.FileName
 }
 
-func clientName(requested string, info *vst2host.Info) string {
+func vst2ClientName(requested string, info *vst2host.Info) string {
 	return composeClientName(requested, info.PluginName, info.FileName)
 }
 

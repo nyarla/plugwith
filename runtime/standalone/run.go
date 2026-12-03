@@ -101,7 +101,7 @@ func (o *options) register(fs *flag.FlagSet) {
 	fs.DurationVar(&o.timeout, "timeout", defaultProbeTimeout, "per plugin probe timeout")
 }
 
-func (o *options) probeOptions() vst2host.Options {
+func (o *options) vst2Options() vst2host.Options {
 	opts := vst2host.Options{}
 	if o.debug {
 		opts.Debug = func(line string) { fmt.Fprintf(os.Stderr, "debug: %s\n", line) }
@@ -166,7 +166,7 @@ func runInfo(args []string) error {
 			}
 			switch info := entry.Info.(type) {
 			case *vst2host.Info:
-				writeInfo(os.Stdout, info, opts.short)
+				writeVST2Info(os.Stdout, info, opts.short)
 			case *clap.Info:
 				writeCLAPInfo(os.Stdout, info, opts.short)
 			}
@@ -244,7 +244,7 @@ func runScan(args []string) error {
 		return writeJSON(os.Stdout, entries)
 	}
 
-	writeScan(os.Stdout, results, opts.short)
+	writeVST2Scan(os.Stdout, results, opts.short)
 	for _, r := range results {
 		if r.Err != nil {
 			fmt.Fprintf(os.Stderr, "plugwith: %s: %v\n", r.Path, r.Err)

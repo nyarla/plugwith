@@ -16,7 +16,9 @@ type portPlan struct {
 	midiOut  bool
 }
 
-func makePortPlan(info *vst2host.Info) (portPlan, error) {
+// makeVST2PortPlan builds the JACK ports that reflect a VST2 plugin's type
+// and declared connectivity.
+func makeVST2PortPlan(info *vst2host.Info) (portPlan, error) {
 	if info == nil {
 		return portPlan{}, errors.New("plugin information is missing")
 	}
