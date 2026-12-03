@@ -1,14 +1,17 @@
 # plugwith
 
-VST2 / CLAP プラグインホスト（開発中）。プラグインの情報を表示する
-スタンドアロン CLI `plugwith` と、VST2 / CLAP プラグインを JACK クライアント
-として動かす `plugwith-jack-client` を実装しています。
+VST2 / VST3 / CLAP プラグインホスト（開発中）。プラグインの情報を表示する
+スタンドアロン CLI `plugwith` と、VST2 / VST3 / CLAP プラグインを JACK
+クライアントとして動かす `plugwith-jack-client` を実装しています。
 
 ## 必要なもの
 
 - Go 1.26 以降
-- cgo が使える C コンパイラ（`pipelined.dev/audio/vst2` が cgo を使います）
+- cgo が使える C / C++ コンパイラ（`pipelined.dev/audio/vst2` が cgo を、
+  VST3 対応が C++ の shim を使います）
 - CLAP の C ヘッダ（`include/clap` に同梱、追加の依存は不要）
+- VST3 の C++ ヘッダ（`include/vst3` に同梱、追加の依存は不要。MIT、
+  `include/vst3/LICENSE` を参照）
 - JACK 2 の開発ファイル（`plugwith-jack-client` が `libjack` を使います）
 - `plugwith-jack-client -gui` を使う場合は X11 の `DISPLAY`
 
@@ -66,7 +69,7 @@ Programs:
 | コマンド | 説明 |
 | --- | --- |
 | `plugwith info <plugin>...` | プラグインの情報を表示する（`plugwith <plugin>` も同じ） |
-| `plugwith scan [dir]...` | ディレクトリを走査して見つかったプラグインを一覧表示する |
+| `plugwith scan [dir]...` | VST2 プラグインを走査して一覧表示する |
 | `plugwith paths` | OS ごとの既定の VST2 ディレクトリを表示する |
 
 オプション（`info` / `scan` 共通）:
@@ -80,6 +83,47 @@ Programs:
 
 オプションはプラグインのパスの後ろに書いても構いません
 （`plugwith info plugin.so -json`）。
+
+## VST3 プラグイン
+
+`.vst3` バンドル（`Contents/<machine>-linux/*.so` を含むディレクトリ）は
+`plugwith info` で情報を表示できます。バンドル内の共有ライブラリを直接
+指定することもできます。1 つのモジュールが複数の audio module class を
+公開する場合は、同じパスを持つ項目が複数表示されます。
+
+```console
+$ ./plugwith info /usr/lib/vst3/Gain.vst3
+Path:                   /usr/lib/vst3/Gain.vst3
+Format:                 VST3 (VST 3.8.1)
+Name:                   Gain
+Vendor:                 nyarla
+Version:                1.2.3
+Category:               Audio Module Class
+Sub-category:           Fx, Analyzer
+Kind:                   analysis
+Unique ID:              11111111222233334444555566667777
+Inputs / outputs:       2 in / 2 out
+MIDI inputs / outputs:  1 / 0
+Parameters:             2
+Programs:               2
+Latency:                7 samples
+Tail:                   none
+Precision:              float32, float64
+Editor:                 no
+Module:                 /usr/lib/vst3/Gain.vst3/Contents/x86_64-linux/Gain.so
+```
+
+VST3 のパラメータは正規化値とプラグインの表示値を表示します。音声処理と
+エディタ表示は `plugwith-jack-client` から利用できます。
+`plugwith scan` の VST3 対応（バンドルの再帰探索と既定パス）は未実装です。
+
+VST3 モジュールは一度ロードすると、プラグインの `ModuleExit` / `dlclose`
+中に補助スレッドが動いていることによるクラッシュを避けるため、
+`plugwith` の probe 子プロセスと `plugwith-jack-client` ではプロセス終了まで
+保持します。probe 中はクラッシュを避けるために `createView` を呼ばないため、
+`plugwith info` の VST3 `Editor:` は常に `no` になります。実際に
+`plugwith-jack-client -gui` で開くインスタンスでは、edit controller が
+エディタを提供するかを確認してからビューを作成します。
 
 ## CLAP プラグイン
 
@@ -112,9 +156,10 @@ features、URL など）だけを表示します。音声ポート数・パラ�
 
 ## JACK クライアント
 
-VST2 または CLAP プラグインを読み込み、そのプラグインを JACK クライアント
-として公開します。形式はファイルから自動判定します（`.clap` 拡張子、または
-`clap_entry` シンボルの有無）。
+VST2 / VST3 / CLAP プラグインを読み込み、そのプラグインを JACK クライアント
+として公開します。形式はファイルから自動判定します（`.clap` / `.vst3`
+拡張子、または `VSTPluginMain` / `clap_entry` / `GetPluginFactory` シンボルの
+有無）。
 
 ```console
 $ plugwith-jack-client /usr/lib/vst/gain.so
@@ -130,8 +175,8 @@ plugwith-jack-client: active; press Ctrl-C to quit
 | オプション | 説明 |
 | --- | --- |
 | `-name <name>` | JACK クライアント名（既定: プラグイン名） |
-| `-plugin-id <id>` | bundled CLAP ライブラリ内のプラグインを選択する |
-| `-gui` | プラグインのエディタを X11 ウィンドウで表示する（VST2 / CLAP） |
+| `-plugin-id <id>` | bundled CLAP ライブラリ内のプラグイン、または VST3 の audio module class を選択する |
+| `-gui` | プラグインのエディタを X11 ウィンドウで表示する（VST2 / VST3 / CLAP） |
 | `-gui-floating` | CLAP GUI を埋め込みではなくフローティングで表示する |
 | `-gui-embedded` | CLAP GUI を強制的に埋め込みで表示する |
 | `-debug` | プラグインへの呼び出しとホストコールバックを表示する |
@@ -155,6 +200,11 @@ MIDI を受け取れるかは `receiveVstEvents` / `receiveVstMidiEvent` の
 `effGetNumMidiOutputChannels` で判定し、Yes の場合だけ `midi_out` を
 作成します。
 
+VST3 では `IComponent::getBusCount` / `getBusInfo` が返す audio bus の
+`channelCount` を合計した数だけ `audio_in_*` / `audio_out_*` を作成します。
+event bus に入力があれば `midi_in`、出力があれば `midi_out` を作成します。
+音声 bus も event bus も持たないコンポーネントにはポートを作成しません。
+
 CLAP では `clap.audio-ports` 拡張の各ポートの `channel_count` を合計した
 数だけ `audio_in_*` / `audio_out_*` を作成します。`clap.note-ports` に
 入力ポートがあれば `midi_in`、出力ポートがあれば `midi_out` を作成します。
@@ -169,22 +219,27 @@ $ jack_connect Gain:audio_out_1 system:playback_1
 $ jack_connect Gain:audio_out_2 system:playback_2
 ```
 
-サンプルレートとバッファサイズは JACK から取得し、プラグインへ
-`effSetSampleRate` / `effSetBufferSize` で通知します。JACK 側でバッファ
-サイズが変わった場合はプラグインのバッファも再確保します。
-処理精度はプラグインが float 処理に対応していれば float32、そうでなければ
-float64 を使います。
+サンプルレートとバッファサイズは JACK から取得し、VST2 では
+`effSetSampleRate` / `effSetBufferSize`、VST3 では `setupProcessing` で
+プラグインへ通知します。JACK 側でバッファサイズが変わった場合はホスト側の
+バッファを再確保し、VST3 では必要に応じて 1 サイクルを複数の `process` に
+分割します。処理精度はプラグインが float 処理に対応していれば float32、
+そうでなければ float64 を使います。
 
-CLAP では JACK のバッファサイズ以上（最低 8192 フレーム）を最大ブロック
-サイズとして activate します。JACK 側でバッファが大きくなった場合は
+VST3 と CLAP では JACK のバッファサイズ以上（最低 8192 フレーム）を最大
+ブロックサイズとして activate します。JACK 側でバッファが大きくなった場合は
 1 回の JACK サイクルを複数の `process` 呼び出しに分割します。CLAP の
 `start_processing` / `stop_processing` は JACK の process コールバック
 （オーディオスレッド）で呼び、サンプルレートが変わったときは停止完了後に
-メインスレッドで deactivate / activate し直します。
+メインスレッドで deactivate / activate し直します。VST3 の activate /
+deactivate とサンプルレート変更時の再 activate はメインスレッドで行い、
+process コールバックとは mutex で直列化します。
 
 ### X11 GUI
 
-`effFlagsHasEditor` を持つプラグインは `-gui` でエディタを表示できます。
+`effFlagsHasEditor` を持つ VST2 プラグイン、`IEditController::createView` が
+X11 ビューを返す VST3 プラグイン、CLAP GUI に対応するプラグインは `-gui` で
+エディタを表示できます。
 
 ```console
 $ plugwith-jack-client -gui /usr/lib/vst/some-synth.so
@@ -203,6 +258,15 @@ GUI スレッドで呼び出します。プラグインが `audioMasterSizeWindo
 
 `-gui` は `DISPLAY` が設定された X11 環境で使用してください。プラグインが
 エディタを持たない場合はエラーになります。
+
+VST3 では `IEditController::createView("editor")` でビューを作成し、
+`IPlugView::isPlatformTypeSupported("X11EmbedWindowID")` を確認してから
+X11 ウィンドウへ `attached()` します。プラグインからの
+`IPlugFrame::resizeView` は X11 ウィンドウのリサイズと `IPlugView::onSize`
+に反映します。VSTGUI や DPF/DGL ベースの GUI が必要とする Linux の
+`IRunLoop` もホスト側で提供し、登録されたファイルディスクリプタとタイマーを
+メインスレッドで処理します。XEmbed の `EMBEDDED_NOTIFY` とフォーカス移動も
+CLAP と同じように行います。
 
 CLAP では `clap.gui` 拡張の X11 API を使います。プラグインが
 `get_preferred_api` でモードを指定していればそれに従い、指定がなければ
@@ -240,12 +304,15 @@ cmd/plugwith/             スタンドアロン CLI のエントリポイント
 cmd/plugwith-jack-client/ JACK クライアントのエントリポイント
 runtime/standalone/       スタンドアロン CLI の実装
 runtime/jack/             JACK クライアントの実装
-gui/x11/                  X11 ウィンドウと VST2 エディタの実装
+gui/x11/                  X11 ウィンドウと VST2 / VST3 / CLAP エディタの実装
 format/vst2/             VST2 ホスト側の実装
+format/vst3/             VST3 ホスト側の実装（情報表示・音声処理・GUI ホスト）
 format/clap/             CLAP ホスト側の実装（情報表示・音声処理・GUI ホスト）
 host/                    プラグイン形式に依存しない共通語彙（`Kind`）
 include/clap/            同梱した CLAP ヘッダ（MIT）
+include/vst3/            同梱した VST3 ヘッダ（MIT）
 format/vst2/testdata/    テスト用の最小ネイティブ VST2 プラグイン（C）
+format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイン（C++）
 format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C）
 ```
 
@@ -260,9 +327,9 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 `runtime/jack` パッケージ:
 
 - `Main` / `Run` — JACK クライアントの起動、形式判定、ポート構成を実装する。
-- `runVST2Client` / `runCLAPClient` — 形式ごとの音声処理と MIDI 変換。
-  VST2 と CLAP の抽象化は未実施で、実装を並置している。X11 エディタは
-  VST2 のみ `gui/x11` を利用する。
+- `runVST2Client` / `runVST3Client` / `runCLAPClient` — 形式ごとの音声処理と
+  MIDI 変換。VST2 / VST3 / CLAP の抽象化は未実施で、実装を並置している。
+  X11 エディタは VST2 / VST3 / CLAP が `gui/x11` を利用する。
 
 `gui/x11` パッケージ:
 
@@ -272,6 +339,8 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - `RequestSize` — `audioMasterSizeWindow` によるサイズ変更を X11 へ反映する。
 - `CLAPEditor` / `NewCLAPEditor` / `Start` / `Pump` / `Close` — `clap.gui` の
   埋め込み・フローティングウィンドウをメインスレッドで動かす。
+- `VST3Editor` / `NewVST3Editor` / `Start` / `Pump` / `Close` — VST3 の
+  `IPlugView` を X11 に埋め込み、`IRunLoop` の fd / timer を処理する。
 
 `host` パッケージ:
 
@@ -289,6 +358,23 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - `Preflight` — ロード前にプラグインらしいファイルかを検証する。
 - `Kind` / `kindOf` — カテゴリと `effFlagsIsSynth` からプラグイン種別を
   判定する。
+
+`format/vst3` パッケージ:
+
+- `Probe` / `ProbeWith` — `.vst3` バンドルまたはモジュールを `dlopen` し、
+  ファクトリが公開する audio module class ごとに `Info` を返す。
+- `Open` / `Instance` — `Probe` の情報からクラスを選び、`IComponent` /
+  `IEditController` / `IAudioProcessor` を初期化して activate / process /
+  deactivate / close を提供する。入力 MIDI は note / CC / pitch bend /
+  aftertouch を VST3 の event と parameter changes に変換し、出力 event は
+  生 MIDI に戻す。
+- `CreateView` / `AttachView` / `ViewSize` / `OnViewSize` / `DestroyView` —
+  VST3 エディタのライフサイクルと X11 埋め込み。`IPlugFrame` のリサイズ要求と
+  Linux `IRunLoop` の fd / timer も shim 側で管理する。
+- `Preflight` — ロード前に ELF 共有ライブラリと `GetPluginFactory` シンボル
+  を検証する。
+- `Info` / `Details` — CLI 表示用の共通情報と、VST3 固有の category /
+  sub-category / SDK version など。
 
 `format/clap` パッケージ:
 
@@ -332,7 +418,12 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - CLAP の macOS バンドルは未対応です（Linux の `.clap` 共有ライブラリのみ）。
 - `plugwith-jack-client` はパラメータや MIDI プログラムを切り替える独自 UI
   を持ちません。パラメータはプラグインの初期値のままです。操作はプラグイン
-  自身のエディタ（VST2 の `-gui`）に依存します。
+  自身のエディタ（VST2 / VST3 / CLAP の `-gui`）に依存します。
+- VST3 は音声処理と X11 エディタに対応しました。state の保存と、ホスト側
+  からのパラメータの明示的な設定には未対応です。VST3 のエディタで変更された
+  パラメータは `IComponentHandler::performEdit` から次の `process` の
+  `IParameterChanges` に渡します。VST3 の MIDI CC は `IMidiMapping` が返す
+  パラメータに変換し、マップされていない CC は破棄します。
 - CLAP の state、パラメータ、レイテンシには未対応です。CLAP の MIDI 入力は
   `clap_event_midi` を使うため、MIDI 方言のみに対応するプラグインが対象です。
   `clap_event_note` への変換は行いません。
@@ -349,24 +440,26 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - JACK のリアルタイムスレッド内で Go の割り当て（MIDI イベントの変換や
   バッファサイズ変更時の再確保）が発生します。通常のバッファサイズでは
   動作しますが、厳密なリアルタイム性は保証しません。
-- プラグイン GUI は X11 のみ対応しています。Wayland ネイティブや macOS、
-  Windows のエディタ表示は未対応です。
+- プラグイン GUI は X11 のみ対応しています。VST3 の GUI は
+  `X11EmbedWindowID` のみで、フローティング表示には対応していません。
+  Wayland ネイティブや macOS、Windows のエディタ表示は未対応です。
 - Linux での動作を確認しています。macOS の `.vst` バンドルと Windows の
   読み込みは未検証です。
 - パラメータ・プログラムの一覧は 4096 件で打ち切ります。
 
 ## 今後の予定
 
-1. VST2 と CLAP の処理インターフェースの共通化
-2. CLAP の `scan` 対応、パラメータ・レイテンシ・state の収集
+1. VST2 / VST3 / CLAP の処理インターフェースの共通化
+2. CLAP と VST3 の `scan` 対応、パラメータ・レイテンシ・state の収集
 3. パラメータの設定・プリセット（チャンク）の保存
 4. MIDI プログラム・ベンド情報の扱い
-5. CLAP の state・パラメータ・レイテンシ対応
-6. CLAP GUI のスケーリングとリサイズヒント対応
+5. VST3 と CLAP の state・パラメータ・レイテンシ対応
+6. VST3 と CLAP GUI のスケーリング・リサイズヒント対応
 7. 複数プラグインのチェイン
 8. オフラインレンダリング（WAV 入出力）
 
 ## ライセンス
 
-CLAP の C ヘッダは MIT ライセンスで、`include/clap` に同梱して
-います。全文と著作権表示は `include/clap/LICENSE` にあります。
+CLAP の C ヘッダは MIT ライセンスで `include/clap` に、VST3 の C++ ヘッダは
+MIT ライセンスで `include/vst3` に同梱しています。全文と著作権表示は
+`include/clap/LICENSE` と `include/vst3/LICENSE` にあります。

@@ -1,15 +1,16 @@
 // Package jack implements the plugwith-jack-client runtime.
 //
-// VST2 and CLAP plugins are supported. The format is detected from the file
-// before it is loaded; the two formats share the CLI and the JACK port
+// VST2, VST3 and CLAP plugins are supported. The format is detected from the
+// file before it is loaded; the formats share the CLI and the JACK port
 // layout, but keep separate implementations until their plugin APIs are
 // abstracted.
 //
-// For VST2 the plugin type is detected from its category and flags. CLAP uses
-// its audio and note port extensions. Instruments get a MIDI input port and
-// effects get the audio ports the plugin declares; plugins that can exchange
-// MIDI events with their host get the matching MIDI ports as well. With -gui,
-// a VST2 or CLAP plugin editor is shown in an X11 window.
+// For VST2 the plugin type is detected from its category and flags. VST3 uses
+// its audio and event buses, and CLAP uses its audio and note port
+// extensions. Instruments get a MIDI input port and effects get the audio
+// ports the plugin declares; plugins that can exchange MIDI events with their
+// host get the matching MIDI ports as well. With -gui, a VST2, VST3 or CLAP
+// plugin editor is shown in an X11 window.
 package jack
 
 import (
@@ -22,6 +23,7 @@ import (
 
 	"github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	vst3host "github.com/nyarla/plugwith/format/vst3"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -30,20 +32,22 @@ import (
 // -ldflags "-X github.com/nyarla/plugwith/runtime/jack.Version=...".
 var Version = "0.1.0-dev"
 
-const usageText = `plugwith-jack-client - run a VST2 or CLAP plugin as a JACK client
+const usageText = `plugwith-jack-client - run a VST2, VST3 or CLAP plugin as a JACK client
 
 Usage:
   plugwith-jack-client [options] <plugin>
 
 Options:
   -name <name>       JACK client name (default: the plugin name)
-  -plugin-id <id>    select a plugin inside a bundled CLAP library
+  -plugin-id <id>    select a bundled CLAP plugin or VST3 class by unique ID
   -gui               show the plugin editor in an X11 window
   -gui-floating      use a floating CLAP GUI instead of an embedded one
   -gui-embedded      force an embedded CLAP GUI
   -debug             print plugin calls and host callbacks
   -version           print the version
   -h, -help          print this message
+
+The -gui-floating and -gui-embedded options only apply to CLAP plugins.
 
 The plugin format is detected from the file. For VST2 the plugin type
 reported by the plugin decides which ports are created:
@@ -52,6 +56,9 @@ reported by the plugin decides which ports are created:
   effect         audio inputs/outputs the plugin declares
   generator      audio outputs, usually without audio inputs
   other          audio inputs/outputs the plugin declares
+
+For VST3 the audio and event buses declared by the component decide the
+ports. A component without audio buses or event buses gets no matching ports.
 
 For CLAP the audio-ports and note-ports extensions are used. Plugins without
 the audio-ports extension get no audio ports.
@@ -85,7 +92,7 @@ func Run(args []string) error {
 	fs := flag.NewFlagSet("plugwith-jack-client", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(fs.Output(), usageText) }
 	fs.StringVar(&cfg.name, "name", "", "JACK client name")
-	fs.StringVar(&cfg.pluginID, "plugin-id", "", "select a plugin inside a bundled CLAP library")
+	fs.StringVar(&cfg.pluginID, "plugin-id", "", "select a bundled CLAP plugin or VST3 class")
 	fs.BoolVar(&cfg.gui, "gui", false, "show the plugin editor in an X11 window")
 	fs.BoolVar(&cfg.guiFloating, "gui-floating", false, "use a floating CLAP GUI")
 	fs.BoolVar(&cfg.guiEmbedded, "gui-embedded", false, "force an embedded CLAP GUI")
@@ -113,9 +120,11 @@ func Run(args []string) error {
 	switch format {
 	case formatCLAP:
 		return runCLAPClient(path, cfg)
+	case formatVST3:
+		return runVST3Client(path, cfg)
 	default:
 		if cfg.pluginID != "" {
-			return errors.New("-plugin-id is only supported for CLAP plugins")
+			return errors.New("-plugin-id is only supported for CLAP and VST3 plugins")
 		}
 		return runVST2Client(path, cfg)
 	}
@@ -126,21 +135,30 @@ type pluginFormat int
 
 const (
 	formatVST2 pluginFormat = iota
+	formatVST3
 	formatCLAP
 )
 
 // detectFormat decides which loader to use. A .clap extension always means
-// CLAP. Otherwise the VST2 entry point is checked first, because VST2 is the
-// format the client supported first, and because Preflight is a no-op for
-// non-shared-library paths on platforms without ELF support. A file that
-// exports both entry points (which no reasonable plugin does) is treated as
-// VST2.
+// CLAP and a .vst3 extension always means VST3. For other paths the VST2
+// entry point is checked first, because VST2 is the format the client
+// supported first, and because Preflight is a no-op for non-shared-library
+// paths on platforms without ELF support. A file that exports several entry
+// points (which no reasonable plugin does) is treated as VST2, then CLAP,
+// then VST3.
 func detectFormat(path string) (pluginFormat, error) {
-	if strings.EqualFold(filepath.Ext(path), ".clap") {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".clap" {
 		if err := clap.Preflight(path); err != nil {
 			return 0, fmt.Errorf("CLAP plugin: %w", err)
 		}
 		return formatCLAP, nil
+	}
+	if ext == ".vst3" {
+		if err := vst3host.Preflight(path); err != nil {
+			return 0, fmt.Errorf("VST3 plugin: %w", err)
+		}
+		return formatVST3, nil
 	}
 	vst2Err := vst2host.Preflight(path)
 	if vst2Err == nil {
@@ -150,7 +168,12 @@ func detectFormat(path string) (pluginFormat, error) {
 	if clapErr == nil {
 		return formatCLAP, nil
 	}
-	return 0, fmt.Errorf("not a VST2 or CLAP plugin: %v; %v", vst2Err, clapErr)
+	vst3Err := vst3host.Preflight(path)
+	if vst3Err == nil {
+		return formatVST3, nil
+	}
+	return 0, fmt.Errorf("not a VST2, VST3 or CLAP plugin: %v; %v; %v",
+		vst2Err, clapErr, vst3Err)
 }
 
 // composeClientName picks the JACK client name from the requested name or the

@@ -1,0 +1,573 @@
+package jack
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	ossignal "os/signal"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	vst2host "github.com/nyarla/plugwith/format/vst2"
+	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/gui/x11"
+	"github.com/nyarla/plugwith/host"
+	jacklib "github.com/xthexder/go-jack"
+)
+
+// vst3Runtime owns the JACK client and a VST3 audio processing instance.
+type vst3Runtime struct {
+	inst   *vst3host.Instance
+	plan   portPlan
+	client *jacklib.Client
+	logger *log.Logger
+
+	audioIn  []*jacklib.Port
+	audioOut []*jacklib.Port
+	midiIn   *jacklib.Port
+	midiOut  *jacklib.Port
+
+	portNames []string
+
+	mode        processMode
+	inChannels  int
+	outChannels int
+	capacity    int
+	frames      int
+
+	inFloat   [][]float32
+	outFloat  [][]float32
+	inDouble  [][]float64
+	outDouble [][]float64
+
+	midiOutBuffer jacklib.MidiBuffer
+
+	mu sync.Mutex
+
+	done     chan struct{}
+	doneOnce sync.Once
+
+	sampleRate  int
+	maxFrames   int
+	pendingRate atomic.Uint32
+	sizeWarning atomic.Bool
+}
+
+func newVST3Runtime(inst *vst3host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*vst3Runtime, error) {
+	mode := processModeFloat
+	switch {
+	case inst.SupportsFloat():
+		mode = processModeFloat
+	case inst.SupportsDouble():
+		mode = processModeDouble
+	default:
+		return nil, errors.New("plugin does not support float32 or float64 processing")
+	}
+	return &vst3Runtime{
+		inst:        inst,
+		plan:        plan,
+		client:      client,
+		logger:      logger,
+		mode:        mode,
+		inChannels:  plan.audioIn,
+		outChannels: plan.audioOut,
+		done:        make(chan struct{}),
+	}, nil
+}
+
+func (r *vst3Runtime) start() error {
+	sampleRate := int(r.client.GetSampleRate())
+	if sampleRate <= 0 {
+		sampleRate = int(vst2host.DefaultSampleRate)
+	}
+	bufferSize := int(r.client.GetBufferSize())
+	if bufferSize <= 0 {
+		bufferSize = vst2host.DefaultBufferSize
+	}
+	// VST3 needs the maximum block size in setupProcessing. Reserve the same
+	// room as the CLAP runtime and split larger JACK blocks in process.
+	r.maxFrames = bufferSize
+	if r.maxFrames < defaultMaxBlock {
+		r.maxFrames = defaultMaxBlock
+	}
+	r.sampleRate = sampleRate
+
+	r.mu.Lock()
+	r.ensureBuffersLocked(bufferSize)
+	r.mu.Unlock()
+
+	if err := r.registerPorts(); err != nil {
+		return err
+	}
+	if err := r.inst.Activate(float64(sampleRate), r.maxFrames, r.mode == processModeDouble); err != nil {
+		return err
+	}
+
+	if code := r.client.SetProcessCallback(r.process); code != 0 {
+		return fmt.Errorf("cannot set the JACK process callback: %w", jacklib.StrError(code))
+	}
+	if code := r.client.SetBufferSizeCallback(r.bufferSizeChanged); code != 0 {
+		return fmt.Errorf("cannot set the JACK buffer size callback: %w", jacklib.StrError(code))
+	}
+	if code := r.client.SetSampleRateCallback(r.sampleRateChanged); code != 0 {
+		return fmt.Errorf("cannot set the JACK sample rate callback: %w", jacklib.StrError(code))
+	}
+	r.client.OnShutdown(func() { r.signalDone() })
+
+	if code := r.client.Activate(); code != 0 {
+		return fmt.Errorf("cannot activate the JACK client: %w", jacklib.StrError(code))
+	}
+	return nil
+}
+
+func (r *vst3Runtime) stop() {
+	if r.client != nil {
+		r.client.Close()
+		r.client = nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inst.Deactivate()
+}
+
+func (r *vst3Runtime) signalDone() {
+	r.doneOnce.Do(func() { close(r.done) })
+}
+
+func (r *vst3Runtime) registerPorts() error {
+	for i := 1; i <= r.plan.audioIn; i++ {
+		name := fmt.Sprintf("audio_in_%d", i)
+		port := r.client.PortRegister(name, jacklib.DEFAULT_AUDIO_TYPE, jacklib.PortIsInput, 0)
+		if port == nil {
+			return fmt.Errorf("cannot register JACK port %s", name)
+		}
+		r.audioIn = append(r.audioIn, port)
+		r.portNames = append(r.portNames, name)
+	}
+	for i := 1; i <= r.plan.audioOut; i++ {
+		name := fmt.Sprintf("audio_out_%d", i)
+		port := r.client.PortRegister(name, jacklib.DEFAULT_AUDIO_TYPE, jacklib.PortIsOutput, 0)
+		if port == nil {
+			return fmt.Errorf("cannot register JACK port %s", name)
+		}
+		r.audioOut = append(r.audioOut, port)
+		r.portNames = append(r.portNames, name)
+	}
+	if r.plan.midiIn {
+		port := r.client.PortRegister("midi_in", jacklib.DEFAULT_MIDI_TYPE, jacklib.PortIsInput, 0)
+		if port == nil {
+			return errors.New("cannot register JACK port midi_in")
+		}
+		r.midiIn = port
+		r.portNames = append(r.portNames, "midi_in")
+	}
+	if r.plan.midiOut {
+		port := r.client.PortRegister("midi_out", jacklib.DEFAULT_MIDI_TYPE, jacklib.PortIsOutput, 0)
+		if port == nil {
+			return errors.New("cannot register JACK port midi_out")
+		}
+		r.midiOut = port
+		r.portNames = append(r.portNames, "midi_out")
+	}
+	return nil
+}
+
+// process is the JACK realtime callback. Plugin calls and buffer changes are
+// serialized by the mutex.
+func (r *vst3Runtime) process(nframes uint32) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	frames := int(nframes)
+	if frames <= 0 {
+		return 0
+	}
+	r.ensureBuffersLocked(frames)
+	r.frames = frames
+
+	r.midiOutBuffer = nil
+	if r.midiOut != nil {
+		r.midiOutBuffer = r.midiOut.MidiClearBuffer(nframes)
+	}
+
+	var events []vst3host.MIDIEvent
+	if r.midiIn != nil {
+		events = vst3MIDIEvents(r.midiIn.GetMidiEvents(nframes), frames)
+	}
+
+	// Copy JACK input to the plugin buffers before processing. Output
+	// buffers are cleared so a plugin that does not write a channel leaves
+	// silence, not the previous block.
+	switch r.mode {
+	case processModeDouble:
+		for ch, port := range r.audioIn {
+			dst := r.inDouble[ch][:frames]
+			clear(dst)
+			copyToDouble(dst, port.GetBuffer(nframes))
+		}
+		for ch := range r.outDouble {
+			clear(r.outDouble[ch][:frames])
+		}
+	default:
+		for ch, port := range r.audioIn {
+			dst := r.inFloat[ch][:frames]
+			clear(dst)
+			copyToFloat(dst, port.GetBuffer(nframes))
+		}
+		for ch := range r.outFloat {
+			clear(r.outFloat[ch][:frames])
+		}
+	}
+
+	var outEvents []vst3host.MIDIEvent
+	for offset := 0; offset < frames; {
+		blockFrames := r.maxFrames
+		if blockFrames > frames-offset {
+			blockFrames = frames - offset
+		}
+		blockEvents := vst3EventSlice(events, offset, blockFrames)
+		result, err := r.processBlock(offset, blockFrames, blockEvents)
+		if err != nil {
+			if r.sizeWarning.CompareAndSwap(false, true) {
+				r.logger.Printf("VST3 process failed: %v", err)
+			}
+			break
+		}
+		r.sizeWarning.Store(false)
+		for _, event := range result {
+			event.Frame += uint32(offset)
+			outEvents = append(outEvents, event)
+		}
+		offset += blockFrames
+	}
+
+	switch r.mode {
+	case processModeDouble:
+		for ch, port := range r.audioOut {
+			copyToJackDouble(port.GetBuffer(nframes), r.outDouble[ch][:frames])
+		}
+	default:
+		for ch, port := range r.audioOut {
+			copyToJack(port.GetBuffer(nframes), r.outFloat[ch][:frames])
+		}
+	}
+
+	if r.midiOut != nil {
+		for _, event := range outEvents {
+			r.writeMIDI(event, frames)
+		}
+	}
+
+	// The JACK MIDI buffer is only valid inside the process callback.
+	r.midiOutBuffer = nil
+	r.frames = 0
+	return 0
+}
+
+func (r *vst3Runtime) processBlock(offset, frames int, events []vst3host.MIDIEvent) ([]vst3host.MIDIEvent, error) {
+	switch r.mode {
+	case processModeDouble:
+		inputs := make([][]float64, r.inChannels)
+		for ch := range inputs {
+			inputs[ch] = r.inDouble[ch][offset : offset+frames]
+		}
+		outputs := make([][]float64, r.outChannels)
+		for ch := range outputs {
+			outputs[ch] = r.outDouble[ch][offset : offset+frames]
+		}
+		return r.inst.ProcessDouble(frames, inputs, outputs, events)
+	default:
+		inputs := make([][]float32, r.inChannels)
+		for ch := range inputs {
+			inputs[ch] = r.inFloat[ch][offset : offset+frames]
+		}
+		outputs := make([][]float32, r.outChannels)
+		for ch := range outputs {
+			outputs[ch] = r.outFloat[ch][offset : offset+frames]
+		}
+		return r.inst.ProcessFloat(frames, inputs, outputs, events)
+	}
+}
+
+func (r *vst3Runtime) writeMIDI(event vst3host.MIDIEvent, frames int) {
+	if r.midiOutBuffer == nil || len(event.Data) == 0 {
+		return
+	}
+	frame := event.Frame
+	if frames > 0 && frame >= uint32(frames) {
+		frame = uint32(frames - 1)
+	}
+	r.midiOut.MidiEventWrite(&jacklib.MidiData{Time: frame, Buffer: event.Data}, r.midiOutBuffer)
+}
+
+func (r *vst3Runtime) bufferSizeChanged(nframes uint32) int {
+	// Larger JACK blocks are split by process. ensureBuffersLocked grows the
+	// sample buffers from the process callback.
+	return 0
+}
+
+func (r *vst3Runtime) sampleRateChanged(sampleRate uint32) int {
+	if sampleRate > 0 {
+		r.pendingRate.Store(sampleRate)
+	}
+	return 0
+}
+
+// service runs on the plugin's main thread. It applies deferred sample rate
+// changes and reports restart requests from the plugin.
+func (r *vst3Runtime) service() {
+	if flags := r.inst.TakeRestartFlags(); flags != 0 {
+		r.logger.Printf("plugin requested a component restart (flags %#x)", flags)
+	}
+	if rate := r.pendingRate.Swap(0); rate != 0 && int(rate) != r.sampleRate {
+		r.logger.Printf("sample rate changed to %d Hz, reactivating the plugin", rate)
+		r.reactivate(int(rate))
+	}
+}
+
+func (r *vst3Runtime) reactivate(sampleRate int) {
+	if sampleRate <= 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	oldRate := r.sampleRate
+	r.inst.Deactivate()
+	if err := r.inst.Activate(float64(sampleRate), r.maxFrames, r.mode == processModeDouble); err != nil {
+		r.logger.Printf("cannot reactivate the VST3 plugin: %v", err)
+		if oldRate > 0 {
+			if retryErr := r.inst.Activate(float64(oldRate), r.maxFrames, r.mode == processModeDouble); retryErr != nil {
+				r.logger.Printf("cannot restore the VST3 plugin at %d Hz: %v", oldRate, retryErr)
+			}
+		}
+		return
+	}
+	r.sampleRate = sampleRate
+}
+
+func (r *vst3Runtime) ensureBuffersLocked(frames int) {
+	if frames < 1 {
+		frames = 1
+	}
+	if frames <= r.capacity {
+		return
+	}
+	capacity := frames
+	if capacity < defaultMaxBlock {
+		capacity = defaultMaxBlock
+	}
+	if capacity < r.capacity {
+		capacity = r.capacity
+	}
+	switch r.mode {
+	case processModeDouble:
+		r.inDouble = allocDoubles(r.inChannels, capacity)
+		r.outDouble = allocDoubles(r.outChannels, capacity)
+		r.inFloat = nil
+		r.outFloat = nil
+	default:
+		r.inFloat = allocFloats(r.inChannels, capacity)
+		r.outFloat = allocFloats(r.outChannels, capacity)
+		r.inDouble = nil
+		r.outDouble = nil
+	}
+	r.capacity = capacity
+}
+
+func allocDoubles(channels, frames int) [][]float64 {
+	if channels <= 0 {
+		return nil
+	}
+	buffers := make([][]float64, channels)
+	for ch := range buffers {
+		buffers[ch] = make([]float64, frames)
+	}
+	return buffers
+}
+
+func vst3MIDIEvents(events []*jacklib.MidiData, frames int) []vst3host.MIDIEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	result := make([]vst3host.MIDIEvent, 0, len(events))
+	for _, event := range events {
+		if event == nil || len(event.Buffer) == 0 {
+			continue
+		}
+		frame := event.Time
+		if frames > 0 && frame >= uint32(frames) {
+			frame = uint32(frames - 1)
+		}
+		data := event.Buffer
+		if data[0] != 0xF0 {
+			length := midiMessageLength(data[0])
+			if length <= 0 {
+				continue
+			}
+			if length > len(data) {
+				length = len(data)
+			}
+			data = data[:length]
+		}
+		result = append(result, vst3host.MIDIEvent{Frame: frame, Data: data})
+	}
+	return result
+}
+
+// vst3EventSlice returns the events that fall inside [offset, offset+frames)
+// and shifts their frame numbers to the start of the block.
+func vst3EventSlice(events []vst3host.MIDIEvent, offset, frames int) []vst3host.MIDIEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	end := offset + frames
+	result := make([]vst3host.MIDIEvent, 0, len(events))
+	for _, event := range events {
+		if int(event.Frame) < offset || int(event.Frame) >= end {
+			continue
+		}
+		result = append(result, vst3host.MIDIEvent{
+			Frame: event.Frame - uint32(offset),
+			Data:  event.Data,
+		})
+	}
+	return result
+}
+
+// makeVST3PortPlan builds the JACK ports that reflect a VST3 plugin's
+// declared audio and event buses.
+func makeVST3PortPlan(info *vst3host.Info) (portPlan, error) {
+	if info == nil {
+		return portPlan{}, errors.New("plugin information is missing")
+	}
+	if info.Inputs < 0 || info.Outputs < 0 {
+		return portPlan{}, fmt.Errorf("invalid plugin I/O: %d in / %d out", info.Inputs, info.Outputs)
+	}
+
+	plan := portPlan{
+		audioIn:  info.Inputs,
+		audioOut: info.Outputs,
+		midiIn:   info.MIDIInputChannels > 0,
+		midiOut:  info.MIDIOutputChannels > 0,
+	}
+	if plan.audioIn == 0 && plan.audioOut == 0 && !plan.midiIn && !plan.midiOut {
+		return portPlan{}, errors.New("plugin exposes no usable JACK ports")
+	}
+	return plan, nil
+}
+
+func vst3ClientName(requested string, info *vst3host.Info) string {
+	return composeClientName(requested, info.PluginName, info.FileName)
+}
+
+func runVST3Client(path string, cfg config) error {
+	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
+
+	// VST3 wants create/activate/destroy on the plugin's main thread. Pin
+	// this goroutine to one OS thread before the instance is opened.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	ctx, stopSignals := ossignal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	opts := vst3host.OpenOptions{
+		PluginID:         cfg.pluginID,
+		KeepModuleLoaded: true,
+	}
+	if cfg.debug {
+		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
+	}
+	inst, err := vst3host.Open(path, opts)
+	if err != nil {
+		return err
+	}
+	defer inst.Close()
+
+	if cfg.gui && !inst.Info.HasEditor {
+		return fmt.Errorf("plugin %s does not provide an editor", host.DisplayName(inst.Info.PluginName, inst.Info.FileName))
+	}
+
+	plan, err := makeVST3PortPlan(&inst.Info)
+	if err != nil {
+		return err
+	}
+
+	client, status := jacklib.ClientOpen(vst3ClientName(cfg.name, &inst.Info), jacklib.NoStartServer)
+	if client == nil {
+		if err := jacklib.StrError(status); err != nil {
+			return fmt.Errorf("cannot connect to JACK: %w", err)
+		}
+		return errors.New("cannot connect to JACK")
+	}
+
+	r, err := newVST3Runtime(inst, plan, client, logger)
+	if err != nil {
+		client.Close()
+		return err
+	}
+	defer r.stop()
+
+	if err := r.start(); err != nil {
+		return err
+	}
+
+	var editor *x11.VST3Editor
+	if cfg.gui {
+		editor = x11.NewVST3Editor(inst, logger, cfg.debug)
+		if err := editor.Start(); err != nil {
+			return err
+		}
+		// Close the editor before deactivating and destroying the plugin.
+		defer editor.Close()
+	}
+
+	fmt.Printf("Plugin: %s (%s)\n", host.DisplayName(inst.Info.PluginName, inst.Info.FileName), inst.Info.Kind)
+	if vendor := inst.Info.Vendor; vendor != "" {
+		fmt.Printf("Vendor: %s\n", vendor)
+	}
+	fmt.Printf("Format: %s\n", vst3host.Format)
+	fmt.Printf("Client: %s\n", client.GetName())
+	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
+	if editor != nil {
+		fmt.Println("Editor: X11 window opened")
+	}
+	logger.Printf("active; press Ctrl-C to quit")
+
+	var editorDone <-chan struct{}
+	if editor != nil {
+		editorDone = editor.Done()
+	}
+
+	// Service restart requests, deferred sample rate changes and the plugin
+	// GUI on the plugin's main thread.
+	ticker := time.NewTicker(16 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			logger.Printf("shutting down")
+			return nil
+		case <-r.done:
+			logger.Printf("JACK server shut down")
+			return nil
+		case <-editorDone:
+			logger.Printf("editor closed, shutting down")
+			return nil
+		case <-ticker.C:
+			r.service()
+			if editor != nil && !editor.Pump() {
+				logger.Printf("editor closed, shutting down")
+				return nil
+			}
+		}
+	}
+}

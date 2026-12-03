@@ -16,6 +16,7 @@ import (
 
 	"github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	vst3host "github.com/nyarla/plugwith/format/vst3"
 	"pipelined.dev/audio/vst2"
 )
 
@@ -24,13 +25,13 @@ import (
 // -ldflags "-X github.com/nyarla/plugwith/runtime/standalone.Version=...".
 var Version = "0.1.0-dev"
 
-const usageText = `plugwith - a small VST2 and CLAP plugin host
+const usageText = `plugwith - a small VST2, VST3 and CLAP plugin host
 
 Usage:
   plugwith <command> [options] [arguments]
 
 Commands:
-  info <plugin>...   show information about VST2 and CLAP plugins
+  info <plugin>...   show information about VST2, VST3 and CLAP plugins
   scan [dir]...      find and inspect VST2 plugins in directories
                      (default: the platform VST2 directories)
   paths              print the platform VST2 directories
@@ -45,8 +46,9 @@ Options for info and scan:
   -debug             print plugin dispatches and host callbacks
   -timeout <dur>     give up on a plugin after this duration (default 30s)
 
-CLAP plugins are recognized by their .clap extension. Scanning directories
-for CLAP plugins is not implemented yet.
+CLAP plugins are recognized by their .clap extension and VST3 plugins by
+their .vst3 bundle or GetPluginFactory entry point. Scanning directories for
+CLAP and VST3 plugins is not implemented yet.
 
 Every plugin is inspected in a separate process, so a plugin that crashes
 or hangs is reported as an error instead of taking plugwith down.
@@ -151,6 +153,8 @@ func runInfo(args []string) error {
 			switch info := entry.Info.(type) {
 			case *vst2host.Info:
 				writeVST2Info(os.Stdout, info, opts.short)
+			case *vst3host.Info:
+				writeVST3Info(os.Stdout, info, opts.short)
 			case *clap.Info:
 				writeCLAPInfo(os.Stdout, info, opts.short)
 			}
@@ -277,7 +281,7 @@ func reorderArgs(args []string) []string {
 }
 
 // jsonEntry is the JSON representation of a probe result. Info is either
-// a *vst2host.Info (VST2) or a *clap.Info (CLAP).
+// a *vst2host.Info (VST2), a *vst3host.Info (VST3) or a *clap.Info (CLAP).
 type jsonEntry struct {
 	Path  string `json:"path"`
 	Info  any    `json:"info,omitempty"`
