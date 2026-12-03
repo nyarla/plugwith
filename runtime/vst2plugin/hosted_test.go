@@ -1,0 +1,228 @@
+package vst2plugin
+
+import (
+	"io"
+	"log"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func testOuter(t *testing.T) *Plugin {
+	t.Helper()
+	return &Plugin{
+		logger:     log.New(io.Discard, "", 0),
+		sampleRate: 48000,
+		blockSize:  64,
+	}
+}
+
+func buildNative(t *testing.T, compiler string, args ...string) string {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping native plugin build in short mode")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skipf("native fixture is not available on %s", runtime.GOOS)
+	}
+	path, err := exec.LookPath(compiler)
+	if err != nil {
+		t.Skipf("%s not available: %v", compiler, err)
+	}
+	out := filepath.Join(t.TempDir(), "fixture.so")
+	cmdArgs := append([]string{"-shared", "-fPIC"}, args...)
+	cmdArgs = append(cmdArgs, "-o", out)
+	cmd := exec.Command(path, cmdArgs...)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to build fixture: %v\n%s", err, b)
+	}
+	return out
+}
+
+func buildVST2Fixture(t *testing.T) string {
+	return buildNative(t, "cc",
+		filepath.Join("..", "..", "format", "vst2", "testdata", "gain.c"))
+}
+
+func buildCLAPFixture(t *testing.T) string {
+	return buildNative(t, "cc",
+		"-I", filepath.Join("..", "..", "include"),
+		"-DPLUGWITH_PARAMS", "-DPLUGWITH_NOTE_PORTS",
+		filepath.Join("..", "..", "format", "clap", "testdata", "gain.c"))
+}
+
+func buildVST3Fixture(t *testing.T) string {
+	return buildNative(t, "g++",
+		"-std=c++17",
+		"-I", filepath.Join("..", "..", "include", "vst3"),
+		filepath.Join("..", "..", "format", "vst3", "testdata", "minimal.cpp"))
+}
+
+func TestVST2HostedProcess(t *testing.T) {
+	path := buildVST2Fixture(t)
+	host, err := openVST2Hosted(path, openOptions{sampleRate: 48000, blockSize: 64}, testOuter(t))
+	if err != nil {
+		t.Fatalf("openVST2Hosted: %v", err)
+	}
+	defer host.Close()
+
+	desc := host.Describe()
+	if desc.Name != "Gain" || desc.Inputs != 2 || desc.Outputs != 2 {
+		t.Fatalf("description = %+v", desc)
+	}
+	if host.NumParams() != 2 {
+		t.Fatalf("NumParams = %d, want 2", host.NumParams())
+	}
+	host.SetSampleRate(48000)
+	host.SetBlockSize(64)
+	if err := host.Resume(); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	defer host.Suspend()
+
+	in := [][]float32{make([]float32, 64), make([]float32, 64)}
+	out := [][]float32{make([]float32, 64), make([]float32, 64)}
+	for ch := range in {
+		for i := range in[ch] {
+			in[ch][i] = float32(ch*100 + i)
+		}
+	}
+	if _, err := host.ProcessFloat(64, in, out, nil); err != nil {
+		t.Fatalf("ProcessFloat: %v", err)
+	}
+	if out[0][0] != 0 || out[1][63] != 163 {
+		t.Fatalf("output = %v/%v", out[0][0], out[1][63])
+	}
+
+	doubleIn := [][]float64{make([]float64, 64), make([]float64, 64)}
+	doubleOut := [][]float64{make([]float64, 64), make([]float64, 64)}
+	for ch := range doubleIn {
+		for i := range doubleIn[ch] {
+			doubleIn[ch][i] = float64(ch*100 + i)
+		}
+	}
+	if _, err := host.ProcessDouble(64, doubleIn, doubleOut, nil); err != nil {
+		t.Fatalf("ProcessDouble: %v", err)
+	}
+	if doubleOut[0][0] != 0 || doubleOut[1][63] != 163 {
+		t.Fatalf("double output = %v/%v", doubleOut[0][0], doubleOut[1][63])
+	}
+
+	host.SetParamValue(0, 0.25)
+	if got := host.ParamValue(0); got != 0.25 {
+		t.Errorf("ParamValue = %v, want 0.25", got)
+	}
+	if got := host.ParamDisplay(0); got != "+0.25" {
+		t.Errorf("ParamDisplay = %q", got)
+	}
+}
+
+func TestVST3HostedProcess(t *testing.T) {
+	path := buildVST3Fixture(t)
+	host, err := openVST3Hosted(path, "", testOuter(t))
+	if err != nil {
+		t.Fatalf("openVST3Hosted: %v", err)
+	}
+	defer host.Close()
+
+	desc := host.Describe()
+	if desc.Name != "Gain" || desc.Inputs != 2 || desc.Outputs != 2 {
+		t.Fatalf("description = %+v", desc)
+	}
+	if host.NumParams() != 2 {
+		t.Fatalf("NumParams = %d, want 2", host.NumParams())
+	}
+	host.SetSampleRate(48000)
+	host.SetBlockSize(64)
+	if err := host.Resume(); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	defer host.Suspend()
+
+	in := [][]float32{make([]float32, 64), make([]float32, 64)}
+	out := [][]float32{make([]float32, 64), make([]float32, 64)}
+	for ch := range in {
+		for i := range in[ch] {
+			in[ch][i] = float32(ch*100 + i)
+		}
+	}
+	events, err := host.ProcessFloat(64, in, out, []MIDIEvent{{Frame: 3, Data: []byte{0x90, 60, 100}}})
+	if err != nil {
+		t.Fatalf("ProcessFloat: %v", err)
+	}
+	if out[0][0] != 0 || out[1][63] != 163 {
+		t.Fatalf("output = %v/%v", out[0][0], out[1][63])
+	}
+	if len(events) != 1 || events[0].Frame != 3 {
+		t.Errorf("events = %+v, want one MIDI event at frame 3", events)
+	}
+
+	if info := host.ParamInfo(0); info.Name != "Gain" || info.Unit != "dB" {
+		t.Errorf("ParamInfo = %+v", info)
+	}
+	host.SetParamValue(0, 0.25)
+	if got := host.ParamDisplay(0); got == "" {
+		t.Error("ParamDisplay is empty")
+	}
+	if !host.CanAutomate(0) {
+		t.Error("CanAutomate(0) = false")
+	}
+}
+
+func TestCLAPHostedProcessAndParameters(t *testing.T) {
+	path := buildCLAPFixture(t)
+	host, err := openCLAPHosted(path, "", testOuter(t))
+	if err != nil {
+		t.Fatalf("openCLAPHosted: %v", err)
+	}
+	defer host.Close()
+
+	desc := host.Describe()
+	if desc.Name != "Gain" || desc.Inputs != 2 || desc.Outputs != 2 {
+		t.Fatalf("description = %+v", desc)
+	}
+	if host.NumParams() != 2 {
+		t.Fatalf("NumParams = %d, want 2", host.NumParams())
+	}
+	if got := host.ParamInfo(0); got.Name != "Gain" || got.Value != 0.5 {
+		t.Fatalf("ParamInfo(0) = %+v", got)
+	}
+	if !host.CanSendMIDI() {
+		t.Error("CanSendMIDI = false")
+	}
+	host.SetSampleRate(48000)
+	host.SetBlockSize(64)
+	if err := host.Resume(); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	defer host.Suspend()
+
+	in := [][]float32{make([]float32, 64), make([]float32, 64)}
+	out := [][]float32{make([]float32, 64), make([]float32, 64)}
+	for ch := range in {
+		for i := range in[ch] {
+			in[ch][i] = float32(ch*100 + i)
+		}
+	}
+	host.SetParamValue(0, 0.25)
+	if got := host.ParamValue(0); got != 0.25 {
+		t.Errorf("pending ParamValue = %v, want 0.25", got)
+	}
+	events, err := host.ProcessFloat(64, in, out, []MIDIEvent{{Frame: 2, Data: []byte{0x90, 60, 100}}})
+	if err != nil {
+		t.Fatalf("ProcessFloat: %v", err)
+	}
+	if out[0][0] != 0 || out[1][63] != 163 {
+		t.Fatalf("output = %v/%v", out[0][0], out[1][63])
+	}
+	if got := host.ParamValue(0); got != 0.25 {
+		t.Errorf("processed ParamValue = %v, want 0.25", got)
+	}
+	if got := host.ParamDisplay(0); got != "-10.00" {
+		t.Errorf("ParamDisplay = %q, want -10.00", got)
+	}
+	if len(events) != 1 || events[0].Frame != 2 {
+		t.Errorf("events = %+v, want one MIDI event at frame 2", events)
+	}
+}

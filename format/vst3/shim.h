@@ -103,6 +103,29 @@ int pw_vst3_instance_process_f64(pw_vst3_instance* instance, int32_t frames,
                                  const pw_vst3_midi_event* events, int32_t event_count,
                                  char** out_error);
 
+/* Parameter access through the edit controller. All calls must run on the
+ * instance's main thread. Values are normalized to [0, 1]. */
+typedef struct pw_vst3_param_info
+{
+	uint32_t id;
+	int32_t flags;
+	int32_t step_count;
+	double default_normalized;
+	char name[128];
+	char short_name[128];
+	char unit[128];
+} pw_vst3_param_info;
+
+int32_t pw_vst3_instance_param_count(pw_vst3_instance* instance);
+int pw_vst3_instance_param_info(pw_vst3_instance* instance, int32_t index,
+                                pw_vst3_param_info* info);
+int pw_vst3_instance_param_value(pw_vst3_instance* instance, uint32_t id,
+                                 double* value);
+int pw_vst3_instance_param_set(pw_vst3_instance* instance, uint32_t id,
+                               double value);
+int pw_vst3_instance_param_to_string(pw_vst3_instance* instance, uint32_t id,
+                                     double value, char* out, uint32_t capacity);
+
 /* Output events are valid until the next process call. */
 int32_t pw_vst3_instance_output_event_count(pw_vst3_instance* instance);
 int pw_vst3_instance_output_event(pw_vst3_instance* instance, int32_t index,

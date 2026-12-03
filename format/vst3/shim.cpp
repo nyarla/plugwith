@@ -1920,6 +1920,50 @@ public:
 	bool hasMIDIInput() const { return hasEventInput_; }
 	bool hasMIDIOutput() const { return hasEventOutput_; }
 
+	int32 parameterCount() const
+	{
+		return controller_ != nullptr ? controller_->getParameterCount() : 0;
+	}
+
+	bool parameterInfo(int32 index, ParameterInfo& info) const
+	{
+		if (controller_ == nullptr || index < 0)
+			return false;
+		std::memset(&info, 0, sizeof(info));
+		return controller_->getParameterInfo(index, info) == kResultOk;
+	}
+
+	bool parameterValue(ParamID id, ParamValue& value) const
+	{
+		if (controller_ == nullptr)
+			return false;
+		value = controller_->getParamNormalized(id);
+		return true;
+	}
+
+	bool parameterSet(ParamID id, ParamValue value)
+	{
+		if (controller_ == nullptr)
+			return false;
+		// Update the controller immediately so the editor reflects host
+		// automation, and queue the same value for the processor's next
+		// process call.
+		controller_->setParamNormalized(id, value);
+		queueParameter(id, value);
+		return true;
+	}
+
+	bool parameterToString(ParamID id, ParamValue value, std::string& text) const
+	{
+		if (controller_ == nullptr)
+			return false;
+		String128 display = {};
+		if (controller_->getParamStringByValue(id, value, display) != kResultOk)
+			return false;
+		text = utf16String(display);
+		return true;
+	}
+
 	bool hasEditor() const { return controller_ != nullptr; }
 
 	bool createView(std::string& error)
@@ -2969,6 +3013,75 @@ extern "C" void pw_vst3_instance_runloop_pump_timers(pw_vst3_instance* instance)
 {
 	if (instance != nullptr)
 		instance->impl.pumpRunLoopTimers();
+}
+
+static void copyTextBuffer(char* out, uint32_t capacity, const std::string& text)
+{
+	if (out == nullptr || capacity == 0)
+		return;
+	const size_t size = std::min<size_t>(text.size(), capacity - 1);
+	std::memcpy(out, text.data(), size);
+	out[size] = '\0';
+}
+
+extern "C" int32_t pw_vst3_instance_param_count(pw_vst3_instance* instance)
+{
+	return instance != nullptr ? instance->impl.parameterCount() : 0;
+}
+
+extern "C" int pw_vst3_instance_param_info(pw_vst3_instance* instance, int32_t index,
+                                            pw_vst3_param_info* info)
+{
+	if (instance == nullptr || info == nullptr)
+		return 0;
+	ParameterInfo parameter;
+	if (!instance->impl.parameterInfo(index, parameter))
+		return 0;
+	std::memset(info, 0, sizeof(*info));
+	info->id = static_cast<uint32_t>(parameter.id);
+	info->flags = static_cast<int32_t>(parameter.flags);
+	info->step_count = parameter.stepCount;
+	info->default_normalized = parameter.defaultNormalizedValue;
+	copyTextBuffer(info->name, sizeof(info->name), utf16String(parameter.title));
+	copyTextBuffer(info->short_name, sizeof(info->short_name), utf16String(parameter.shortTitle));
+	copyTextBuffer(info->unit, sizeof(info->unit), utf16String(parameter.units));
+	return 1;
+}
+
+extern "C" int pw_vst3_instance_param_value(pw_vst3_instance* instance, uint32_t id,
+                                            double* value)
+{
+	if (instance == nullptr || value == nullptr)
+		return 0;
+	ParamValue normalized = 0.0;
+	if (!instance->impl.parameterValue(static_cast<ParamID>(id), normalized))
+		return 0;
+	*value = normalized;
+	return 1;
+}
+
+extern "C" int pw_vst3_instance_param_set(pw_vst3_instance* instance, uint32_t id,
+                                           double value)
+{
+	if (instance == nullptr)
+		return 0;
+	if (value < 0.0)
+		value = 0.0;
+	if (value > 1.0)
+		value = 1.0;
+	return instance->impl.parameterSet(static_cast<ParamID>(id), value) ? 1 : 0;
+}
+
+extern "C" int pw_vst3_instance_param_to_string(pw_vst3_instance* instance, uint32_t id,
+                                                 double value, char* out, uint32_t capacity)
+{
+	if (instance == nullptr || out == nullptr || capacity == 0)
+		return 0;
+	std::string text;
+	if (!instance->impl.parameterToString(static_cast<ParamID>(id), value, text))
+		return 0;
+	copyTextBuffer(out, capacity, text);
+	return 1;
 }
 
 extern "C" int pw_vst3_instance_info(pw_vst3_instance* instance, char** out_json, char** out_error)

@@ -20,6 +20,11 @@
 #include "clap/ext/audio-ports.h"
 #include "clap/ext/note-ports.h"
 #include "clap/ext/gui.h"
+#ifdef PLUGWITH_PARAMS
+#include "clap/events.h"
+#include "clap/ext/params.h"
+#include <stdio.h>
+#endif
 #ifdef PLUGWITH_TIMER
 #include "clap/ext/timer-support.h"
 #endif
@@ -49,6 +54,10 @@ typedef struct gain_plugin {
 } gain_plugin;
 
 static const clap_plugin_audio_ports_t gain_audio_ports;
+#ifdef PLUGWITH_PARAMS
+static const clap_plugin_params_t gain_params;
+static double gain_parameter_values[2] = {0.0, 0.0};
+#endif
 #ifdef PLUGWITH_TIMER
 static const clap_plugin_timer_support_t gain_timer;
 static int gain_timer_ticks;
@@ -147,6 +156,18 @@ static clap_process_status gain_process(const clap_plugin_t *plugin,
 		for (uint32_t i = 0; i < count; i++) {
 			const clap_event_header_t *event = process->in_events->get(process->in_events, i);
 			if (event != NULL) {
+#ifdef PLUGWITH_PARAMS
+				if (event->space_id == CLAP_CORE_EVENT_SPACE_ID &&
+				    event->type == CLAP_EVENT_PARAM_VALUE) {
+					const clap_event_param_value_t *param =
+						(const clap_event_param_value_t *)event;
+					if (param->param_id == 1) {
+						gain_parameter_values[0] = param->value;
+					} else if (param->param_id == 2) {
+						gain_parameter_values[1] = param->value;
+					}
+				}
+#endif
 				process->out_events->try_push(process->out_events, event);
 			}
 		}
@@ -167,6 +188,11 @@ static const void *gain_get_extension(const clap_plugin_t *plugin, const char *i
 #ifdef PLUGWITH_NOTE_PORTS
 	if (strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) {
 		return &gain_note_ports;
+	}
+#endif
+#ifdef PLUGWITH_PARAMS
+	if (strcmp(id, CLAP_EXT_PARAMS) == 0) {
+		return &gain_params;
 	}
 #endif
 #ifdef PLUGWITH_GUI
@@ -203,6 +229,83 @@ static const clap_plugin_audio_ports_t gain_audio_ports = {
 	.count = gain_audio_ports_count,
 	.get = gain_audio_ports_get,
 };
+
+#ifdef PLUGWITH_PARAMS
+static uint32_t gain_params_count(const clap_plugin_t *plugin) {
+	(void)plugin;
+	return 2;
+}
+
+static bool gain_params_get_info(const clap_plugin_t *plugin, uint32_t index,
+                                 clap_param_info_t *info) {
+	(void)plugin;
+	if (info == NULL) {
+		return false;
+	}
+	memset(info, 0, sizeof(*info));
+	if (index == 0) {
+		info->id = 1;
+		info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+		strncpy(info->name, "Gain", sizeof(info->name) - 1);
+		info->min_value = -20.0;
+		info->max_value = 20.0;
+		info->default_value = 0.0;
+		return true;
+	}
+	if (index == 1) {
+		info->id = 2;
+		info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
+		strncpy(info->name, "Mode", sizeof(info->name) - 1);
+		info->min_value = 0.0;
+		info->max_value = 1.0;
+		info->default_value = 0.0;
+		return true;
+	}
+	return false;
+}
+
+static bool gain_params_get_value(const clap_plugin_t *plugin, clap_id id,
+                                  double *out_value) {
+	(void)plugin;
+	if (out_value == NULL) {
+		return false;
+	}
+	if (id == 1) {
+		*out_value = gain_parameter_values[0];
+		return true;
+	}
+	if (id == 2) {
+		*out_value = gain_parameter_values[1];
+		return true;
+	}
+	return false;
+}
+
+static bool gain_params_value_to_text(const clap_plugin_t *plugin, clap_id id,
+                                      double value, char *out_buffer,
+                                      uint32_t out_buffer_capacity) {
+	(void)plugin;
+	if (out_buffer == NULL || out_buffer_capacity == 0) {
+		return false;
+	}
+	if (id == 1) {
+		snprintf(out_buffer, out_buffer_capacity, "%+.2f", value);
+		return true;
+	}
+	if (id == 2) {
+		snprintf(out_buffer, out_buffer_capacity, "%s", value >= 0.5 ? "On" : "Off");
+		return true;
+	}
+	return false;
+}
+
+static const clap_plugin_params_t gain_params = {
+	.count = gain_params_count,
+	.get_info = gain_params_get_info,
+	.get_value = gain_params_get_value,
+	.value_to_text = gain_params_value_to_text,
+};
+#endif
 
 #ifdef PLUGWITH_NOTE_PORTS
 static uint32_t gain_note_ports_count(const clap_plugin_t *plugin, bool is_input) {

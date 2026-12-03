@@ -103,6 +103,26 @@ bool pw_note_ports_get(const clap_plugin_t *plugin, uint32_t index, bool is_inpu
                        clap_note_port_info_t *info);
 const char *pw_string_or_null(const char *value);
 
+// Parameter extension. Values are plain values in [min_value, max_value]; the
+// Go layer converts them to the normalized values VST2 uses.
+typedef struct pw_clap_param_info {
+	clap_id id;
+	uint32_t flags;
+	double min_value;
+	double max_value;
+	double default_value;
+	char name[CLAP_NAME_SIZE];
+	char module[CLAP_PATH_SIZE];
+} pw_clap_param_info;
+
+uint32_t pw_plugin_param_count(const clap_plugin_t *plugin);
+bool pw_plugin_param_info(const clap_plugin_t *plugin, uint32_t index,
+                          pw_clap_param_info *info);
+bool pw_plugin_param_get_value(const clap_plugin_t *plugin, clap_id id,
+                               double *value);
+bool pw_plugin_param_value_to_text(const clap_plugin_t *plugin, clap_id id,
+                                   double value, char *buffer, uint32_t capacity);
+
 // GUI extension. The caller passes the windowing API string ("x11") and an
 // X11 window id where applicable.
 int pw_gui_available(const clap_plugin_t *plugin);
@@ -134,6 +154,8 @@ const clap_event_header_t *pw_event_list_get(const pw_event_list *list, uint32_t
 int pw_event_list_push_copy(pw_event_list *list, const clap_event_header_t *event);
 int pw_event_list_push_midi(pw_event_list *list, uint32_t time, uint16_t port_index,
                             const uint8_t *data, uint32_t size);
+int pw_event_list_push_param_value(pw_event_list *list, uint32_t time, clap_id param_id,
+                                   double value);
 
 const clap_input_events_t *pw_event_list_input(const pw_event_list *list);
 const clap_output_events_t *pw_event_list_output(const pw_event_list *list);

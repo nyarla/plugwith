@@ -1,0 +1,847 @@
+package vst2plugin
+
+/*
+#include <stdlib.h>
+#include <string.h>
+
+#include "shim.h"
+*/
+import "C"
+
+import (
+	"fmt"
+	"log"
+	"sync"
+	"unsafe"
+
+	"pipelined.dev/audio/vst2"
+)
+
+// Plugin is one instance of the VST2 wrapper. It is created by VSTPluginMain
+// and owned by the host that loaded the shared library.
+type Plugin struct {
+	effect *C.AEffect
+	master uintptr
+	logger *log.Logger
+	debug  bool
+
+	cfg  config
+	host hosted
+
+	sampleRate float64
+	blockSize  int
+	active     bool
+	editorOpen bool
+
+	name     string
+	vendor   string
+	product  string
+	version  int32
+	uniqueID int32
+	category int32
+	inputs   int
+	outputs  int
+
+	pendingEvents []MIDIEvent
+
+	rect *C.ERect
+
+	errorMu    sync.Mutex
+	lastError  string
+	errorCount int
+
+	mu     sync.Mutex
+	closed bool
+}
+
+func createPlugin(audioMaster uintptr) unsafe.Pointer {
+	logger := newLogger()
+	debug := debugEnabled()
+	effect := C.pw_vst2_alloc()
+	if effect == nil {
+		logger.Printf("cannot allocate the VST2 AEffect")
+		return nil
+	}
+	p := &Plugin{
+		effect:     effect,
+		master:     audioMaster,
+		logger:     logger,
+		debug:      debug,
+		sampleRate: 44100,
+		blockSize:  512,
+		rect:       (*C.ERect)(C.calloc(1, C.sizeof_ERect)),
+	}
+	if p.rect == nil {
+		C.pw_vst2_free(effect)
+		logger.Printf("cannot allocate the VST2 editor rectangle")
+		return nil
+	}
+
+	cfg := loadConfig(logger)
+	p.cfg = cfg
+	opts := openOptions{
+		sampleRate: p.sampleRate,
+		blockSize:  p.blockSize,
+	}
+	if debug {
+		opts.debug = func(line string) { logger.Printf("debug: %s", line) }
+	}
+	plugin, err := openHosted(cfg, opts, p)
+	if err != nil {
+		logger.Printf("cannot load %s: %v", cfg.Plugin, err)
+		plugin = newNullHosted("plugwith-vst2 (load failed)")
+	}
+	p.host = plugin
+	p.refreshIdentity()
+	p.writeEffect()
+	registerPlugin(effect, p)
+	return unsafe.Pointer(effect)
+}
+
+func (p *Plugin) refreshIdentity() {
+	desc := p.host.Describe()
+	p.name = desc.Name
+	p.vendor = desc.Vendor
+	p.product = desc.Product
+	p.version = desc.Version
+	p.uniqueID = desc.UniqueID
+	p.category = desc.Category
+	p.inputs = desc.Inputs
+	p.outputs = desc.Outputs
+	if p.inputs < 0 {
+		p.inputs = 0
+	}
+	if p.outputs < 0 {
+		p.outputs = 0
+	}
+	if p.cfg.Name != "" {
+		p.name = p.cfg.Name
+	}
+	if p.cfg.Vendor != "" {
+		p.vendor = p.cfg.Vendor
+	}
+	if p.cfg.Product != "" {
+		p.product = p.cfg.Product
+	}
+	if p.name == "" {
+		p.name = "plugwith-vst2"
+	}
+	if p.product == "" {
+		p.product = p.name
+	}
+	if p.vendor == "" {
+		p.vendor = "nyarla"
+	}
+	if p.uniqueID == 0 {
+		p.uniqueID = uniqueIDFor(p.cfg.Plugin, p.cfg.PluginID, p.name)
+	}
+	if p.version == 0 {
+		p.version = 1000
+	}
+}
+
+func (p *Plugin) writeEffect() {
+	if p.effect == nil {
+		return
+	}
+	p.effect.numPrograms = C.int32_t(maxInt(0, p.host.NumPrograms()))
+	p.effect.numParams = C.int32_t(maxInt(0, p.host.NumParams()))
+	p.effect.numInputs = C.int32_t(p.inputs)
+	p.effect.numOutputs = C.int32_t(p.outputs)
+	flags := int32(C.VST2_CAN_REPLACING | C.VST2_CAN_DOUBLE_REPLACING | C.VST2_PROGRAM_CHUNKS)
+	if p.host.HasEditor() {
+		flags |= int32(C.VST2_HAS_EDITOR)
+	}
+	if p.host.Describe().IsInstrument {
+		flags |= int32(C.VST2_IS_SYNTH)
+	}
+	p.effect.flags = C.int32_t(flags)
+	p.effect.uniqueID = C.int32_t(p.uniqueID)
+	p.effect.version = C.int32_t(p.version)
+}
+
+func (p *Plugin) debugf(format string, args ...any) {
+	if p.debug {
+		p.logger.Printf(format, args...)
+	}
+}
+
+func (p *Plugin) reportError(format string, args ...any) {
+	p.errorMu.Lock()
+	defer p.errorMu.Unlock()
+	message := fmt.Sprintf(format, args...)
+	// Audio callbacks can fail every block. Print a repeated error once,
+	// then only in debug mode.
+	if message == p.lastError {
+		p.errorCount++
+		if !p.debug || p.errorCount%1000 != 0 {
+			return
+		}
+	} else {
+		p.lastError = message
+		p.errorCount = 0
+	}
+	p.logger.Printf("%s", message)
+}
+
+func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, opt float32) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return 0
+	}
+
+	switch opcode {
+	case opOpen:
+		return 0
+	case opClose:
+		p.closeLocked()
+		return 0
+	case opSetProgram:
+		p.host.SetProgram(int(index))
+		return 0
+	case opGetProgram:
+		return int64(p.host.Program())
+	case opSetProgramName:
+		p.host.SetCurrentProgramName(readCString(ptr, maxProgramLen))
+		return 0
+	case opGetProgramName:
+		writeCString(ptr, maxProgramLen, p.host.CurrentProgramName())
+		return 0
+	case opGetParamLabel:
+		writeCString(ptr, maxParamLen, p.paramString(index, p.host.ParamLabel))
+		return 0
+	case opGetParamDisplay:
+		writeCString(ptr, maxParamLen, p.paramString(index, p.host.ParamDisplay))
+		return 0
+	case opGetParamName:
+		writeCString(ptr, maxParamLen, p.paramString(index, p.host.ParamName))
+		return 0
+	case opSetSampleRate:
+		p.setSampleRateLocked(float64(opt))
+		return 0
+	case opSetBufferSize:
+		p.setBlockSizeLocked(int(value))
+		return 0
+	case opMainsChanged:
+		if value != 0 {
+			p.resumeLocked()
+		} else {
+			p.suspendLocked()
+		}
+		return 0
+	case opEditGetRect:
+		return p.editorRect(ptr)
+	case opEditOpen:
+		return p.openEditor(ptr)
+	case opEditClose:
+		p.closeEditorLocked()
+		return 0
+	case opEditIdle:
+		p.host.EditorIdle()
+		return 0
+	case opGetChunk:
+		return p.getChunk(index > 0, ptr)
+	case opSetChunk:
+		if value < 0 || value > maxStateChunk {
+			return 0
+		}
+		p.setChunk(index > 0, goBytes(ptr, int(value)))
+		return 0
+	case opProcessEvents:
+		p.pendingEvents = parseEvents(ptr)
+		return 0
+	case opCanBeAutomated:
+		if index >= 0 && int(index) < p.host.NumParams() && p.host.CanAutomate(int(index)) {
+			return 1
+		}
+		return 0
+	case opString2Parameter:
+		return 0
+	case opGetProgramNameIndexed:
+		if index < 0 || int(index) >= p.host.NumPrograms() {
+			return 0
+		}
+		writeCString(ptr, maxProgramLen, p.host.ProgramName(int(index)))
+		return 1
+	case opGetInputProperties:
+		return p.pinProperties(ptr, index, true)
+	case opGetOutputProperties:
+		return p.pinProperties(ptr, index, false)
+	case opGetPlugCategory:
+		return int64(p.category)
+	case opGetEffectName:
+		writeCString(ptr, maxEffectNameLen, p.name)
+		return 1
+	case opGetVendorString:
+		writeCString(ptr, maxVendorLen, p.vendor)
+		return 1
+	case opGetProductString:
+		writeCString(ptr, maxProductLen, p.product)
+		return 1
+	case opGetVendorVersion:
+		return int64(p.version)
+	case opVendorSpecific:
+		return 0
+	case opCanDo:
+		return p.canDo(readCString(ptr, 128))
+	case opGetTailSize:
+		return 0
+	case opIdle:
+		p.host.EditorIdle()
+		return 0
+	case opGetParameterProperties:
+		if index < 0 || int(index) >= p.host.NumParams() {
+			return 0
+		}
+		p.host.ParamInfo(int(index)).fillProperties(ptr)
+		return 1
+	case opGetVstVersion:
+		return 2400
+	case opGetNumMidiInputChannels:
+		if p.host.CanReceiveMIDI() {
+			return 1
+		}
+		return 0
+	case opGetNumMidiOutputChannels:
+		if p.host.CanSendMIDI() {
+			return 1
+		}
+		return 0
+	default:
+		return 0
+	}
+}
+
+func (p *Plugin) paramString(index int32, get func(int) string) string {
+	if index < 0 || int(index) >= p.host.NumParams() {
+		return ""
+	}
+	return get(int(index))
+}
+
+func (p *Plugin) pinProperties(ptr unsafe.Pointer, index int32, input bool) int64 {
+	if ptr == nil || index < 0 {
+		return 0
+	}
+	count := p.outputs
+	label := "Output"
+	if input {
+		count = p.inputs
+		label = "Input"
+	}
+	if int(index) >= count {
+		return 0
+	}
+	props := (*C.VstPinProperties)(ptr)
+	*props = C.VstPinProperties{}
+	writeCString(unsafe.Pointer(&props.label[0]), len(props.label), fmt.Sprintf("%s %d", label, index+1))
+	props.flags = C.kVstPinIsActive
+	if count >= 2 {
+		props.flags |= C.kVstPinIsStereo
+	}
+	return 1
+}
+
+func (p *Plugin) canDo(name string) int64 {
+	switch name {
+	case "sendVstEvents", "sendVstMidiEvent", "sendVstMidiEventFlagIsRealtime":
+		if p.host.CanSendMIDI() {
+			return 1
+		}
+	case "receiveVstEvents", "receiveVstMidiEvent":
+		if p.host.CanReceiveMIDI() {
+			return 1
+		}
+	case "receiveVstTimeInfo":
+		return 1
+	case "supportsDouble":
+		return 1
+	case "bypass":
+		return -1
+	case "shellCategory":
+		return -1
+	case "noRealTime":
+		return 0
+	case "1in1out":
+		return boolInt(p.inputs == 1 && p.outputs == 1)
+	case "1in2out":
+		return boolInt(p.inputs == 1 && p.outputs == 2)
+	case "2in2out":
+		return boolInt(p.inputs == 2 && p.outputs == 2)
+	case "4in4out":
+		return boolInt(p.inputs == 4 && p.outputs == 4)
+	case "8in8out":
+		return boolInt(p.inputs == 8 && p.outputs == 8)
+	}
+	return 0
+}
+
+func boolInt(value bool) int64 {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func (p *Plugin) editorRect(ptr unsafe.Pointer) int64 {
+	if ptr == nil || p.rect == nil {
+		return 0
+	}
+	width, height, ok := p.host.EditorRect()
+	if !ok {
+		return 0
+	}
+	if width < 1 {
+		width = 1
+	}
+	if height < 1 {
+		height = 1
+	}
+	p.rect.top = 0
+	p.rect.left = 0
+	p.rect.bottom = C.int16_t(height)
+	p.rect.right = C.int16_t(width)
+	*(*unsafe.Pointer)(ptr) = unsafe.Pointer(p.rect)
+	return 1
+}
+
+func (p *Plugin) openEditor(ptr unsafe.Pointer) int64 {
+	if p.editorOpen {
+		return 1
+	}
+	if err := p.host.OpenEditor(uintptr(ptr)); err != nil {
+		p.reportError("cannot open editor: %v", err)
+		return 0
+	}
+	p.editorOpen = true
+	return 1
+}
+
+func (p *Plugin) closeEditorLocked() {
+	if !p.editorOpen {
+		return
+	}
+	p.host.CloseEditor()
+	p.editorOpen = false
+}
+
+func (p *Plugin) setSampleRateLocked(rate float64) {
+	if rate <= 0 {
+		return
+	}
+	p.sampleRate = rate
+	p.host.SetSampleRate(rate)
+}
+
+func (p *Plugin) setBlockSizeLocked(frames int) {
+	if frames <= 0 {
+		return
+	}
+	p.blockSize = frames
+	p.host.SetBlockSize(frames)
+}
+
+func (p *Plugin) resumeLocked() {
+	if p.active {
+		return
+	}
+	if err := p.host.Resume(); err != nil {
+		p.reportError("cannot resume plugin: %v", err)
+		return
+	}
+	p.active = true
+}
+
+func (p *Plugin) suspendLocked() {
+	if !p.active {
+		return
+	}
+	p.host.Suspend()
+	p.active = false
+}
+
+func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
+	if ptr == nil {
+		return 0
+	}
+	state := wrapperState{
+		Config:   p.cfg,
+		HasInner: true,
+	}
+	state.InnerChunk = p.host.GetChunk(isProgram)
+	if len(state.InnerChunk) > maxStateChunk {
+		p.reportError("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
+		state.InnerChunk = nil
+		state.HasInner = false
+	}
+	count := p.host.NumParams()
+	if count > maxStateParams {
+		count = maxStateParams
+	}
+	state.Params = make([]stateParam, 0, count)
+	for index := 0; index < count; index++ {
+		info := p.host.ParamInfo(index)
+		state.Params = append(state.Params, stateParam{
+			ID:    info.ID,
+			Index: uint32(index),
+			Value: p.host.ParamValue(index),
+		})
+	}
+	data := encodeWrapperState(state)
+	memory := C.CBytes(data)
+	if memory == nil {
+		return 0
+	}
+	*(*unsafe.Pointer)(ptr) = memory
+	return int64(len(data))
+}
+
+func (p *Plugin) setChunk(isProgram bool, data []byte) {
+	state, err := decodeWrapperState(data)
+	if err != nil {
+		p.reportError("cannot restore wrapper state: %v", err)
+		return
+	}
+	if state.Config.Name != "" {
+		p.cfg.Name = state.Config.Name
+	}
+	if state.Config.Vendor != "" {
+		p.cfg.Vendor = state.Config.Vendor
+	}
+	if state.Config.Product != "" {
+		p.cfg.Product = state.Config.Product
+	}
+	needReload := state.Config.Plugin != "" &&
+		(state.Config.Plugin != p.cfg.Plugin || state.Config.PluginID != p.cfg.PluginID)
+	if needReload {
+		if p.active {
+			p.reportError("cannot switch the inner plugin while it is running")
+			return
+		}
+		newCfg := p.cfg
+		newCfg.Plugin = state.Config.Plugin
+		newCfg.PluginID = state.Config.PluginID
+		plugin, err := openHosted(newCfg, openOptions{
+			sampleRate: p.sampleRate,
+			blockSize:  p.blockSize,
+		}, p)
+		if err != nil {
+			p.reportError("cannot reopen %s: %v", newCfg.Plugin, err)
+			return
+		}
+		p.closeEditorLocked()
+		_ = p.host.Close()
+		p.cfg = newCfg
+		p.host = plugin
+		p.refreshIdentity()
+		p.writeEffect()
+		p.audioMaster(hostIOChanged, 0, 0, nil, 0)
+	}
+	for _, param := range state.Params {
+		if int(param.Index) < p.host.NumParams() {
+			p.host.SetParamValue(int(param.Index), param.Value)
+		}
+	}
+	if state.HasInner && len(state.InnerChunk) > 0 {
+		if err := p.host.SetChunk(state.InnerChunk, isProgram); err != nil {
+			p.reportError("cannot restore inner plugin state: %v", err)
+		}
+	}
+}
+
+func (p *Plugin) setParam(index int32, value float32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || index < 0 || int(index) >= p.host.NumParams() {
+		return
+	}
+	if value < 0 {
+		value = 0
+	}
+	if value > 1 {
+		value = 1
+	}
+	p.host.SetParamValue(int(index), value)
+}
+
+func (p *Plugin) getParam(index int32) float32 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || index < 0 || int(index) >= p.host.NumParams() {
+		return 0
+	}
+	return p.host.ParamValue(int(index))
+}
+
+func (p *Plugin) processFloatPointers(inputs **C.float, outputs **C.float, frames int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || !p.active || frames <= 0 {
+		return
+	}
+	in := floatChannels(inputs, p.inputs, frames)
+	out := floatChannels(outputs, p.outputs, frames)
+	events := p.pendingEvents
+	p.pendingEvents = nil
+	pluginEvents, err := p.host.ProcessFloat(frames, in, out, events)
+	if err != nil {
+		p.reportError("audio process failed: %v", err)
+		return
+	}
+	p.sendEvents(pluginEvents)
+}
+
+// processFloatRaw is the unsafe.Pointer form used by tests and the C bridge.
+func (p *Plugin) processFloatRaw(inputs, outputs unsafe.Pointer, frames int) {
+	p.processFloatPointers((**C.float)(inputs), (**C.float)(outputs), frames)
+}
+
+// processDoubleRaw is the unsafe.Pointer form used by tests and the C bridge.
+func (p *Plugin) processDoubleRaw(inputs, outputs unsafe.Pointer, frames int) {
+	p.processDoublePointers((**C.double)(inputs), (**C.double)(outputs), frames)
+}
+
+func (p *Plugin) processDoublePointers(inputs **C.double, outputs **C.double, frames int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || !p.active || frames <= 0 {
+		return
+	}
+	in := doubleChannels(inputs, p.inputs, frames)
+	out := doubleChannels(outputs, p.outputs, frames)
+	events := p.pendingEvents
+	p.pendingEvents = nil
+	pluginEvents, err := p.host.ProcessDouble(frames, in, out, events)
+	if err != nil {
+		p.reportError("audio process failed: %v", err)
+		return
+	}
+	p.sendEvents(pluginEvents)
+}
+
+func floatChannels(ptrs **C.float, count, frames int) [][]float32 {
+	if count <= 0 {
+		return nil
+	}
+	out := make([][]float32, count)
+	if ptrs == nil {
+		for ch := range out {
+			out[ch] = make([]float32, frames)
+		}
+		return out
+	}
+	values := unsafe.Slice(ptrs, count)
+	for ch := range out {
+		if values[ch] == nil {
+			out[ch] = make([]float32, frames)
+			continue
+		}
+		out[ch] = unsafe.Slice((*float32)(unsafe.Pointer(values[ch])), frames)
+	}
+	return out
+}
+
+func doubleChannels(ptrs **C.double, count, frames int) [][]float64 {
+	if count <= 0 {
+		return nil
+	}
+	out := make([][]float64, count)
+	if ptrs == nil {
+		for ch := range out {
+			out[ch] = make([]float64, frames)
+		}
+		return out
+	}
+	values := unsafe.Slice(ptrs, count)
+	for ch := range out {
+		if values[ch] == nil {
+			out[ch] = make([]float64, frames)
+			continue
+		}
+		out[ch] = unsafe.Slice((*float64)(unsafe.Pointer(values[ch])), frames)
+	}
+	return out
+}
+
+func (p *Plugin) sendEvents(events []MIDIEvent) {
+	if len(events) == 0 || p.master == 0 || !p.host.CanSendMIDI() {
+		return
+	}
+	vstEvents := make([]vst2.Event, 0, len(events))
+	var sysex []vst2.SysExDataPtr
+	for _, event := range events {
+		if len(event.Data) == 0 {
+			continue
+		}
+		delta := event.Frame
+		if delta < 0 {
+			delta = 0
+		}
+		if event.Data[0] == 0xF0 {
+			data := vst2.SysExData(event.Data)
+			sysex = append(sysex, data)
+			vstEvents = append(vstEvents, &vst2.SysExMIDIEvent{
+				DeltaFrames: delta,
+				SysExDump:   data,
+			})
+			continue
+		}
+		length := len(event.Data)
+		if length > 3 {
+			length = 3
+		}
+		midi := &vst2.MIDIEvent{DeltaFrames: delta}
+		copy(midi.Data[:], event.Data[:length])
+		vstEvents = append(vstEvents, midi)
+	}
+	if len(vstEvents) > 0 {
+		container := vst2.Events(vstEvents...)
+		p.audioMaster(hostProcessEvents, 0, 0, unsafe.Pointer(container), 0)
+		container.Free()
+	}
+	for _, data := range sysex {
+		data.Free()
+	}
+}
+
+func (p *Plugin) audioMaster(op int32, index int32, value int64, ptr unsafe.Pointer, opt float32) int64 {
+	if p.master == 0 || p.effect == nil {
+		return 0
+	}
+	return int64(C.pw_vst2_call_master(
+		C.uintptr_t(p.master),
+		p.effect,
+		C.int32_t(op),
+		C.int32_t(index),
+		C.intptr_t(value),
+		ptr,
+		C.float(opt),
+	))
+}
+
+func (p *Plugin) timeInfo(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
+	result := p.audioMaster(hostGetTime, 0, int64(flags), nil, 0)
+	if result == 0 {
+		return nil
+	}
+	return (*vst2.TimeInfo)(pointerFromUintptr(uintptr(result)))
+}
+
+func (p *Plugin) automate(index int32, value float32) {
+	p.audioMaster(hostAutomate, index, 0, nil, value)
+}
+
+func (p *Plugin) beginEdit(index int32) {
+	p.audioMaster(hostBeginEdit, index, 0, nil, 0)
+}
+
+func (p *Plugin) endEdit(index int32) {
+	p.audioMaster(hostEndEdit, index, 0, nil, 0)
+}
+
+func (p *Plugin) updateDisplay() {
+	p.audioMaster(hostUpdateDisplay, 0, 0, nil, 0)
+}
+
+func (p *Plugin) needIdle() {
+	p.audioMaster(hostNeedIdle, 0, 0, nil, 0)
+}
+
+func (p *Plugin) hostIdle() {
+	p.audioMaster(hostIdle, 0, 0, nil, 0)
+}
+
+func (p *Plugin) sizeWindow(width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	p.audioMaster(hostSizeWindow, int32(width), int64(height), nil, 0)
+}
+
+func (p *Plugin) closeLocked() {
+	if p.closed {
+		return
+	}
+	p.closed = true
+	p.pendingEvents = nil
+	if p.editorOpen {
+		p.host.CloseEditor()
+		p.editorOpen = false
+	}
+	if p.active {
+		p.host.Suspend()
+		p.active = false
+	}
+	if err := p.host.Close(); err != nil {
+		p.logger.Printf("%v", err)
+	}
+	if p.rect != nil {
+		C.free(unsafe.Pointer(p.rect))
+		p.rect = nil
+	}
+	if p.effect != nil {
+		unregisterPlugin(p.effect)
+		C.pw_vst2_free(p.effect)
+		p.effect = nil
+	}
+}
+
+func parseEvents(ptr unsafe.Pointer) []MIDIEvent {
+	if ptr == nil {
+		return nil
+	}
+	events := (*C.VstEvents)(ptr)
+	count := int(C.pw_vst2_event_count(events))
+	if count <= 0 {
+		return nil
+	}
+	if count > 4096 {
+		count = 4096
+	}
+	out := make([]MIDIEvent, 0, count)
+	for index := 0; index < count; index++ {
+		event := C.pw_vst2_event_at(events, C.uint32_t(index))
+		if event == nil || int32(C.pw_vst2_event_type(event)) != 1 {
+			continue
+		}
+		data := C.pw_vst2_event_midi_data(event)
+		if data == nil {
+			continue
+		}
+		length := midiMessageLength(byte(*data))
+		if length <= 0 {
+			continue
+		}
+		if length > 3 {
+			length = 3
+		}
+		payload := C.GoBytes(unsafe.Pointer(data), C.int(length))
+		out = append(out, MIDIEvent{
+			Frame: int32(C.pw_vst2_event_delta(event)),
+			Data:  payload,
+		})
+	}
+	return out
+}
+
+func writeCString(ptr unsafe.Pointer, max int, value string) {
+	if ptr == nil || max <= 0 {
+		return
+	}
+	dst := unsafe.Slice((*byte)(ptr), max)
+	copyASCII(dst, value)
+}
+
+func readCString(ptr unsafe.Pointer, max int) string {
+	if ptr == nil || max <= 0 {
+		return ""
+	}
+	buf := unsafe.Slice((*byte)(ptr), max)
+	for index, c := range buf {
+		if c == 0 {
+			return string(buf[:index])
+		}
+	}
+	return string(buf)
+}

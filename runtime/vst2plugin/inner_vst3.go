@@ -1,0 +1,507 @@
+package vst2plugin
+
+import (
+	"fmt"
+	"log"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	vst3host "github.com/nyarla/plugwith/format/vst3"
+)
+
+const vst3MaxBlock = 8192
+
+// vst3Hosted adapts format/vst3.Instance to the hosted interface.
+type vst3Hosted struct {
+	inst   *vst3host.Instance
+	info   vst3host.Info
+	outer  *Plugin
+	logger *log.Logger
+
+	mu         sync.Mutex
+	sampleRate float64
+	blockSize  int
+	active     bool
+	doubleMode bool
+	frames     int
+	width      int
+	height     int
+	editorOpen bool
+	lastRunErr string
+}
+
+func openVST3Hosted(path, pluginID string, outer *Plugin) (*vst3Hosted, error) {
+	opts := vst3host.OpenOptions{
+		PluginID:         pluginID,
+		KeepModuleLoaded: true,
+	}
+	if outer.debug {
+		opts.Debug = func(line string) { outer.logger.Printf("debug: %s", line) }
+	}
+	inst, err := vst3host.Open(path, opts)
+	if err != nil {
+		return nil, err
+	}
+	if !inst.SupportsFloat() && !inst.SupportsDouble() {
+		_ = inst.Close()
+		return nil, fmt.Errorf("plugin does not support float32 or float64 processing")
+	}
+	a := &vst3Hosted{
+		inst:       inst,
+		info:       inst.Info,
+		outer:      outer,
+		logger:     outer.logger,
+		sampleRate: 44100,
+		blockSize:  512,
+		doubleMode: !inst.SupportsFloat() && inst.SupportsDouble(),
+	}
+	a.width, a.height = 320, 240
+	if width, height, ok := inst.ViewSize(); ok {
+		a.width, a.height = width, height
+	}
+	return a, nil
+}
+
+func (a *vst3Hosted) Describe() Description {
+	name := a.info.PluginName
+	return Description{
+		Name:         name,
+		Vendor:       a.info.Vendor,
+		Product:      name,
+		Version:      versionNumber(a.info.Version),
+		UniqueID:     uniqueIDFor(a.info.Path, a.info.UniqueID),
+		Category:     vst2Category(a.info.Kind),
+		Inputs:       a.inst.AudioInputs(),
+		Outputs:      a.inst.AudioOutputs(),
+		IsInstrument: a.info.Kind.IsInstrument(),
+	}
+}
+
+func (a *vst3Hosted) NumParams() int {
+	if len(a.info.Parameters) > 0 {
+		return len(a.info.Parameters)
+	}
+	count := a.inst.ParameterCount()
+	if count > 4096 {
+		count = 4096
+	}
+	return count
+}
+
+// parameterMeta returns the cached descriptor for a parameter. The wrapper
+// caches the list collected when the instance was opened so setParameter and
+// getParameter do not have to format display strings on the audio thread.
+func (a *vst3Hosted) parameterMeta(index int) (vst3host.Parameter, bool) {
+	if index < 0 {
+		return vst3host.Parameter{}, false
+	}
+	if index < len(a.info.Parameters) {
+		return a.info.Parameters[index], true
+	}
+	return a.inst.Parameter(index)
+}
+
+func (a *vst3Hosted) ParamInfo(index int) ParamInfo {
+	parameter, ok := a.parameterMeta(index)
+	if !ok {
+		return ParamInfo{}
+	}
+	p := ParamInfo{
+		ID:          parameter.ID,
+		Name:        parameter.Name,
+		Short:       parameter.ShortName,
+		Unit:        parameter.Unit,
+		Value:       a.ParamValue(index),
+		Default:     float32(parameter.DefaultValue),
+		StepCount:   parameter.StepCount,
+		Flags:       parameter.Flags,
+		Automatable: parameter.CanAutomate(),
+		ReadOnly:    parameter.ReadOnly(),
+	}
+	if parameter.StepCount > 0 {
+		p.IntegerRange = true
+		p.MinInteger = 0
+		p.MaxInteger = parameter.StepCount
+		p.Switch = parameter.StepCount == 1
+	}
+	return p
+}
+
+func (a *vst3Hosted) ParamValue(index int) float32 {
+	parameter, ok := a.parameterMeta(index)
+	if !ok {
+		return 0
+	}
+	if value, ok := a.inst.ParameterValue(parameter.ID); ok {
+		return float32(value)
+	}
+	return float32(parameter.Value)
+}
+
+func (a *vst3Hosted) SetParamValue(index int, value float32) {
+	parameter, ok := a.parameterMeta(index)
+	if !ok || parameter.ReadOnly() {
+		return
+	}
+	if value < 0 {
+		value = 0
+	}
+	if value > 1 {
+		value = 1
+	}
+	a.inst.SetParameterValue(parameter.ID, float64(value))
+}
+
+func (a *vst3Hosted) ParamDisplay(index int) string {
+	parameter, ok := a.parameterMeta(index)
+	if !ok {
+		return ""
+	}
+	return a.inst.ParameterString(parameter.ID, float64(a.ParamValue(index)))
+}
+
+func (a *vst3Hosted) ParamLabel(index int) string {
+	if parameter, ok := a.parameterMeta(index); ok {
+		return parameter.Unit
+	}
+	return ""
+}
+
+func (a *vst3Hosted) ParamName(index int) string {
+	if parameter, ok := a.parameterMeta(index); ok {
+		return parameter.Name
+	}
+	return ""
+}
+
+func (a *vst3Hosted) CanAutomate(index int) bool {
+	if parameter, ok := a.parameterMeta(index); ok {
+		return parameter.CanAutomate()
+	}
+	return false
+}
+
+// VST3 program selection needs IUnitInfo. The wrapper reports no programs
+// until that bridge exists; parameter state still round-trips through the
+// wrapper chunk.
+func (a *vst3Hosted) NumPrograms() int             { return 0 }
+func (a *vst3Hosted) Program() int                 { return 0 }
+func (a *vst3Hosted) SetProgram(index int)         {}
+func (a *vst3Hosted) ProgramName(index int) string { return "" }
+func (a *vst3Hosted) CurrentProgramName() string   { return "" }
+
+func (a *vst3Hosted) SetCurrentProgramName(name string) {}
+
+func (a *vst3Hosted) CanReceiveMIDI() bool { return a.inst.HasMIDIInput() }
+func (a *vst3Hosted) CanSendMIDI() bool    { return a.inst.HasMIDIOutput() }
+
+func (a *vst3Hosted) GetChunk(isProgram bool) []byte { return nil }
+func (a *vst3Hosted) SetChunk(data []byte, isProgram bool) error {
+	return nil
+}
+
+func (a *vst3Hosted) SupportsDouble() bool {
+	return a.inst.SupportsDouble() || a.inst.SupportsFloat()
+}
+
+func (a *vst3Hosted) SetSampleRate(rate float64) {
+	if rate <= 0 {
+		return
+	}
+	a.mu.Lock()
+	a.sampleRate = rate
+	a.reconfigureLocked()
+	a.mu.Unlock()
+}
+
+func (a *vst3Hosted) SetBlockSize(frames int) {
+	if frames <= 0 {
+		return
+	}
+	a.mu.Lock()
+	a.blockSize = frames
+	a.reconfigureLocked()
+	a.mu.Unlock()
+}
+
+func (a *vst3Hosted) Resume() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.activateLocked()
+}
+
+func (a *vst3Hosted) Suspend() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.active {
+		a.inst.Deactivate()
+		a.active = false
+	}
+}
+
+func (a *vst3Hosted) reconfigureLocked() {
+	if !a.active {
+		return
+	}
+	a.inst.Deactivate()
+	a.active = false
+	if err := a.activateLocked(); err != nil {
+		a.logger.Printf("VST3 reactivate failed: %v", err)
+	}
+}
+
+func (a *vst3Hosted) activateLocked() error {
+	maxFrames := a.blockSize
+	if maxFrames < vst3MaxBlock {
+		maxFrames = vst3MaxBlock
+	}
+	if maxFrames <= 0 {
+		maxFrames = vst3MaxBlock
+	}
+	a.frames = maxFrames
+	if err := a.inst.Activate(a.sampleRate, maxFrames, a.doubleMode); err != nil {
+		return err
+	}
+	a.active = true
+	return nil
+}
+
+func (a *vst3Hosted) ProcessFloat(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error) {
+	if frames <= 0 {
+		return nil, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.active {
+		return nil, nil
+	}
+	if !a.doubleMode {
+		out, err := a.inst.ProcessFloat(frames, inputs, outputs, vst3Events(events))
+		return midiEvents(out), err
+	}
+
+	doubleIn := make([][]float64, len(inputs))
+	for ch := range inputs {
+		doubleIn[ch] = make([]float64, frames)
+		for i := 0; i < frames && i < len(inputs[ch]); i++ {
+			doubleIn[ch][i] = float64(inputs[ch][i])
+		}
+	}
+	doubleOut := make([][]float64, len(outputs))
+	for ch := range outputs {
+		doubleOut[ch] = make([]float64, frames)
+	}
+	out, err := a.inst.ProcessDouble(frames, doubleIn, doubleOut, vst3Events(events))
+	for ch := range outputs {
+		for i := 0; i < frames && i < len(outputs[ch]); i++ {
+			outputs[ch][i] = float32(doubleOut[ch][i])
+		}
+	}
+	return midiEvents(out), err
+}
+
+func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error) {
+	if frames <= 0 {
+		return nil, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.active {
+		return nil, nil
+	}
+	if a.doubleMode {
+		out, err := a.inst.ProcessDouble(frames, inputs, outputs, vst3Events(events))
+		return midiEvents(out), err
+	}
+
+	floatIn := make([][]float32, len(inputs))
+	for ch := range inputs {
+		floatIn[ch] = make([]float32, frames)
+		for i := 0; i < frames && i < len(inputs[ch]); i++ {
+			floatIn[ch][i] = float32(inputs[ch][i])
+		}
+	}
+	floatOut := make([][]float32, len(outputs))
+	for ch := range outputs {
+		floatOut[ch] = make([]float32, frames)
+	}
+	out, err := a.inst.ProcessFloat(frames, floatIn, floatOut, vst3Events(events))
+	for ch := range outputs {
+		for i := 0; i < frames && i < len(outputs[ch]); i++ {
+			outputs[ch][i] = float64(floatOut[ch][i])
+		}
+	}
+	return midiEvents(out), err
+}
+
+func vst3Events(events []MIDIEvent) []vst3host.MIDIEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]vst3host.MIDIEvent, 0, len(events))
+	for _, event := range events {
+		if len(event.Data) == 0 {
+			continue
+		}
+		frame := event.Frame
+		if frame < 0 {
+			frame = 0
+		}
+		out = append(out, vst3host.MIDIEvent{Frame: uint32(frame), Data: event.Data})
+	}
+	return out
+}
+
+func midiEvents(events []vst3host.MIDIEvent) []MIDIEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]MIDIEvent, 0, len(events))
+	for _, event := range events {
+		if len(event.Data) == 0 {
+			continue
+		}
+		out = append(out, MIDIEvent{Frame: int32(event.Frame), Data: event.Data})
+	}
+	return out
+}
+
+func (a *vst3Hosted) HasEditor() bool { return a.inst.HasEditor() }
+
+func (a *vst3Hosted) EditorRect() (width, height int, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if width, height, ok := a.inst.ViewSize(); ok {
+		a.width, a.height = width, height
+	}
+	return a.width, a.height, a.width > 0 && a.height > 0
+}
+
+func (a *vst3Hosted) OpenEditor(parent uintptr) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.editorOpen {
+		return nil
+	}
+	if err := a.inst.CreateView(); err != nil {
+		return err
+	}
+	width, height, ok := a.inst.ViewSize()
+	if !ok {
+		width, height = a.width, a.height
+	}
+	a.width, a.height = width, height
+	if err := a.inst.AttachView(parent); err != nil {
+		a.inst.DestroyView()
+		return err
+	}
+	a.editorOpen = true
+	if a.outer != nil {
+		a.outer.sizeWindow(a.width, a.height)
+	}
+	return nil
+}
+
+func (a *vst3Hosted) CloseEditor() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.editorOpen {
+		return
+	}
+	a.inst.DetachView()
+	a.inst.DestroyView()
+	a.editorOpen = false
+}
+
+func (a *vst3Hosted) EditorIdle() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inst == nil {
+		return
+	}
+	if flags := a.inst.TakeRestartFlags(); flags != 0 && a.active {
+		a.inst.Deactivate()
+		a.active = false
+		if err := a.activateLocked(); err != nil {
+			a.logger.Printf("VST3 restart failed: %v", err)
+		}
+	}
+	if !a.editorOpen {
+		return
+	}
+	a.dispatchRunLoopLocked()
+	for i := 0; i < 8; i++ {
+		width, height, ok := a.inst.TakeViewResize()
+		if !ok {
+			break
+		}
+		a.width, a.height = width, height
+		if err := a.inst.OnViewSize(width, height); err != nil {
+			if a.outer.debug {
+				a.logger.Printf("VST3 editor rejected resize: %v", err)
+			}
+		}
+		if a.outer != nil {
+			a.outer.sizeWindow(width, height)
+		}
+	}
+}
+
+func (a *vst3Hosted) dispatchRunLoopLocked() {
+	fds := a.inst.RunLoopFDs()
+	if len(fds) > 0 {
+		var set syscall.FdSet
+		bitsPerWord := int(unsafe.Sizeof(set.Bits[0]) * 8)
+		maxFD := -1
+		unique := make(map[int]bool, len(fds))
+		for _, fd := range fds {
+			if fd < 0 || fd >= len(set.Bits)*bitsPerWord || unique[fd] {
+				continue
+			}
+			unique[fd] = true
+			set.Bits[fd/bitsPerWord] |= 1 << (uint(fd) % uint(bitsPerWord))
+			if fd > maxFD {
+				maxFD = fd
+			}
+		}
+		if maxFD >= 0 {
+			timeout := syscall.Timeval{}
+			n, err := syscall.Select(maxFD+1, &set, nil, nil, &timeout)
+			if err != nil && err != syscall.EINTR {
+				if err.Error() != a.lastRunErr {
+					a.lastRunErr = err.Error()
+					a.logger.Printf("VST3 IRunLoop select failed: %v", err)
+				}
+			} else if n > 0 {
+				a.lastRunErr = ""
+				for fd := range unique {
+					if set.Bits[fd/bitsPerWord]&(1<<(uint(fd)%uint(bitsPerWord))) != 0 {
+						a.inst.DispatchRunLoopFD(fd)
+					}
+				}
+			} else {
+				a.lastRunErr = ""
+			}
+		}
+	}
+	a.inst.PumpRunLoopTimers()
+}
+
+func (a *vst3Hosted) Close() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.editorOpen {
+		a.inst.DetachView()
+		a.inst.DestroyView()
+		a.editorOpen = false
+	}
+	if a.active {
+		a.inst.Deactivate()
+		a.active = false
+	}
+	if err := a.inst.Close(); err != nil {
+		return fmt.Errorf("closing VST3 plugin: %w", err)
+	}
+	return nil
+}

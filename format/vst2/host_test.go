@@ -201,3 +201,65 @@ func TestCString(t *testing.T) {
 		t.Errorf("cString(nil) = %q", got)
 	}
 }
+
+func TestHostForwardAndHooks(t *testing.T) {
+	h := &Host{}
+	cb := h.Callback()
+
+	h.Forward = func(op vst2.HostOpcode, index int32, value int64, ptr unsafe.Pointer, opt float32) (int64, bool) {
+		if op == vst2.HostGetSampleRate {
+			return 12345, true
+		}
+		return 0, false
+	}
+	if got := cb(vst2.HostGetSampleRate, 0, 0, nil, 0); got != 12345 {
+		t.Errorf("forwarded sample rate = %d, want 12345", got)
+	}
+	if got := cb(vst2.HostGetBufferSize, 0, 0, nil, 0); got != DefaultBufferSize {
+		t.Errorf("buffer size = %d, want %d", got, DefaultBufferSize)
+	}
+
+	var automated int32
+	var automatedValue float32
+	h.Automate = func(index int32, value float32) {
+		automated = index
+		automatedValue = value
+	}
+	cb(vst2.HostAutomate, 3, 0, nil, 0.75)
+	if automated != 3 || automatedValue != 0.75 {
+		t.Errorf("automate = %d/%v", automated, automatedValue)
+	}
+
+	var began, ended int32
+	h.BeginEdit = func(index int32) { began = index }
+	h.EndEdit = func(index int32) { ended = index }
+	cb(vst2.HostBeginEdit, 2, 0, nil, 0)
+	cb(vst2.HostEndEdit, 4, 0, nil, 0)
+	if began != 2 || ended != 4 {
+		t.Errorf("edits = %d/%d", began, ended)
+	}
+
+	var updated, idled, needed bool
+	h.UpdateDisplay = func() { updated = true }
+	h.Idle = func() { idled = true }
+	h.NeedIdle = func() { needed = true }
+	cb(vst2.HostUpdateDisplay, 0, 0, nil, 0)
+	cb(vst2.HostIdle, 0, 0, nil, 0)
+	cb(hostNeedIdle, 0, 0, nil, 0)
+	if !updated || !idled || !needed {
+		t.Errorf("hooks = update:%v idle:%v needIdle:%v", updated, idled, needed)
+	}
+}
+
+func TestHostTimeInfoFunc(t *testing.T) {
+	h := &Host{}
+	info := &vst2.TimeInfo{Tempo: 123}
+	h.TimeInfoFunc = func(flags vst2.TimeInfoFlag) *vst2.TimeInfo { return info }
+	got := h.Callback()(vst2.HostGetTime, 0, int64(vst2.TempoValid), nil, 0)
+	if got != int64(uintptr(unsafe.Pointer(info))) {
+		t.Errorf("time info = %d, want %d", got, uintptr(unsafe.Pointer(info)))
+	}
+	if got := h.Callback()(vst2.HostCanDo, 0, 0, unsafe.Pointer(&[]byte("sendVstTimeInfo\x00")[0]), 0); got != 1 {
+		t.Errorf("sendVstTimeInfo = %d, want 1", got)
+	}
+}

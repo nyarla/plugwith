@@ -1,0 +1,99 @@
+package vst2plugin
+
+// nullHosted is the pass-through plugin used when no inner plugin is
+// configured or the configured plugin failed to load. It keeps the wrapper
+// loadable in hosts that do not cope with a nil VSTPluginMain result.
+type nullHosted struct {
+	name string
+}
+
+func newNullHosted(name string) *nullHosted {
+	if name == "" {
+		name = "plugwith-vst2 (unconfigured)"
+	}
+	return &nullHosted{name: name}
+}
+
+func (n *nullHosted) Describe() Description {
+	return Description{
+		Name:     n.name,
+		Vendor:   "nyarla",
+		Product:  "plugwith",
+		Version:  0,
+		UniqueID: uniqueIDFor(n.name),
+		Category: 1,
+		Inputs:   2,
+		Outputs:  2,
+	}
+}
+
+func (n *nullHosted) NumParams() int                         { return 0 }
+func (n *nullHosted) ParamInfo(index int) ParamInfo          { return ParamInfo{} }
+func (n *nullHosted) ParamValue(index int) float32           { return 0 }
+func (n *nullHosted) SetParamValue(index int, value float32) {}
+func (n *nullHosted) ParamDisplay(index int) string          { return "" }
+func (n *nullHosted) ParamLabel(index int) string            { return "" }
+func (n *nullHosted) ParamName(index int) string             { return "" }
+func (n *nullHosted) CanAutomate(index int) bool             { return false }
+func (n *nullHosted) NumPrograms() int                       { return 0 }
+func (n *nullHosted) Program() int                           { return 0 }
+func (n *nullHosted) SetProgram(index int)                   {}
+func (n *nullHosted) ProgramName(index int) string           { return "" }
+func (n *nullHosted) CurrentProgramName() string             { return "" }
+
+func (n *nullHosted) SetCurrentProgramName(name string)          {}
+func (n *nullHosted) CanReceiveMIDI() bool                       { return false }
+func (n *nullHosted) CanSendMIDI() bool                          { return false }
+func (n *nullHosted) GetChunk(isProgram bool) []byte             { return nil }
+func (n *nullHosted) SetChunk(data []byte, isProgram bool) error { return nil }
+func (n *nullHosted) SupportsDouble() bool                       { return true }
+func (n *nullHosted) SetSampleRate(rate float64)                 {}
+func (n *nullHosted) SetBlockSize(frames int)                    {}
+func (n *nullHosted) Resume() error                              { return nil }
+func (n *nullHosted) Suspend()                                   {}
+func (n *nullHosted) HasEditor() bool                            { return false }
+func (n *nullHosted) EditorRect() (int, int, bool)               { return 0, 0, false }
+func (n *nullHosted) OpenEditor(uintptr) error                   { return nil }
+func (n *nullHosted) CloseEditor()                               {}
+func (n *nullHosted) EditorIdle()                                {}
+func (n *nullHosted) Close() error                               { return nil }
+
+func (n *nullHosted) ProcessFloat(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error) {
+	copyFloatChannels(frames, inputs, outputs)
+	return nil, nil
+}
+
+func (n *nullHosted) ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error) {
+	copyDoubleChannels(frames, inputs, outputs)
+	return nil, nil
+}
+
+func copyFloatChannels(frames int, inputs, outputs [][]float32) {
+	for ch := 0; ch < len(outputs); ch++ {
+		dst := outputs[ch]
+		n := frames
+		if n > len(dst) {
+			n = len(dst)
+		}
+		if ch < len(inputs) && len(inputs[ch]) >= n {
+			copy(dst[:n], inputs[ch][:n])
+		} else {
+			clear(dst[:n])
+		}
+	}
+}
+
+func copyDoubleChannels(frames int, inputs, outputs [][]float64) {
+	for ch := 0; ch < len(outputs); ch++ {
+		dst := outputs[ch]
+		n := frames
+		if n > len(dst) {
+			n = len(dst)
+		}
+		if ch < len(inputs) && len(inputs[ch]) >= n {
+			copy(dst[:n], inputs[ch][:n])
+		} else {
+			clear(dst[:n])
+		}
+	}
+}

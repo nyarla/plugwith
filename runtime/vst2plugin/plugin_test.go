@@ -1,0 +1,119 @@
+package vst2plugin
+
+import (
+	"testing"
+	"unsafe"
+
+	"pipelined.dev/audio/vst2"
+)
+
+func TestParamPropertiesLayout(t *testing.T) {
+	if got := unsafe.Sizeof(paramProperties{}); got != 152 {
+		t.Fatalf("paramProperties size = %d, want 152", got)
+	}
+}
+
+func TestPluginDispatchAndState(t *testing.T) {
+	path := buildVST2Fixture(t)
+	t.Setenv("PLUGWITH_VST2_PLUGIN", path)
+	t.Setenv("PLUGWITH_VST2_PLUGIN_ID", "")
+	t.Setenv("PLUGWITH_VST2_CONFIG", "")
+	t.Setenv("PLUGWITH_VST2_NAME", "")
+	t.Setenv("PLUGWITH_VST2_VENDOR", "")
+	t.Setenv("PLUGWITH_VST2_PRODUCT", "")
+
+	pointer := createPlugin(0)
+	if pointer == nil {
+		t.Fatal("createPlugin returned nil")
+	}
+	value, ok := pluginMap.Load(uintptr(pointer))
+	if !ok {
+		t.Fatal("createPlugin did not register the plugin")
+	}
+	plugin := value.(*Plugin)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			plugin.dispatch(opClose, 0, 0, nil, 0)
+		}
+	})
+
+	if plugin.effect.numParams != 2 || plugin.effect.numInputs != 2 || plugin.effect.numOutputs != 2 {
+		t.Fatalf("effect = params %d, in %d, out %d",
+			plugin.effect.numParams, plugin.effect.numInputs, plugin.effect.numOutputs)
+	}
+
+	name := make([]byte, 64)
+	if got := plugin.dispatch(opGetEffectName, 0, 0, unsafe.Pointer(&name[0]), 0); got != 1 {
+		t.Fatalf("effGetEffectName = %d", got)
+	}
+	if got := readCString(unsafe.Pointer(&name[0]), len(name)); got != "Gain" {
+		t.Errorf("effect name = %q", got)
+	}
+
+	if got := plugin.getParam(0); got != 0.5 {
+		t.Errorf("initial parameter = %v, want 0.5", got)
+	}
+	plugin.setParam(0, 0.25)
+	if got := plugin.getParam(0); got != 0.25 {
+		t.Errorf("parameter after set = %v, want 0.25", got)
+	}
+
+	plugin.dispatch(opMainsChanged, 0, 1, nil, 0)
+	in := make([]float32, 64)
+	out := make([]float32, 64)
+	for i := range in {
+		in[i] = float32(i)
+	}
+	inPtrs := []*float32{&in[0], &in[0]}
+	outPtrs := []*float32{&out[0], &out[0]}
+	plugin.processFloatRaw(unsafe.Pointer(&inPtrs[0]), unsafe.Pointer(&outPtrs[0]), 64)
+	if out[63] != 63 {
+		t.Errorf("processed output = %v, want 63", out[63])
+	}
+	plugin.dispatch(opMainsChanged, 0, 0, nil, 0)
+
+	var chunk unsafe.Pointer
+	length := plugin.dispatch(opGetChunk, 0, 0, unsafe.Pointer(&chunk), 0)
+	if length <= 0 || chunk == nil {
+		t.Fatalf("effGetChunk = %d (%v)", length, chunk)
+	}
+	data := make([]byte, int(length))
+	copy(data, unsafe.Slice((*byte)(chunk), int(length)))
+	freeCPointer(chunk)
+	state, err := decodeWrapperState(data)
+	if err != nil {
+		t.Fatalf("decodeWrapperState: %v", err)
+	}
+	if state.Config.Plugin != path {
+		t.Errorf("state plugin = %q, want %q", state.Config.Plugin, path)
+	}
+	if len(state.Params) != 2 || state.Params[0].Value != 0.25 {
+		t.Errorf("state params = %+v", state.Params)
+	}
+
+	plugin.setParam(0, 0.75)
+	plugin.setChunk(false, data)
+	if got := plugin.getParam(0); got != 0.25 {
+		t.Errorf("parameter after state restore = %v, want 0.25", got)
+	}
+
+	plugin.dispatch(opClose, 0, 0, nil, 0)
+	closed = true
+}
+
+func TestParseEvents(t *testing.T) {
+	events := vst2.Events(&vst2.MIDIEvent{
+		DeltaFrames: 3,
+		Data:        [3]byte{0x90, 60, 100},
+	})
+	defer events.Free()
+
+	got := parseEvents(unsafe.Pointer(events))
+	if len(got) != 1 {
+		t.Fatalf("parseEvents returned %d events, want 1", len(got))
+	}
+	if got[0].Frame != 3 || len(got[0].Data) != 3 || got[0].Data[1] != 60 {
+		t.Errorf("event = %+v", got[0])
+	}
+}

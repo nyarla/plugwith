@@ -148,6 +148,8 @@ type Instance struct {
 	steadyTime int64
 	debug      func(string)
 
+	pendingParams []paramChange
+
 	guiCreated bool
 
 	mu     sync.Mutex
@@ -523,6 +525,24 @@ type ProcessResult struct {
 	Events []MIDIEvent
 }
 
+// paramChange is a parameter value queued for the next process call.
+type paramChange struct {
+	id    uint32
+	value float64
+}
+
+// QueueParameter asks the plugin to apply a plain parameter value in the next
+// process call. CLAP delivers host automation through process events, so
+// set_value from the main thread is not available in clap.params.
+func (i *Instance) QueueParameter(id uint32, value float64) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.plugin == nil || i.closed || len(i.pendingParams) >= maxEventsPerBlock {
+		return
+	}
+	i.pendingParams = append(i.pendingParams, paramChange{id: id, value: value})
+}
+
 // Process runs the plugin for one process cycle. Blocks larger than the
 // activated maximum frame count are split into several plugin calls.
 func (i *Instance) Process(frame ProcessFrame) (ProcessResult, error) {
@@ -582,6 +602,10 @@ func (i *Instance) Process(frame ProcessFrame) (ProcessResult, error) {
 			}
 			i.inEvents.pushMIDI(event.Frame-uint32(offset), event.Data)
 		}
+		for _, change := range i.pendingParams {
+			C.pw_event_list_push_param_value(i.inEvents.ptr, 0, C.clap_id(change.id), C.double(change.value))
+		}
+		i.pendingParams = nil
 		C.pw_event_list_clear(i.outEvents.ptr)
 
 		i.debugf("clap process: %d frames at %d", n, i.steadyTime)
