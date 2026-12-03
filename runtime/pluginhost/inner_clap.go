@@ -1,29 +1,33 @@
-package vst2plugin
+package pluginhost
 
 import (
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/nyarla/plugwith/format/clap"
 )
 
 const clapMaxBlock = 8192
 
-// clapHosted adapts format/clap.Instance to the hosted interface.
+// clapHosted adapts format/clap.Instance to the Hosted interface.
 type clapHosted struct {
-	inst   *clap.Instance
-	outer  *Plugin
-	logger *log.Logger
+	inst      *clap.Instance
+	callbacks Callbacks
+	logger    *log.Logger
+	debug     bool
 
-	mu         sync.Mutex
-	sampleRate float64
-	blockSize  int
-	active     bool
-	width      int
-	height     int
-	editorOpen bool
-	params     []clap.ParamInfo
+	mu          sync.Mutex
+	sampleRate  float64
+	blockSize   int
+	active      bool
+	width       int
+	height      int
+	editorOpen  bool
+	showPending bool
+	showRetryAt time.Time
+	params      []clap.ParamInfo
 
 	// pending holds the normalized values set by the host since the last
 	// process call. CLAP has no main-thread set_value in clap.params, so
@@ -31,23 +35,28 @@ type clapHosted struct {
 	pending map[int]float32
 }
 
-func openCLAPHosted(path, pluginID string, outer *Plugin) (*clapHosted, error) {
-	opts := clap.OpenOptions{
+func openCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error) {
+	logger := opts.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+	openOpts := clap.OpenOptions{
 		PluginID:   pluginID,
 		SampleRate: 44100,
 		MaxFrames:  clapMaxBlock,
 	}
-	if outer.debug {
-		opts.Debug = func(line string) { outer.logger.Printf("debug: %s", line) }
+	if opts.Debug != nil {
+		openOpts.Debug = opts.Debug
 	}
-	inst, err := clap.Open(path, opts)
+	inst, err := clap.Open(path, openOpts)
 	if err != nil {
 		return nil, err
 	}
 	a := &clapHosted{
 		inst:       inst,
-		outer:      outer,
-		logger:     outer.logger,
+		callbacks:  opts.Callbacks,
+		logger:     logger,
+		debug:      opts.Debug != nil,
 		sampleRate: 44100,
 		blockSize:  512,
 		width:      320,
@@ -68,14 +77,19 @@ func openCLAPHosted(path, pluginID string, outer *Plugin) (*clapHosted, error) {
 	return a, nil
 }
 
+func (a *clapHosted) SetCallbacks(callbacks Callbacks) {
+	a.callbacks = callbacks
+}
+
 func (a *clapHosted) Describe() Description {
 	info := a.inst.Info
 	return Description{
 		Name:         info.PluginName,
 		Vendor:       info.Vendor,
 		Product:      info.PluginName,
-		Version:      versionNumber(info.Version),
-		UniqueID:     uniqueIDFor(info.Path, info.Details.ID),
+		Version:      VersionNumber(info.Version),
+		VersionText:  info.Version,
+		UniqueID:     UniqueIDFor(info.Path, info.Details.ID),
 		Category:     vst2Category(info.Kind),
 		Inputs:       clapChannelCount(a.inst.AudioInputs()),
 		Outputs:      clapChannelCount(a.inst.AudioOutputs()),
@@ -171,11 +185,15 @@ func (a *clapHosted) SetParamValue(index int, value float32) {
 }
 
 func (a *clapHosted) ParamDisplay(index int) string {
+	return a.ParamDisplayAt(index, a.ParamValue(index))
+}
+
+func (a *clapHosted) ParamDisplayAt(index int, value float32) string {
 	info, ok := a.paramInfo(index)
 	if !ok {
 		return ""
 	}
-	plain := denormalizeCLAP(info, a.ParamValue(index))
+	plain := denormalizeCLAP(info, value)
 	return a.inst.ParameterText(info.ID, plain)
 }
 
@@ -359,6 +377,36 @@ func (a *clapHosted) HasEditor() bool {
 	return a.inst.HasGUI() && a.inst.GUISupported(clap.GUIApiX11, false)
 }
 
+func (a *clapHosted) EditorCanResize() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// clap_plugin_gui.can_resize() is only valid after create(). Hosts query
+	// the wrapper view's canResize before attaching, so report false until
+	// the inner GUI exists. Calling the plugin earlier makes CLAP hosts
+	// print a host-misbehaving warning.
+	if !a.editorOpen {
+		return false
+	}
+	return a.inst.CanResizeGUI()
+}
+
+func (a *clapHosted) CheckEditorSize(width, height int) (int, int, bool) {
+	return a.inst.AdjustGUISize(width, height)
+}
+
+func (a *clapHosted) SetEditorSize(width, height int) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.editorOpen {
+		return nil
+	}
+	if err := a.inst.SetGUISize(width, height); err != nil {
+		return err
+	}
+	a.width, a.height = width, height
+	return nil
+}
+
 func (a *clapHosted) EditorRect() (width, height int, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -384,15 +432,24 @@ func (a *clapHosted) OpenEditor(parent uintptr) error {
 		return err
 	}
 	if err := a.inst.ShowGUI(); err != nil {
-		a.inst.DestroyGUI()
-		return err
+		// Older clap-juce-extensions builds (notably the one used by
+		// Odin2) leave clap_plugin_gui.show() at the helper default, which
+		// returns false even though set_parent already created the X11
+		// child. Keep the GUI alive and retry show() from EditorIdle after
+		// the host has had a chance to map the parent. This is the same
+		// fallback used by the JACK client's GUI path.
+		if a.debug {
+			a.logger.Printf("CLAP editor show() failed; keeping the GUI for the host fallback: %v", err)
+		}
+		a.showPending = true
+		a.showRetryAt = time.Now().Add(50 * time.Millisecond)
 	}
 	if width, height, ok := a.inst.GUISize(); ok {
 		a.width, a.height = width, height
 	}
 	a.editorOpen = true
-	if a.outer != nil {
-		a.outer.sizeWindow(a.width, a.height)
+	if a.callbacks.SizeWindow != nil {
+		a.callbacks.SizeWindow(a.width, a.height)
 	}
 	return nil
 }
@@ -417,6 +474,12 @@ func (a *clapHosted) EditorIdle() {
 	if a.editorOpen {
 		a.inst.OnMainThread()
 		a.inst.FireTimers()
+		if a.showPending && time.Now().After(a.showRetryAt) {
+			a.showPending = false
+			if err := a.inst.ShowGUI(); err != nil && a.debug {
+				a.logger.Printf("CLAP editor retry show failed: %v", err)
+			}
+		}
 		requests := a.inst.TakeGUIRequests()
 		if requests.Closed && !requests.WasDestroyed {
 			a.inst.DestroyGUI()
@@ -425,8 +488,8 @@ func (a *clapHosted) EditorIdle() {
 		if requests.Resize {
 			a.width, a.height = int(requests.Width), int(requests.Height)
 			_ = a.inst.SetGUISize(a.width, a.height)
-			if a.outer != nil {
-				a.outer.sizeWindow(a.width, a.height)
+			if a.callbacks.SizeWindow != nil {
+				a.callbacks.SizeWindow(a.width, a.height)
 			}
 		}
 		if requests.Show && !a.editorOpen {

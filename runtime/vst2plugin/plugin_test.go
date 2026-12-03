@@ -24,7 +24,7 @@ func TestFillParameterProperties(t *testing.T) {
 		LargeStep:    0.5,
 	}
 	var props vst2.ParameterProperties
-	info.fillProperties(unsafe.Pointer(&props))
+	fillParameterProperties(info, unsafe.Pointer(&props))
 
 	wantFlags := vst2.ParameterIsSwitch | vst2.ParameterUsesIntegerMinMax | vst2.ParameterUsesFloatStep
 	if props.Flags != wantFlags {

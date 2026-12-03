@@ -77,12 +77,39 @@ let
       };
     }
   );
+
+  vst3 = buildGoModule (
+    common
+    // {
+      pname = "plugwith-vst3";
+
+      # VST3 plugins are bundles. Install the shared library inside a
+      # minimal Linux bundle so a host can scan $out/lib/vst3 directly.
+      buildPhase = ''
+        runHook preBuild
+        mkdir -p $out/lib/vst3/plugwith-vst3.vst3/Contents/x86_64-linux
+        go build -trimpath -buildmode=c-shared -ldflags '-s -w' \
+          -o $out/lib/vst3/plugwith-vst3.vst3/Contents/x86_64-linux/plugwith-vst3.so \
+          ./cmd/plugwith-vst3
+        runHook postBuild
+      '';
+      installPhase = "true";
+
+      meta = {
+        description = "a VST3 plugin that hosts VST2, VST3 and CLAP plugins";
+        homepage = "https://github.com/nyarla/plugwith";
+        mainProgram = "plugwith-vst3";
+        platforms = lib.platforms.linux;
+      };
+    }
+  );
 in
 symlinkJoin {
   name = "plugwith-${version}";
   paths = [
     cli
     vst2
+    vst3
   ];
 
   meta = {

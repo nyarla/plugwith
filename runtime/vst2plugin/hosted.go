@@ -1,117 +1,91 @@
-// Package vst2plugin implements the plugin side of the VST2 ABI on top of the
-// plugwith format packages. The shared library built from cmd/plugwith-vst2
-// can be loaded by any VST2 host and hosts one VST2, VST3 or CLAP plugin
-// inside it.
 package vst2plugin
 
 import (
 	"unsafe"
 
+	"github.com/nyarla/plugwith/runtime/pluginhost"
 	"pipelined.dev/audio/vst2"
 )
 
-// MIDIEvent is a raw MIDI message at a sample offset inside a process block.
-type MIDIEvent struct {
-	Frame int32
-	Data  []byte
+type hosted = pluginhost.Hosted
+type Description = pluginhost.Description
+type ParamInfo = pluginhost.ParamInfo
+type MIDIEvent = pluginhost.MIDIEvent
+
+// openOptions is the VST2 wrapper's view of the shared inner-plugin options.
+type openOptions struct {
+	sampleRate float64
+	blockSize  int
+	debug      func(string)
 }
 
-// Description is the identity and audio layout of the hosted plugin.
-type Description struct {
-	Name         string
-	Vendor       string
-	Product      string
-	Version      int32
-	UniqueID     int32
-	Category     int32
-	Inputs       int
-	Outputs      int
-	IsInstrument bool
+func (o openOptions) pluginOptions(outer *Plugin) pluginhost.OpenOptions {
+	opts := pluginhost.OpenOptions{
+		SampleRate: o.sampleRate,
+		BlockSize:  o.blockSize,
+		Debug:      o.debug,
+	}
+	if outer != nil {
+		opts.Logger = outer.logger
+		opts.Callbacks = callbacksFor(outer)
+	}
+	return opts
 }
 
-// ParamInfo is the format-independent parameter description used to answer
-// the VST2 parameter opcodes. Values are normalized to [0, 1].
-type ParamInfo struct {
-	// ID is the stable parameter identifier used by VST3 and CLAP. It is 0
-	// for VST2 plugins, which identify parameters by index.
-	ID      uint32
-	Name    string
-	Short   string
-	Unit    string
-	Value   float32
-	Default float32
-	// StepCount is the number of discrete steps, or 0 for a continuous
-	// parameter.
-	StepCount int32
-	// Flags is the raw format-specific flag word.
-	Flags int32
-	// Switch, IntegerRange and FloatSteps mirror the VST2
-	// VstParameterProperties flags.
-	Switch       bool
-	IntegerRange bool
-	MinInteger   int32
-	MaxInteger   int32
-	FloatSteps   bool
-	Step         float32
-	LargeStep    float32
-	ReadOnly     bool
-	Automatable  bool
+func callbacksFor(outer *Plugin) pluginhost.Callbacks {
+	if outer == nil {
+		return pluginhost.Callbacks{}
+	}
+	return pluginhost.Callbacks{
+		TimeInfo:      outer.timeInfo,
+		Automate:      outer.automate,
+		BeginEdit:     outer.beginEdit,
+		EndEdit:       outer.endEdit,
+		UpdateDisplay: outer.updateDisplay,
+		NeedIdle:      outer.needIdle,
+		Idle:          outer.hostIdle,
+		SizeWindow:    outer.sizeWindow,
+		ForwardHost: func(op vst2.HostOpcode, index int32, value int64, ptr unsafe.Pointer, opt float32) (int64, bool) {
+			switch int32(op) {
+			case hostGetInputLatency, hostGetOutputLatency, hostCurrentID, hostGetDirectory,
+				hostGetLanguage, hostGetAutomationState, hostVendorSpecific:
+				return outer.audioMaster(int32(op), index, value, ptr, opt), true
+			}
+			return 0, false
+		},
+	}
 }
 
-// hosted is one VST2, VST3 or CLAP plugin loaded inside the VST2 wrapper.
-//
-// Parameter values are normalized to [0, 1] because that is what the VST2
-// host sends and reads. Process methods receive and return flat channel
-// slices in plugin order. Implementations must tolerate buffers that are
-// larger than frames.
-type hosted interface {
-	Describe() Description
-
-	NumParams() int
-	ParamInfo(index int) ParamInfo
-	ParamValue(index int) float32
-	SetParamValue(index int, value float32)
-	ParamDisplay(index int) string
-	ParamLabel(index int) string
-	ParamName(index int) string
-	CanAutomate(index int) bool
-
-	NumPrograms() int
-	Program() int
-	SetProgram(index int)
-	ProgramName(index int) string
-	CurrentProgramName() string
-	SetCurrentProgramName(name string)
-
-	CanReceiveMIDI() bool
-	CanSendMIDI() bool
-
-	// GetChunk returns the format-specific state, or nil when the plugin
-	// does not expose state to this host.
-	GetChunk(isProgram bool) []byte
-	SetChunk(data []byte, isProgram bool) error
-
-	SupportsDouble() bool
-	SetSampleRate(rate float64)
-	SetBlockSize(frames int)
-	Resume() error
-	Suspend()
-
-	ProcessFloat(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error)
-	ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error)
-
-	HasEditor() bool
-	EditorRect() (width, height int, ok bool)
-	OpenEditor(parent uintptr) error
-	CloseEditor()
-	EditorIdle()
-
-	Close() error
+func toPluginhostConfig(cfg config) pluginhost.Config {
+	return pluginhost.Config{
+		Plugin:   cfg.Plugin,
+		PluginID: cfg.PluginID,
+		Name:     cfg.Name,
+		Vendor:   cfg.Vendor,
+		Product:  cfg.Product,
+	}
 }
 
-// fillProperties copies p into the VST2 parameter properties buffer. The
-// layout comes from pipelined.dev/audio/vst2 so it stays in sync with the SDK.
-func (p ParamInfo) fillProperties(dst unsafe.Pointer) {
+func openHosted(cfg config, opts openOptions, outer *Plugin) (hosted, error) {
+	return pluginhost.Open(toPluginhostConfig(cfg), opts.pluginOptions(outer))
+}
+
+func openVST2Hosted(path string, opts openOptions, outer *Plugin) (hosted, error) {
+	return pluginhost.OpenVST2(path, opts.pluginOptions(outer))
+}
+
+func openVST3Hosted(path, pluginID string, outer *Plugin) (hosted, error) {
+	opts := openOptions{sampleRate: outer.sampleRate, blockSize: outer.blockSize}
+	return pluginhost.OpenVST3(path, pluginID, opts.pluginOptions(outer))
+}
+
+func openCLAPHosted(path, pluginID string, outer *Plugin) (hosted, error) {
+	opts := openOptions{sampleRate: outer.sampleRate, blockSize: outer.blockSize}
+	return pluginhost.OpenCLAP(path, pluginID, opts.pluginOptions(outer))
+}
+
+// fillParameterProperties copies p into the VST2 parameter properties buffer.
+func fillParameterProperties(p ParamInfo, dst unsafe.Pointer) {
 	if dst == nil {
 		return
 	}

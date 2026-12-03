@@ -1,4 +1,4 @@
-package vst2plugin
+package pluginhost
 
 import (
 	"fmt"
@@ -12,12 +12,13 @@ import (
 
 const vst3MaxBlock = 8192
 
-// vst3Hosted adapts format/vst3.Instance to the hosted interface.
+// vst3Hosted adapts format/vst3.Instance to the Hosted interface.
 type vst3Hosted struct {
-	inst   *vst3host.Instance
-	info   vst3host.Info
-	outer  *Plugin
-	logger *log.Logger
+	inst      *vst3host.Instance
+	info      vst3host.Info
+	callbacks Callbacks
+	logger    *log.Logger
+	debug     bool
 
 	mu         sync.Mutex
 	sampleRate float64
@@ -31,15 +32,19 @@ type vst3Hosted struct {
 	lastRunErr string
 }
 
-func openVST3Hosted(path, pluginID string, outer *Plugin) (*vst3Hosted, error) {
-	opts := vst3host.OpenOptions{
+func openVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error) {
+	logger := opts.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+	openOpts := vst3host.OpenOptions{
 		PluginID:         pluginID,
 		KeepModuleLoaded: true,
 	}
-	if outer.debug {
-		opts.Debug = func(line string) { outer.logger.Printf("debug: %s", line) }
+	if opts.Debug != nil {
+		openOpts.Debug = opts.Debug
 	}
-	inst, err := vst3host.Open(path, opts)
+	inst, err := vst3host.Open(path, openOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -50,8 +55,9 @@ func openVST3Hosted(path, pluginID string, outer *Plugin) (*vst3Hosted, error) {
 	a := &vst3Hosted{
 		inst:       inst,
 		info:       inst.Info,
-		outer:      outer,
-		logger:     outer.logger,
+		callbacks:  opts.Callbacks,
+		logger:     logger,
+		debug:      opts.Debug != nil,
 		sampleRate: 44100,
 		blockSize:  512,
 		doubleMode: !inst.SupportsFloat() && inst.SupportsDouble(),
@@ -63,14 +69,19 @@ func openVST3Hosted(path, pluginID string, outer *Plugin) (*vst3Hosted, error) {
 	return a, nil
 }
 
+func (a *vst3Hosted) SetCallbacks(callbacks Callbacks) {
+	a.callbacks = callbacks
+}
+
 func (a *vst3Hosted) Describe() Description {
 	name := a.info.PluginName
 	return Description{
 		Name:         name,
 		Vendor:       a.info.Vendor,
 		Product:      name,
-		Version:      versionNumber(a.info.Version),
-		UniqueID:     uniqueIDFor(a.info.Path, a.info.UniqueID),
+		Version:      VersionNumber(a.info.Version),
+		VersionText:  a.info.Version,
+		UniqueID:     UniqueIDFor(a.info.Path, a.info.UniqueID),
 		Category:     vst2Category(a.info.Kind),
 		Inputs:       a.inst.AudioInputs(),
 		Outputs:      a.inst.AudioOutputs(),
@@ -367,13 +378,40 @@ func midiEvents(events []vst3host.MIDIEvent) []MIDIEvent {
 	return out
 }
 
+func (a *vst3Hosted) ParamDisplayAt(index int, value float32) string {
+	parameter, ok := a.parameterMeta(index)
+	if !ok {
+		return ""
+	}
+	return a.inst.ParameterString(parameter.ID, float64(value))
+}
+
 func (a *vst3Hosted) HasEditor() bool { return a.inst.HasEditor() }
+
+func (a *vst3Hosted) EditorCanResize() bool { return a.inst.ViewCanResize() }
+
+func (a *vst3Hosted) CheckEditorSize(width, height int) (int, int, bool) {
+	return a.inst.CheckViewSize(width, height)
+}
+
+func (a *vst3Hosted) SetEditorSize(width, height int) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.editorOpen {
+		return nil
+	}
+	if err := a.inst.OnViewSize(width, height); err != nil {
+		return err
+	}
+	a.width, a.height = width, height
+	return nil
+}
 
 func (a *vst3Hosted) EditorRect() (width, height int, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if width, height, ok := a.inst.ViewSize(); ok {
-		a.width, a.height = width, height
+	if currentWidth, currentHeight, valid := a.inst.ViewSize(); valid {
+		a.width, a.height = currentWidth, currentHeight
 	}
 	return a.width, a.height, a.width > 0 && a.height > 0
 }
@@ -397,8 +435,8 @@ func (a *vst3Hosted) OpenEditor(parent uintptr) error {
 		return err
 	}
 	a.editorOpen = true
-	if a.outer != nil {
-		a.outer.sizeWindow(a.width, a.height)
+	if a.callbacks.SizeWindow != nil {
+		a.callbacks.SizeWindow(a.width, a.height)
 	}
 	return nil
 }
@@ -438,12 +476,12 @@ func (a *vst3Hosted) EditorIdle() {
 		}
 		a.width, a.height = width, height
 		if err := a.inst.OnViewSize(width, height); err != nil {
-			if a.outer.debug {
+			if a.debug {
 				a.logger.Printf("VST3 editor rejected resize: %v", err)
 			}
 		}
-		if a.outer != nil {
-			a.outer.sizeWindow(width, height)
+		if a.callbacks.SizeWindow != nil {
+			a.callbacks.SizeWindow(width, height)
 		}
 	}
 }
