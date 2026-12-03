@@ -477,7 +477,10 @@ func runVST3Client(path string, cfg config) error {
 	ctx, stopSignals := ossignal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	opts := vst3host.OpenOptions{PluginID: cfg.pluginID}
+	opts := vst3host.OpenOptions{
+		PluginID:         cfg.pluginID,
+		KeepModuleLoaded: true,
+	}
 	if cfg.debug {
 		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
 	}

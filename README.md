@@ -117,6 +117,12 @@ VST3 のパラメータは正規化値とプラグインの表示値を表示し
 `plugwith-jack-client` から利用できます。エディタの表示は未実装です。
 `plugwith scan` の VST3 対応（バンドルの再帰探索と既定パス）も未実装です。
 
+VST3 モジュールは一度ロードすると、プラグインの `ModuleExit` / `dlclose`
+中に補助スレッドが動いていることによるクラッシュを避けるため、
+`plugwith` の probe 子プロセスと `plugwith-jack-client` ではプロセス終了まで
+保持します。また probe 中は `createView` を呼ばないため、VST3 の `Editor:`
+は常に `no` になります。GUI 対応時にビューのライフサイクルを実装します。
+
 ## CLAP プラグイン
 
 `.clap` 拡張子のプラグインは `plugwith info` で情報を表示できます。

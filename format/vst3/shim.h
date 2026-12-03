@@ -28,7 +28,8 @@ typedef struct pw_vst3_midi_event
  * 1. On failure it stores a malloc'd error message in out_error and returns 0.
  * Both outputs must be freed with free().
  */
-int pw_vst3_probe(const char* path, int debug, char** out_json, char** out_error);
+int pw_vst3_probe(const char* path, int debug, int keep_loaded, int keep_alive,
+                  char** out_json, char** out_error);
 
 /*
  * pw_vst3_instance is an audio-processing instance of one audio module class.
@@ -40,7 +41,7 @@ typedef struct pw_vst3_instance pw_vst3_instance;
 /* Open the audio module class selected by class_id (32 hex digits), or the
  * first audio module class when class_id is NULL or empty. */
 pw_vst3_instance* pw_vst3_instance_open(const char* module_path, const char* class_id,
-                                        int debug, char** out_error);
+                                        int debug, int keep_loaded, char** out_error);
 
 void pw_vst3_instance_close(pw_vst3_instance* instance);
 
@@ -52,6 +53,8 @@ int32_t pw_vst3_instance_audio_inputs(pw_vst3_instance* instance);
 int32_t pw_vst3_instance_audio_outputs(pw_vst3_instance* instance);
 
 /* symbolic_sample_size is 0 for float32 and 1 for float64. */
+int pw_vst3_instance_info(pw_vst3_instance* instance, char** out_json, char** out_error);
+
 int pw_vst3_instance_activate(pw_vst3_instance* instance, double sample_rate,
                               int32_t max_frames, int32_t symbolic_sample_size,
                               char** out_error);

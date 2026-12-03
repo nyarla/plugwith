@@ -11,6 +11,7 @@ package vst3
 import "C"
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -26,6 +27,10 @@ type OpenOptions struct {
 	PluginID string
 	// Debug makes the shim print its progress to stderr.
 	Debug func(string)
+	// KeepModuleLoaded leaves the shared module mapped after Close. This is
+	// useful for hosts that run until the process exits and for plugins
+	// that crash while their module is being unloaded.
+	KeepModuleLoaded bool
 }
 
 // Instance is an open VST3 audio module class. It is created and destroyed on
@@ -54,14 +59,11 @@ type Instance struct {
 
 // Open loads the VST3 module at path and opens the selected audio module
 // class. The class is selected by opts.PluginID; when the module exposes only
-// one audio module class, an empty PluginID selects it.
+// one audio module class, an empty PluginID selects it. Info contains the
+// class and bus information needed for processing; parameter and program
+// lists are collected by Probe instead.
 func Open(path string, opts OpenOptions) (*Instance, error) {
-	infos, err := ProbeWith(path, Options{Debug: opts.Debug})
-	if err != nil {
-		return nil, err
-	}
-	info, err := selectInfo(infos, opts.PluginID)
-	if err != nil {
+	if err := Preflight(path); err != nil {
 		return nil, err
 	}
 	modulePath, err := ModulePath(path)
@@ -73,13 +75,23 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 	if opts.Debug != nil {
 		debug = 1
 	}
-	handle, err := openInstance(modulePath, info.UniqueID, debug)
+	keepLoaded := 0
+	if opts.KeepModuleLoaded {
+		keepLoaded = 1
+	}
+	handle, err := openInstance(modulePath, opts.PluginID, debug, keepLoaded)
 	if err != nil {
 		return nil, err
 	}
+	wire, err := instanceWireInfo(handle)
+	if err != nil {
+		C.pw_vst3_instance_close(handle)
+		return nil, err
+	}
+	info := wire.info(path, modulePath)
 
 	instance := &Instance{
-		Info:       *info,
+		Info:       info,
 		path:       path,
 		modulePath: modulePath,
 		handle:     handle,
@@ -138,7 +150,7 @@ func selectInfo(infos []Info, pluginID string) (*Info, error) {
 		pluginID, strings.Join(ids, ", "))
 }
 
-func openInstance(modulePath, classID string, debug int) (*C.pw_vst3_instance, error) {
+func openInstance(modulePath, classID string, debug, keepLoaded int) (*C.pw_vst3_instance, error) {
 	cpath := C.CString(modulePath)
 	defer C.free(unsafe.Pointer(cpath))
 
@@ -149,7 +161,7 @@ func openInstance(modulePath, classID string, debug int) (*C.pw_vst3_instance, e
 	}
 
 	var outErr *C.char
-	handle := C.pw_vst3_instance_open(cpath, cclass, C.int(debug), &outErr)
+	handle := C.pw_vst3_instance_open(cpath, cclass, C.int(debug), C.int(keepLoaded), &outErr)
 	defer C.free(unsafe.Pointer(outErr))
 	if handle == nil {
 		if outErr != nil {
@@ -158,6 +170,27 @@ func openInstance(modulePath, classID string, debug int) (*C.pw_vst3_instance, e
 		return nil, errors.New("failed to open VST3 instance")
 	}
 	return handle, nil
+}
+
+func instanceWireInfo(handle *C.pw_vst3_instance) (wireInfo, error) {
+	var outJSON, outErr *C.char
+	ok := C.pw_vst3_instance_info(handle, &outJSON, &outErr)
+	defer C.free(unsafe.Pointer(outJSON))
+	defer C.free(unsafe.Pointer(outErr))
+	if ok == 0 {
+		if outErr != nil {
+			return wireInfo{}, errors.New(C.GoString(outErr))
+		}
+		return wireInfo{}, errors.New("failed to read VST3 instance information")
+	}
+	var wire wireInfo
+	if outJSON == nil {
+		return wireInfo{}, errors.New("VST3 instance returned no information")
+	}
+	if err := json.Unmarshal([]byte(C.GoString(outJSON)), &wire); err != nil {
+		return wireInfo{}, fmt.Errorf("invalid VST3 instance information: %w", err)
+	}
+	return wire, nil
 }
 
 // Close deactivates and destroys the instance. It is safe to call more than

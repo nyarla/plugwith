@@ -10,7 +10,11 @@ import (
 )
 
 func (o *options) vst3Options() vst3host.Options {
-	opts := vst3host.Options{}
+	// The CLI probes each plugin in a short-lived child process. Keep both
+	// the module and the probed component alive until that process exits;
+	// some plugins leave helper threads behind which crash while the module
+	// or a controller is being torn down.
+	opts := vst3host.Options{KeepModuleLoaded: true, KeepProbeAlive: true}
 	if o.debug {
 		// The VST3 shim writes its progress to stderr directly; a non-nil
 		// callback only tells it that debugging is enabled.

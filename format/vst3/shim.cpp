@@ -25,12 +25,12 @@
 #include <exception>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/base/ipluginbase.h"
-#include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstattributes.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
@@ -528,76 +528,148 @@ using GetFactoryProc = IPluginFactory* (*)();
 using ModuleEntryProc = bool (*)(void*);
 using ModuleExitProc = bool (*)();
 
+struct SharedModule
+{
+	std::string path;
+	void* handle = nullptr;
+	ModuleEntryProc entry = nullptr;
+	ModuleExitProc exit = nullptr;
+	IPluginFactory* factory = nullptr;
+	int refs = 0;
+	bool entered = false;
+	bool keepLoaded = false;
+};
+
+// The cache is allocated once and never destroyed. VST3 modules are kept
+// mapped until the process exits once a caller asks for it: some plugins
+// (notably ones with GUI or audio helper threads) crash in ModuleExit or
+// dlclose even after every component has been released.
+std::mutex& moduleMutex()
+{
+	static auto* mutex = new std::mutex;
+	return *mutex;
+}
+
+std::map<std::string, SharedModule*>& moduleCache()
+{
+	static auto* cache = new std::map<std::string, SharedModule*>;
+	return *cache;
+}
+
 class Module
 {
 public:
 	~Module() { close(); }
 
-	bool open(const std::string& path, std::string& error)
+	bool open(const std::string& path, bool keepLoaded, std::string& error)
 	{
-		handle_ = dlopen(path.c_str(), RTLD_LAZY | RTLD_LOCAL);
-		if (handle_ == nullptr)
+		std::lock_guard<std::mutex> lock(moduleMutex());
+		auto& cache = moduleCache();
+		auto it = cache.find(path);
+		if (it != cache.end())
+		{
+			shared_ = it->second;
+			shared_->refs++;
+			if (keepLoaded)
+				shared_->keepLoaded = true;
+			keepLoaded_ = keepLoaded;
+			return true;
+		}
+
+		auto* shared = new SharedModule;
+		shared->path = path;
+		shared->handle = dlopen(path.c_str(), RTLD_LAZY | RTLD_LOCAL);
+		if (shared->handle == nullptr)
 		{
 			const char* reason = dlerror();
 			error = "failed to load VST3 module";
 			if (reason != nullptr)
 				error += std::string(": ") + reason;
+			delete shared;
 			return false;
 		}
 
-		auto entry = reinterpret_cast<ModuleEntryProc>(dlsym(handle_, "ModuleEntry"));
-		auto exit = reinterpret_cast<ModuleExitProc>(dlsym(handle_, "ModuleExit"));
-		auto getFactory = reinterpret_cast<GetFactoryProc>(dlsym(handle_, "GetPluginFactory"));
-		if (entry == nullptr || exit == nullptr || getFactory == nullptr)
+		shared->entry = reinterpret_cast<ModuleEntryProc>(dlsym(shared->handle, "ModuleEntry"));
+		shared->exit = reinterpret_cast<ModuleExitProc>(dlsym(shared->handle, "ModuleExit"));
+		auto getFactory = reinterpret_cast<GetFactoryProc>(dlsym(shared->handle, "GetPluginFactory"));
+		if (shared->entry == nullptr || shared->exit == nullptr || getFactory == nullptr)
 		{
 			error = "missing VST3 ModuleEntry, ModuleExit or GetPluginFactory entry point";
+			dlclose(shared->handle);
+			delete shared;
 			return false;
 		}
-		entry_ = entry;
-		exit_ = exit;
-		if (!entry_(handle_))
+
+		if (!shared->entry(shared->handle))
 		{
 			error = "VST3 ModuleEntry failed";
+			dlclose(shared->handle);
+			delete shared;
 			return false;
 		}
-		entered_ = true;
+		shared->entered = true;
 
-		factory_ = getFactory();
-		if (factory_ == nullptr)
+		shared->factory = getFactory();
+		if (shared->factory == nullptr)
 		{
+			shared->exit();
+			dlclose(shared->handle);
+			delete shared;
 			error = "GetPluginFactory returned nullptr";
 			return false;
 		}
+
+		shared->refs = 1;
+		shared->keepLoaded = keepLoaded;
+		cache[path] = shared;
+		shared_ = shared;
+		keepLoaded_ = keepLoaded;
 		return true;
 	}
 
 	void close()
 	{
-		if (factory_ != nullptr)
+		if (shared_ == nullptr)
+			return;
+
+		std::lock_guard<std::mutex> lock(moduleMutex());
+		SharedModule* shared = shared_;
+		shared_ = nullptr;
+		if (shared->refs > 0)
+			shared->refs--;
+		if (keepLoaded_)
+			shared->keepLoaded = true;
+		if (shared->refs > 0 || shared->keepLoaded)
+			return;
+
+		auto& cache = moduleCache();
+		auto it = cache.find(shared->path);
+		if (it != cache.end() && it->second == shared)
+			cache.erase(it);
+
+		if (shared->factory != nullptr)
 		{
-			factory_->release();
-			factory_ = nullptr;
+			shared->factory->release();
+			shared->factory = nullptr;
 		}
-		if (entered_ && exit_ != nullptr)
+		if (shared->entered && shared->exit != nullptr)
 		{
-			exit_();
-			entered_ = false;
+			shared->exit();
+			shared->entered = false;
 		}
-		if (handle_ != nullptr)
+		if (shared->handle != nullptr)
 		{
-			dlclose(handle_);
-			handle_ = nullptr;
+			dlclose(shared->handle);
+			shared->handle = nullptr;
 		}
+		delete shared;
 	}
 
-	IPluginFactory* factory() const { return factory_; }
+	IPluginFactory* factory() const { return shared_ != nullptr ? shared_->factory : nullptr; }
 
 private:
-	void* handle_ = nullptr;
-	ModuleEntryProc entry_ = nullptr;
-	ModuleExitProc exit_ = nullptr;
-	IPluginFactory* factory_ = nullptr;
-	bool entered_ = false;
+	SharedModule* shared_ = nullptr;
+	bool keepLoaded_ = false;
 };
 
 void debugLine(bool debug, const std::string& line)
@@ -755,10 +827,10 @@ void writePrograms(JsonWriter& json, IEditController* controller)
 }
 
 bool describeClass(Module& module, const PClassInfo2& classInfo,
-                   bool debug, JsonWriter& json, std::string& error)
+                   bool debug, bool keepAlive, JsonWriter& json, std::string& error)
 {
-	HostApplication host;
-	HostComponentHandler handler;
+	auto host = std::make_unique<HostApplication>();
+	auto handler = std::make_unique<HostComponentHandler>();
 	IPluginFactory* factory = module.factory();
 
 	IComponent* component = nullptr;
@@ -769,7 +841,7 @@ bool describeClass(Module& module, const PClassInfo2& classInfo,
 		error = "failed to create component instance";
 		return false;
 	}
-	if (component->initialize(static_cast<IHostApplication*>(&host)) != kResultOk)
+	if (component->initialize(static_cast<IHostApplication*>(host.get())) != kResultOk)
 	{
 		component->release();
 		error = "failed to initialize component";
@@ -794,7 +866,7 @@ bool describeClass(Module& module, const PClassInfo2& classInfo,
 			if (factory->createInstance(controllerCID, IEditController_iid,
 			                            reinterpret_cast<void**>(&controller)) != kResultOk)
 				controller = nullptr;
-			if (controller != nullptr && controller->initialize(static_cast<IHostApplication*>(&host)) != kResultOk)
+			if (controller != nullptr && controller->initialize(static_cast<IHostApplication*>(host.get())) != kResultOk)
 			{
 				controller->release();
 				controller = nullptr;
@@ -803,7 +875,7 @@ bool describeClass(Module& module, const PClassInfo2& classInfo,
 	}
 
 	if (controller != nullptr)
-		controller->setComponentHandler(&handler);
+		controller->setComponentHandler(handler.get());
 
 	IConnectionPoint* componentCP = nullptr;
 	IConnectionPoint* controllerCP = nullptr;
@@ -883,19 +955,26 @@ bool describeClass(Module& module, const PClassInfo2& classInfo,
 	{
 		writeParameters(json, controller);
 		writePrograms(json, controller);
-
-		IPlugView* view = controller->createView(ViewType::kEditor);
-		json.key("hasEditor");
-		json.boolean(view != nullptr);
-		if (view != nullptr)
-			view->release();
 	}
-	else
-	{
-		json.key("hasEditor");
-		json.boolean(false);
-	}
+	// Do not call createView() just to discover whether an editor exists.
+	// Some plugins start GUI threads or timers there and crash when the
+	// view is released without a host frame. VST3 GUI support is not
+	// implemented yet, so the probe reports no editor.
+	json.key("hasEditor");
+	json.boolean(false);
 	json.endObject();
+
+	if (keepAlive)
+	{
+		// Short-lived probe processes keep the whole object graph alive
+		// until the process exits. Some plugins leave helper threads behind
+		// which then access a controller or component that was already
+		// destroyed.
+		host.release();
+		handler.release();
+		debugLine(debug, "component kept alive: " + fixedString(classInfo.name, sizeof(classInfo.name)));
+		return true;
+	}
 
 	if (controllerCP != nullptr)
 	{
@@ -919,10 +998,11 @@ bool describeClass(Module& module, const PClassInfo2& classInfo,
 	return true;
 }
 
-bool probe(const std::string& path, bool debug, std::string& output, std::string& error)
+bool probe(const std::string& path, bool debug, bool keepLoaded, bool keepAlive,
+           std::string& output, std::string& error)
 {
 	Module module;
-	if (!module.open(path, error))
+	if (!module.open(path, keepLoaded, error))
 		return false;
 	debugLine(debug, "module loaded: " + path);
 
@@ -950,7 +1030,7 @@ bool probe(const std::string& path, bool debug, std::string& output, std::string
 
 		debugLine(debug, "audio module class: " + fixedString(info.name, sizeof(info.name)));
 		std::string classError;
-		if (!describeClass(module, info, debug, json, classError))
+		if (!describeClass(module, info, debug, keepAlive, json, classError))
 		{
 			if (described == 0)
 				error = classError;
@@ -961,7 +1041,7 @@ bool probe(const std::string& path, bool debug, std::string& output, std::string
 	}
 	json.endArray();
 
-	if (factory2 != nullptr)
+	if (factory2 != nullptr && !keepLoaded)
 		factory2->release();
 
 	if (described == 0)
@@ -1243,10 +1323,11 @@ class Instance
 public:
 	~Instance() { close(); }
 
-	bool open(const std::string& path, const char* classID, bool debug, std::string& error)
+	bool open(const std::string& path, const char* classID, bool debug, bool keepLoaded,
+	          std::string& error)
 	{
 		debug_ = debug;
-		if (!module_.open(path, error))
+		if (!module_.open(path, keepLoaded, error))
 			return false;
 		debugLine(debug_, "module loaded: " + path);
 
@@ -1268,6 +1349,8 @@ public:
 		}
 
 		bool found = false;
+		int32 matches = 0;
+		PClassInfo2 selected = {};
 		const int32 classCount = factory_->countClasses();
 		for (int32 index = 0; index < classCount; index++)
 		{
@@ -1277,20 +1360,38 @@ public:
 				continue;
 			if (std::strcmp(info.category, kVstAudioEffectClass) != 0)
 				continue;
-			if (hasWanted && !sameIID(info.cid, wanted))
+			if (hasWanted)
+			{
+				if (sameIID(info.cid, wanted))
+				{
+					selected = info;
+					found = true;
+					break;
+				}
 				continue;
-			classInfo_ = info;
-			found = true;
-			break;
+			}
+			if (matches == 0)
+				selected = info;
+			matches++;
 		}
 		if (factory2 != nullptr)
 			factory2->release();
-		if (!found)
+		if (hasWanted && !found)
 		{
-			error = hasWanted ? "VST3 audio module class not found"
-			                  : "module exposes no usable audio module classes";
+			error = "VST3 audio module class not found";
 			return false;
 		}
+		if (!hasWanted && matches == 0)
+		{
+			error = "module exposes no usable audio module classes";
+			return false;
+		}
+		if (!hasWanted && matches > 1)
+		{
+			error = "module exposes multiple audio module classes; use a class ID";
+			return false;
+		}
+		classInfo_ = selected;
 
 		if (factory_->createInstance(classInfo_.cid, IComponent_iid,
 		                             reinterpret_cast<void**>(&component_)) != kResultOk ||
@@ -1581,6 +1682,58 @@ public:
 	int32 audioOutputs() const { return totalAudioOutputs_; }
 	bool hasMIDIInput() const { return hasEventInput_; }
 	bool hasMIDIOutput() const { return hasEventOutput_; }
+
+	bool infoJson(std::string& output, std::string& error) const
+	{
+		if (component_ == nullptr)
+		{
+			error = "VST3 instance is not open";
+			return false;
+		}
+
+		JsonWriter json;
+		json.beginObject();
+		json.key("pluginName");
+		json.string(fixedString(classInfo_.name, sizeof(classInfo_.name)));
+		json.key("vendor");
+		json.string(fixedString(classInfo_.vendor, sizeof(classInfo_.vendor)));
+		json.key("version");
+		json.string(fixedString(classInfo_.version, sizeof(classInfo_.version)));
+		json.key("sdkVersion");
+		json.string(fixedString(classInfo_.sdkVersion, sizeof(classInfo_.sdkVersion)));
+		json.key("category");
+		json.string(fixedString(classInfo_.category, sizeof(classInfo_.category)));
+		json.key("subCategories");
+		json.string(fixedString(classInfo_.subCategories, sizeof(classInfo_.subCategories)));
+		json.key("uniqueID");
+		json.string(classIDString(classInfo_.cid));
+		json.key("classFlags");
+		json.number(static_cast<uint32_t>(classInfo_.classFlags));
+		json.key("inputs");
+		json.number(static_cast<int64_t>(totalAudioInputs_));
+		json.key("outputs");
+		json.number(static_cast<int64_t>(totalAudioOutputs_));
+		json.key("midiInputChannels");
+		json.number(static_cast<int64_t>(busChannels(component_, kEvent, kInput)));
+		json.key("midiOutputChannels");
+		json.number(static_cast<int64_t>(busChannels(component_, kEvent, kOutput)));
+		json.key("floatProcessing");
+		json.boolean(floatProcessing_);
+		json.key("doubleProcessing");
+		json.boolean(doubleProcessing_);
+		if (processor_ != nullptr)
+		{
+			json.key("latencySamples");
+			json.number(processor_->getLatencySamples());
+			json.key("tailSamples");
+			json.number(processor_->getTailSamples());
+		}
+		json.key("hasEditor");
+		json.boolean(false);
+		json.endObject();
+		output = json.str();
+		return true;
+	}
 
 private:
 	template <typename T>
@@ -2073,7 +2226,8 @@ private:
 
 } // namespace
 
-extern "C" int pw_vst3_probe(const char* path, int debug, char** out_json, char** out_error)
+extern "C" int pw_vst3_probe(const char* path, int debug, int keep_loaded, int keep_alive,
+                             char** out_json, char** out_error)
 {
 	if (out_json != nullptr)
 		*out_json = nullptr;
@@ -2091,7 +2245,7 @@ extern "C" int pw_vst3_probe(const char* path, int debug, char** out_json, char*
 	{
 		std::string json;
 		std::string error;
-		if (!probe(path, debug != 0, json, error))
+		if (!probe(path, debug != 0, keep_loaded != 0, keep_alive != 0, json, error))
 		{
 			if (out_error != nullptr)
 				*out_error = duplicateString(error);
@@ -2130,7 +2284,7 @@ void setError(char** out_error, const std::string& message)
 } // namespace
 
 extern "C" pw_vst3_instance* pw_vst3_instance_open(const char* module_path, const char* class_id,
-                                                   int debug, char** out_error)
+                                                   int debug, int keep_loaded, char** out_error)
 {
 	if (out_error != nullptr)
 		*out_error = nullptr;
@@ -2144,7 +2298,7 @@ extern "C" pw_vst3_instance* pw_vst3_instance_open(const char* module_path, cons
 	{
 		auto instance = std::make_unique<pw_vst3_instance>();
 		std::string error;
-		if (!instance->impl.open(module_path, class_id, debug != 0, error))
+		if (!instance->impl.open(module_path, class_id, debug != 0, keep_loaded != 0, error))
 		{
 			setError(out_error, error.empty() ? "failed to open VST3 instance" : error);
 			return nullptr;
@@ -2196,6 +2350,43 @@ extern "C" int32_t pw_vst3_instance_audio_inputs(pw_vst3_instance* instance)
 extern "C" int32_t pw_vst3_instance_audio_outputs(pw_vst3_instance* instance)
 {
 	return instance != nullptr ? instance->impl.audioOutputs() : 0;
+}
+
+extern "C" int pw_vst3_instance_info(pw_vst3_instance* instance, char** out_json, char** out_error)
+{
+	if (out_json != nullptr)
+		*out_json = nullptr;
+	if (out_error != nullptr)
+		*out_error = nullptr;
+	if (instance == nullptr)
+	{
+		setError(out_error, "invalid VST3 instance");
+		return 0;
+	}
+
+	try
+	{
+		std::string json;
+		std::string error;
+		if (!instance->impl.infoJson(json, error))
+		{
+			setError(out_error, error);
+			return 0;
+		}
+		if (out_json != nullptr)
+			*out_json = duplicateString(json);
+		return 1;
+	}
+	catch (const std::exception& e)
+	{
+		setError(out_error, std::string("VST3 instance info failed: ") + e.what());
+		return 0;
+	}
+	catch (...)
+	{
+		setError(out_error, "VST3 instance info failed with an unknown exception");
+		return 0;
+	}
 }
 
 extern "C" int pw_vst3_instance_activate(pw_vst3_instance* instance, double sample_rate,

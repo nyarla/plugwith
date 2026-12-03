@@ -37,6 +37,16 @@ type Options struct {
 	// Debug prints the shim's progress to stderr. It is meant for
 	// troubleshooting misbehaving plugins.
 	Debug func(string)
+	// KeepModuleLoaded leaves the shared module mapped after the probe.
+	// This is intended for short-lived probe processes and for hosts that
+	// keep plugins loaded until they exit. Some VST3 plugins crash in
+	// ModuleExit or dlclose while their helper threads are still running.
+	KeepModuleLoaded bool
+	// KeepProbeAlive skips terminating and releasing the probed component,
+	// controller and connection points. It implies KeepModuleLoaded. It is
+	// intended for short-lived probe processes where plugins may leave
+	// helper threads behind.
+	KeepProbeAlive bool
 }
 
 // Probe loads the VST3 bundle or module at path and returns the audio module
@@ -66,7 +76,18 @@ func ProbeWith(path string, opts Options) ([]Info, error) {
 	if opts.Debug != nil {
 		debug = 1
 	}
-	wire, err := probeModule(modulePath, debug)
+	keepAlive := 0
+	if opts.KeepProbeAlive {
+		keepAlive = 1
+	}
+	keepLoaded := 0
+	// Keeping the probed objects alive requires the module to stay mapped;
+	// otherwise the objects and their helper threads would outlive their
+	// code.
+	if opts.KeepModuleLoaded || opts.KeepProbeAlive {
+		keepLoaded = 1
+	}
+	wire, err := probeModule(modulePath, debug, keepLoaded, keepAlive)
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +102,12 @@ func ProbeWith(path string, opts Options) ([]Info, error) {
 	return infos, nil
 }
 
-func probeModule(path string, debug int) ([]wireInfo, error) {
+func probeModule(path string, debug, keepLoaded, keepAlive int) ([]wireInfo, error) {
 	cpath := C.CString(path)
 	defer C.free(unsafe.Pointer(cpath))
 
 	var outJSON, outErr *C.char
-	ok := C.pw_vst3_probe(cpath, C.int(debug), &outJSON, &outErr)
+	ok := C.pw_vst3_probe(cpath, C.int(debug), C.int(keepLoaded), C.int(keepAlive), &outJSON, &outErr)
 	defer C.free(unsafe.Pointer(outJSON))
 	defer C.free(unsafe.Pointer(outErr))
 

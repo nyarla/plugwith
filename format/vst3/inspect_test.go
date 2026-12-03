@@ -341,3 +341,36 @@ func TestSelectInfo(t *testing.T) {
 		t.Fatal("selectInfo accepted an unknown ID")
 	}
 }
+
+func TestKeepModuleLoaded(t *testing.T) {
+	bundle := buildBundle(t, buildModule(t))
+
+	infos, err := ProbeWith(bundle, Options{KeepModuleLoaded: true})
+	if err != nil {
+		t.Fatalf("ProbeWith: %v", err)
+	}
+	if len(infos) != 1 {
+		t.Fatalf("ProbeWith returned %d plugins, want 1", len(infos))
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	inst, err := Open(bundle, OpenOptions{KeepModuleLoaded: true})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := inst.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestProbeKeepProbeAlive(t *testing.T) {
+	bundle := buildBundle(t, buildModule(t))
+	infos, err := ProbeWith(bundle, Options{KeepProbeAlive: true})
+	if err != nil {
+		t.Fatalf("ProbeWith: %v", err)
+	}
+	if len(infos) != 1 || infos[0].PluginName != "Gain" {
+		t.Fatalf("ProbeWith = %+v", infos)
+	}
+}
