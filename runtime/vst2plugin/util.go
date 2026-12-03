@@ -102,3 +102,28 @@ func vst2Category(kind host.Kind) int32 {
 		return int32(vst2.PluginCategoryUnknown)
 	}
 }
+
+func midiMessageLength(status byte) int {
+	switch {
+	case status >= 0xF8:
+		return 1
+	case status == 0xF6 || status == 0xF7 || status == 0xF9 || status == 0xFD:
+		return 1
+	case status == 0xF1 || status == 0xF3:
+		return 2
+	case status == 0xF2:
+		return 3
+	case status >= 0xF0:
+		return 1
+	case status >= 0xE0:
+		return 3
+	case status >= 0xD0:
+		return 2
+	case status >= 0xC0:
+		return 2
+	case status >= 0x80:
+		return 3
+	default:
+		return 0
+	}
+}

@@ -1,14 +1,27 @@
-package vst2plugin
+package pluginhost
 
 import (
 	"fmt"
 	"log"
+	"strconv"
 	"sync"
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"pipelined.dev/audio/vst2"
 	"pipelined.dev/signal"
+)
+
+// VST2 plugin opcodes used by the inner plugin adapter.
+const (
+	opEditGetRect    int32 = 13
+	opEditOpen       int32 = 14
+	opEditClose      int32 = 15
+	opEditIdle       int32 = 19
+	opGetChunk       int32 = 23
+	opSetChunk       int32 = 24
+	opProcessEvents  int32 = 25
+	opCanBeAutomated int32 = 26
 )
 
 type vst2Mode int
@@ -18,12 +31,12 @@ const (
 	vst2ModeDouble
 )
 
-// vst2Hosted adapts format/vst2.Instance to the hosted interface.
+// vst2Hosted adapts format/vst2.Instance to the Hosted interface.
 type vst2Hosted struct {
-	inst   *vst2host.Instance
-	info   *vst2host.Info
-	outer  *Plugin
-	logger *log.Logger
+	inst      *vst2host.Instance
+	info      *vst2host.Info
+	callbacks Callbacks
+	logger    *log.Logger
 
 	mode        vst2Mode
 	inChannels  int
@@ -40,14 +53,18 @@ type vst2Hosted struct {
 	output   []MIDIEvent
 }
 
-func openVST2Hosted(path string, opts openOptions, outer *Plugin) (*vst2Hosted, error) {
-	a := &vst2Hosted{outer: outer, logger: outer.logger}
-	hostOpts := vst2host.Options{
-		SampleRate: signal.Frequency(opts.sampleRate),
-		BufferSize: opts.blockSize,
+func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
+	logger := opts.Logger
+	if logger == nil {
+		logger = log.Default()
 	}
-	if opts.debug != nil {
-		hostOpts.Debug = opts.debug
+	a := &vst2Hosted{logger: logger, callbacks: opts.Callbacks}
+	hostOpts := vst2host.Options{
+		SampleRate: signal.Frequency(opts.SampleRate),
+		BufferSize: opts.BlockSize,
+	}
+	if opts.Debug != nil {
+		hostOpts.Debug = opts.Debug
 	}
 	hostOpts.ConfigureHost = func(h *vst2host.Host) {
 		// Be permissive while the plugin is opened: many plugins ask
@@ -56,44 +73,44 @@ func openVST2Hosted(path string, opts openOptions, outer *Plugin) (*vst2Hosted, 
 		h.SendEvents = true
 		h.ReceiveEvents = true
 		h.TimeInfoFunc = func(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
-			if a.outer == nil {
+			if a.callbacks.TimeInfo == nil {
 				return nil
 			}
-			return a.outer.timeInfo(flags)
+			return a.callbacks.TimeInfo(flags)
 		}
 		h.Automate = func(index int32, value float32) {
-			if a.outer != nil {
-				a.outer.automate(index, value)
+			if a.callbacks.Automate != nil {
+				a.callbacks.Automate(index, value)
 			}
 		}
 		h.BeginEdit = func(index int32) {
-			if a.outer != nil {
-				a.outer.beginEdit(index)
+			if a.callbacks.BeginEdit != nil {
+				a.callbacks.BeginEdit(index)
 			}
 		}
 		h.EndEdit = func(index int32) {
-			if a.outer != nil {
-				a.outer.endEdit(index)
+			if a.callbacks.EndEdit != nil {
+				a.callbacks.EndEdit(index)
 			}
 		}
 		h.UpdateDisplay = func() {
-			if a.outer != nil {
-				a.outer.updateDisplay()
+			if a.callbacks.UpdateDisplay != nil {
+				a.callbacks.UpdateDisplay()
 			}
 		}
 		h.NeedIdle = func() {
-			if a.outer != nil {
-				a.outer.needIdle()
+			if a.callbacks.NeedIdle != nil {
+				a.callbacks.NeedIdle()
 			}
 		}
 		h.Idle = func() {
-			if a.outer != nil {
-				a.outer.hostIdle()
+			if a.callbacks.Idle != nil {
+				a.callbacks.Idle()
 			}
 		}
 		h.SizeWindow = func(width, height int) {
-			if a.outer != nil {
-				a.outer.sizeWindow(width, height)
+			if a.callbacks.SizeWindow != nil {
+				a.callbacks.SizeWindow(width, height)
 			}
 		}
 		h.ProcessEvents = a.receiveEvents
@@ -132,6 +149,10 @@ func openVST2Hosted(path string, opts openOptions, outer *Plugin) (*vst2Hosted, 
 	return a, nil
 }
 
+func (a *vst2Hosted) SetCallbacks(callbacks Callbacks) {
+	a.callbacks = callbacks
+}
+
 func (a *vst2Hosted) Describe() Description {
 	info := a.info
 	name := info.PluginName
@@ -144,6 +165,7 @@ func (a *vst2Hosted) Describe() Description {
 		Vendor:       info.Vendor,
 		Product:      product,
 		Version:      info.VendorVersion,
+		VersionText:  strconv.Itoa(int(info.VendorVersion)),
 		UniqueID:     info.UniqueIDValue,
 		Category:     int32(info.Category),
 		Inputs:       a.inChannels,
@@ -375,8 +397,8 @@ func (a *vst2Hosted) ensureFloat(frames int) {
 		return
 	}
 	a.freeFloat()
-	a.inFloat = vst2.NewFloatBuffer(maxInt(1, a.inChannels), frames)
-	a.outFloat = vst2.NewFloatBuffer(maxInt(1, a.outChannels), frames)
+	a.inFloat = vst2.NewFloatBuffer(MaxInt(1, a.inChannels), frames)
+	a.outFloat = vst2.NewFloatBuffer(MaxInt(1, a.outChannels), frames)
 	a.capacity = frames
 	a.hasFloat = true
 }
@@ -391,8 +413,8 @@ func (a *vst2Hosted) ensureDouble(frames int) {
 		return
 	}
 	a.freeDouble()
-	a.inDouble = vst2.NewDoubleBuffer(maxInt(1, a.inChannels), frames)
-	a.outDouble = vst2.NewDoubleBuffer(maxInt(1, a.outChannels), frames)
+	a.inDouble = vst2.NewDoubleBuffer(MaxInt(1, a.inChannels), frames)
+	a.outDouble = vst2.NewDoubleBuffer(MaxInt(1, a.outChannels), frames)
 	a.capacity = frames
 	a.hasDouble = true
 }
@@ -421,7 +443,7 @@ func (a *vst2Hosted) clearFloatOutputs() {
 	if !a.hasFloat {
 		return
 	}
-	for ch := 0; ch < maxInt(1, a.outChannels); ch++ {
+	for ch := 0; ch < MaxInt(1, a.outChannels); ch++ {
 		clear(a.outFloat.Channel(ch))
 	}
 }
@@ -430,13 +452,13 @@ func (a *vst2Hosted) clearDoubleOutputs() {
 	if !a.hasDouble {
 		return
 	}
-	for ch := 0; ch < maxInt(1, a.outChannels); ch++ {
+	for ch := 0; ch < MaxInt(1, a.outChannels); ch++ {
 		clear(a.outDouble.Channel(ch))
 	}
 }
 
 func (a *vst2Hosted) copyFloatInputs(frames int, inputs [][]float32) {
-	for ch := 0; ch < maxInt(1, a.inChannels); ch++ {
+	for ch := 0; ch < MaxInt(1, a.inChannels); ch++ {
 		dst := a.inFloat.Channel(ch)
 		if ch < len(inputs) && len(inputs[ch]) >= frames {
 			copy(dst, inputs[ch][:frames])
@@ -447,7 +469,7 @@ func (a *vst2Hosted) copyFloatInputs(frames int, inputs [][]float32) {
 }
 
 func (a *vst2Hosted) copyDoubleInputs(frames int, inputs [][]float64) {
-	for ch := 0; ch < maxInt(1, a.inChannels); ch++ {
+	for ch := 0; ch < MaxInt(1, a.inChannels); ch++ {
 		dst := a.inDouble.Channel(ch)
 		if ch < len(inputs) && len(inputs[ch]) >= frames {
 			copy(dst, inputs[ch][:frames])
@@ -553,6 +575,25 @@ func (a *vst2Hosted) takeOutput() []MIDIEvent {
 	return out
 }
 
+func (a *vst2Hosted) ParamDisplayAt(index int, value float32) string {
+	return a.ParamDisplay(index)
+}
+
+func (a *vst2Hosted) EditorCanResize() bool { return false }
+
+func (a *vst2Hosted) CheckEditorSize(width, height int) (int, int, bool) {
+	return width, height, width > 0 && height > 0
+}
+
+func (a *vst2Hosted) SetEditorSize(width, height int) error {
+	if width <= 0 || height <= 0 {
+		return fmt.Errorf("invalid VST2 editor size")
+	}
+	// A VST2 editor follows the parent X11 window by itself. There is no
+	// plugin-side size callback to forward.
+	return nil
+}
+
 func (a *vst2Hosted) HasEditor() bool { return a.info.HasEditor }
 
 type vst2Rect struct {
@@ -586,15 +627,10 @@ func (a *vst2Hosted) Close() error {
 }
 
 func (a *vst2Hosted) forwardHost(op vst2.HostOpcode, index int32, value int64, ptr unsafe.Pointer, opt float32) (int64, bool) {
-	if a.outer == nil {
+	if a.callbacks.ForwardHost == nil {
 		return 0, false
 	}
-	switch int32(op) {
-	case hostGetInputLatency, hostGetOutputLatency, hostCurrentID, hostGetDirectory,
-		hostGetLanguage, hostGetAutomationState, hostVendorSpecific:
-		return a.outer.audioMaster(int32(op), index, value, ptr, opt), true
-	}
-	return 0, false
+	return a.callbacks.ForwardHost(op, index, value, ptr, opt)
 }
 
 func midiBytes(event *vst2.MIDIEvent) []byte {

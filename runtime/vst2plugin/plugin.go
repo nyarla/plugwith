@@ -14,6 +14,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/nyarla/plugwith/runtime/pluginhost"
 	"pipelined.dev/audio/vst2"
 )
 
@@ -90,7 +91,7 @@ func createPlugin(audioMaster uintptr) unsafe.Pointer {
 	plugin, err := openHosted(cfg, opts, p)
 	if err != nil {
 		logger.Printf("cannot load %s: %v", cfg.Plugin, err)
-		plugin = newNullHosted("plugwith-vst2 (load failed)")
+		plugin = pluginhost.NewNull("plugwith-vst2 (load failed)")
 	}
 	p.host = plugin
 	p.refreshIdentity()
@@ -295,7 +296,7 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 		if index < 0 || int(index) >= p.host.NumParams() {
 			return 0
 		}
-		p.host.ParamInfo(int(index)).fillProperties(ptr)
+		fillParameterProperties(p.host.ParamInfo(int(index)), ptr)
 		return 1
 	case opGetVstVersion:
 		return 2400

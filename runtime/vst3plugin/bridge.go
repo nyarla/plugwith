@@ -1,0 +1,1474 @@
+package vst3plugin
+
+/*
+#cgo CXXFLAGS: -std=c++17 -I${SRCDIR}/../../include/vst3
+#cgo LDFLAGS: -lstdc++ -ldl
+
+#include <stdlib.h>
+
+#include "shim.h"
+*/
+import "C"
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"unsafe"
+
+	"github.com/nyarla/plugwith/runtime/pluginhost"
+)
+
+// Link makes sure the package and its C++ shim are linked into a c-shared
+// library. The command package calls it from init.
+func Link() {
+	C.pw_vst3_link()
+}
+
+// getenv reads the process environment through libc instead of the Go
+// runtime's cached environment. A Go c-shared library loaded into an already
+// running Go process can otherwise miss variables changed by os.Setenv in the
+// host. It also matches what non-Go VST3 hosts observe.
+func getenv(name string) string {
+	cname := C.CString(name)
+	defer C.free(unsafe.Pointer(cname))
+	value := C.getenv(cname)
+	if value == nil {
+		return ""
+	}
+	return C.GoString(value)
+}
+
+func selfPath() (string, bool) {
+	buf := make([]byte, 4096)
+	if C.pw_vst3_self_path((*C.char)(unsafe.Pointer(&buf[0])), C.uint32_t(len(buf))) == 0 {
+		return "", false
+	}
+	for index, c := range buf {
+		if c == 0 {
+			return string(buf[:index]), true
+		}
+	}
+	return string(buf), true
+}
+
+// bridgeRegistry owns the Go-side state behind the opaque ids passed to
+// shim.cpp. cgo calls can not carry Go pointers, so the C++ component and
+// controller only hold uint64 ids.
+var bridgeRegistry = struct {
+	sync.Mutex
+	next  uint64
+	items map[uint64]*Bridge
+}{
+	next:  1,
+	items: make(map[uint64]*Bridge),
+}
+
+type editEvent struct {
+	kind  int32
+	param int32
+	value float32
+}
+
+const (
+	editAutomate int32 = iota + 1
+	editBeginEdit
+	editEndEdit
+	editUpdateDisplay
+)
+
+// Bridge is one wrapped plugin instance. A VST3 component and its edit
+// controller share a Bridge after the host connects their IConnectionPoints.
+type Bridge struct {
+	id     uint64
+	logger *log.Logger
+	debug  bool
+
+	mu          sync.Mutex
+	editMu      sync.Mutex
+	cfg         config
+	host        pluginhost.Hosted
+	initialized bool
+	closed      bool
+	refs        int
+	sampleRate  float64
+	blockSize   int
+	active      bool
+	editorOpen  bool
+	width       int
+	height      int
+	lastEvents  []pluginhost.MIDIEvent
+
+	pendingResize bool
+	resizeWidth   int
+	resizeHeight  int
+	edits         []editEvent
+}
+
+func newBridge() uint64 {
+	logger := newLogger()
+	b := &Bridge{
+		logger:     logger,
+		debug:      debugEnabled(),
+		cfg:        loadConfig(logger),
+		sampleRate: 44100,
+		blockSize:  512,
+		width:      320,
+		height:     240,
+	}
+	bridgeRegistry.Lock()
+	id := bridgeRegistry.next
+	bridgeRegistry.next++
+	b.id = id
+	b.refs = 1
+	bridgeRegistry.items[id] = b
+	bridgeRegistry.Unlock()
+	return id
+}
+
+func lookupBridge(id uint64) *Bridge {
+	bridgeRegistry.Lock()
+	defer bridgeRegistry.Unlock()
+	return bridgeRegistry.items[id]
+}
+
+func retainBridge(id uint64) *Bridge {
+	bridgeRegistry.Lock()
+	defer bridgeRegistry.Unlock()
+	b := bridgeRegistry.items[id]
+	if b == nil {
+		return nil
+	}
+	b.refs++
+	return b
+}
+
+func releaseBridge(id uint64) {
+	bridgeRegistry.Lock()
+	b := bridgeRegistry.items[id]
+	if b == nil {
+		bridgeRegistry.Unlock()
+		return
+	}
+	b.refs--
+	if b.refs > 0 {
+		bridgeRegistry.Unlock()
+		return
+	}
+	delete(bridgeRegistry.items, id)
+	bridgeRegistry.Unlock()
+	b.Close()
+}
+
+func (b *Bridge) debugf(format string, args ...any) {
+	if b.debug {
+		b.logger.Printf(format, args...)
+	}
+}
+
+func (b *Bridge) callbacks() pluginhost.Callbacks {
+	return pluginhost.Callbacks{
+		Automate: func(index int32, value float32) {
+			b.queueEdit(editAutomate, index, value)
+		},
+		BeginEdit: func(index int32) {
+			b.queueEdit(editBeginEdit, index, 0)
+		},
+		EndEdit: func(index int32) {
+			b.queueEdit(editEndEdit, index, 0)
+		},
+		UpdateDisplay: func() {
+			b.queueEdit(editUpdateDisplay, 0, 0)
+		},
+		SizeWindow: func(width, height int) {
+			b.queueResize(width, height)
+		},
+	}
+}
+
+func (b *Bridge) ensureHostLocked() {
+	if b.host != nil {
+		return
+	}
+	if host := takeTemplateHost(b.cfg); host != nil {
+		host.SetCallbacks(b.callbacks())
+		b.host = host
+		if width, height, ok := b.host.EditorRect(); ok {
+			b.width, b.height = width, height
+		}
+		return
+	}
+	opts := pluginhost.OpenOptions{
+		SampleRate: b.sampleRate,
+		BlockSize:  b.blockSize,
+		Logger:     b.logger,
+		Callbacks:  b.callbacks(),
+	}
+	if b.debug {
+		opts.Debug = func(line string) { b.logger.Printf("debug: %s", line) }
+	}
+	if b.cfg.Plugin == "" {
+		b.host = pluginhost.NewNull("plugwith-vst3 (unconfigured)")
+	} else {
+		host, err := pluginhost.Open(b.cfg, opts)
+		if err != nil {
+			b.logger.Printf("cannot load %s: %v", b.cfg.Plugin, err)
+			host = pluginhost.NewNull("plugwith-vst3 (load failed)")
+		}
+		b.host = host
+	}
+	if width, height, ok := b.host.EditorRect(); ok {
+		b.width, b.height = width, height
+	}
+}
+
+func (b *Bridge) queueEdit(kind, param int32, value float32) {
+	b.editMu.Lock()
+	defer b.editMu.Unlock()
+	if len(b.edits) > 4096 {
+		return
+	}
+	b.edits = append(b.edits, editEvent{kind: kind, param: param, value: value})
+}
+
+func (b *Bridge) queueResize(width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	b.editMu.Lock()
+	defer b.editMu.Unlock()
+	b.pendingResize = true
+	b.resizeWidth = width
+	b.resizeHeight = height
+}
+
+func (b *Bridge) takeEdit() (editEvent, bool) {
+	b.editMu.Lock()
+	defer b.editMu.Unlock()
+	if len(b.edits) == 0 {
+		return editEvent{}, false
+	}
+	event := b.edits[0]
+	copy(b.edits, b.edits[1:])
+	b.edits = b.edits[:len(b.edits)-1]
+	return event, true
+}
+
+func (b *Bridge) takeResize() (int, int, bool) {
+	b.editMu.Lock()
+	defer b.editMu.Unlock()
+	if !b.pendingResize {
+		return 0, 0, false
+	}
+	b.pendingResize = false
+	return b.resizeWidth, b.resizeHeight, true
+}
+
+func (b *Bridge) Initialize() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return false
+	}
+	b.ensureHostLocked()
+	b.initialized = true
+	return b.host != nil
+}
+
+func (b *Bridge) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.host == nil {
+		return
+	}
+	if b.editorOpen {
+		b.host.CloseEditor()
+		b.editorOpen = false
+	}
+	if b.active {
+		b.host.Suspend()
+		b.active = false
+	}
+	if err := b.host.Close(); err != nil {
+		b.logger.Printf("%v", err)
+	}
+	b.host = nil
+}
+
+func (b *Bridge) SetSampleRate(rate float64) {
+	if rate <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	b.sampleRate = rate
+	if b.host != nil {
+		b.host.SetSampleRate(rate)
+	}
+}
+
+func (b *Bridge) SetBlockSize(frames int) {
+	if frames <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	b.blockSize = frames
+	if b.host != nil {
+		b.host.SetBlockSize(frames)
+	}
+}
+
+func (b *Bridge) SetActive(state bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return false
+	}
+	b.ensureHostLocked()
+	if b.host == nil || state == b.active {
+		return b.host != nil
+	}
+	if state {
+		if err := b.host.Resume(); err != nil {
+			b.logger.Printf("cannot activate plugin: %v", err)
+			return false
+		}
+		b.active = true
+	} else {
+		b.host.Suspend()
+		b.active = false
+	}
+	return true
+}
+
+func (b *Bridge) SetProcessing(state bool) bool {
+	// Activation is driven by IComponent::setActive; VST3 hosts normally
+	// call setActive(true) before setProcessing(true).
+	return !b.closed
+}
+
+func (b *Bridge) AudioInputs() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0
+	}
+	return b.host.Describe().Inputs
+}
+
+func (b *Bridge) AudioOutputs() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0
+	}
+	return b.host.Describe().Outputs
+}
+
+func (b *Bridge) CanReceiveMIDI() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	return b.host != nil && b.host.CanReceiveMIDI()
+}
+
+func (b *Bridge) CanSendMIDI() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	return b.host != nil && b.host.CanSendMIDI()
+}
+
+func (b *Bridge) ParamCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0
+	}
+	count := b.host.NumParams()
+	if count > 4096 {
+		count = 4096
+	}
+	return count
+}
+
+func (b *Bridge) ParamInfo(index int) (pluginhost.ParamInfo, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil || index < 0 || index >= b.host.NumParams() {
+		return pluginhost.ParamInfo{}, false
+	}
+	return b.host.ParamInfo(index), true
+}
+
+func (b *Bridge) ParamValue(index int) float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil || index < 0 || index >= b.host.NumParams() {
+		return 0
+	}
+	return float64(b.host.ParamValue(index))
+}
+
+func (b *Bridge) SetParamValue(index int, value float64) {
+	if value < 0 {
+		value = 0
+	}
+	if value > 1 {
+		value = 1
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil || index < 0 || index >= b.host.NumParams() {
+		return
+	}
+	b.host.SetParamValue(index, float32(value))
+}
+
+func (b *Bridge) ParamDisplay(index int, value float64) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil || index < 0 || index >= b.host.NumParams() {
+		return ""
+	}
+	if value < 0 {
+		value = 0
+	}
+	if value > 1 {
+		value = 1
+	}
+	return b.host.ParamDisplayAt(index, float32(value))
+}
+
+func (b *Bridge) CanAutomate(index int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil || index < 0 || index >= b.host.NumParams() {
+		return false
+	}
+	return b.host.CanAutomate(index)
+}
+
+func (b *Bridge) ProgramCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0
+	}
+	count := b.host.NumPrograms()
+	if count < 0 {
+		return 0
+	}
+	if count > 4096 {
+		count = 4096
+	}
+	return count
+}
+
+func (b *Bridge) Program() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0
+	}
+	return b.host.Program()
+}
+
+func (b *Bridge) SetProgram(index int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host != nil {
+		b.host.SetProgram(index)
+	}
+}
+
+func (b *Bridge) ProgramName(index int) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil || index < 0 || index >= b.host.NumPrograms() {
+		return ""
+	}
+	return b.host.ProgramName(index)
+}
+
+func (b *Bridge) CurrentProgramName() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return ""
+	}
+	return b.host.CurrentProgramName()
+}
+
+func (b *Bridge) GetState() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	state := wrapperState{
+		Config:   b.cfg,
+		HasInner: true,
+	}
+	if b.host != nil {
+		state.InnerChunk = b.host.GetChunk(false)
+		if len(state.InnerChunk) > maxStateChunk {
+			b.logger.Printf("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
+			state.InnerChunk = nil
+			state.HasInner = false
+		}
+	}
+	count := 0
+	if b.host != nil {
+		count = b.host.NumParams()
+	}
+	if count > maxStateParams {
+		count = maxStateParams
+	}
+	state.Params = make([]stateParam, 0, count)
+	for index := 0; index < count; index++ {
+		info := b.host.ParamInfo(index)
+		state.Params = append(state.Params, stateParam{
+			ID:    info.ID,
+			Index: uint32(index),
+			Value: b.host.ParamValue(index),
+		})
+	}
+	return encodeWrapperState(state)
+}
+
+func (b *Bridge) SetState(data []byte) bool {
+	state, err := decodeWrapperState(data)
+	if err != nil {
+		b.logger.Printf("cannot restore wrapper state: %v", err)
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return false
+	}
+	if state.Config.Name != "" {
+		b.cfg.Name = state.Config.Name
+	}
+	if state.Config.Vendor != "" {
+		b.cfg.Vendor = state.Config.Vendor
+	}
+	if state.Config.Product != "" {
+		b.cfg.Product = state.Config.Product
+	}
+	newCfg := b.cfg
+	if state.Config.Plugin != "" {
+		newCfg.Plugin = state.Config.Plugin
+		newCfg.PluginID = state.Config.PluginID
+	}
+	if b.host != nil && (newCfg.Plugin != b.cfg.Plugin || newCfg.PluginID != b.cfg.PluginID) {
+		wasActive := b.active
+		if b.editorOpen {
+			b.host.CloseEditor()
+			b.editorOpen = false
+		}
+		if b.active {
+			b.host.Suspend()
+			b.active = false
+		}
+		_ = b.host.Close()
+		b.host = nil
+		b.cfg = newCfg
+		b.ensureHostLocked()
+		if wasActive && b.host != nil {
+			if err := b.host.Resume(); err != nil {
+				b.logger.Printf("cannot reactivate plugin: %v", err)
+			} else {
+				b.active = true
+			}
+		}
+	} else {
+		b.cfg = newCfg
+	}
+	b.ensureHostLocked()
+	for _, param := range state.Params {
+		if b.host != nil && int(param.Index) < b.host.NumParams() {
+			b.host.SetParamValue(int(param.Index), param.Value)
+		}
+	}
+	if state.HasInner && len(state.InnerChunk) > 0 && b.host != nil {
+		if err := b.host.SetChunk(state.InnerChunk, false); err != nil {
+			b.logger.Printf("cannot restore inner plugin state: %v", err)
+			return false
+		}
+	}
+	return true
+}
+
+func (b *Bridge) HasEditor() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	return b.host != nil && b.host.HasEditor()
+}
+
+func (b *Bridge) OpenEditor(parent uintptr) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil || b.editorOpen {
+		return b.host != nil
+	}
+	if err := b.host.OpenEditor(parent); err != nil {
+		b.logger.Printf("cannot open editor: %v", err)
+		return false
+	}
+	b.editorOpen = true
+	if width, height, ok := b.host.EditorRect(); ok {
+		b.width, b.height = width, height
+	}
+	return true
+}
+
+func (b *Bridge) CloseEditor() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.host != nil && b.editorOpen {
+		b.host.CloseEditor()
+		b.editorOpen = false
+	}
+}
+
+func (b *Bridge) EditorIdle() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.host != nil {
+		b.host.EditorIdle()
+	}
+}
+
+func (b *Bridge) EditorSize() (int, int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0, 0, false
+	}
+	if width, height, ok := b.host.EditorRect(); ok {
+		b.width, b.height = width, height
+	}
+	return b.width, b.height, b.width > 0 && b.height > 0
+}
+
+func (b *Bridge) EditorCanResize() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	return b.host != nil && b.host.EditorCanResize()
+}
+
+func (b *Bridge) CheckEditorSize(width, height int) (int, int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0, 0, false
+	}
+	return b.host.CheckEditorSize(width, height)
+}
+
+func (b *Bridge) SetEditorSize(width, height int) bool {
+	if width <= 0 || height <= 0 {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return false
+	}
+	if err := b.host.SetEditorSize(width, height); err != nil {
+		b.logger.Printf("cannot resize editor: %v", err)
+		return false
+	}
+	b.width, b.height = width, height
+	return true
+}
+
+func (b *Bridge) processFloatLocked(frames int, inputs, outputs [][]float32, events []pluginhost.MIDIEvent) bool {
+	b.ensureHostLocked()
+	if b.host == nil {
+		return false
+	}
+	if !b.active {
+		clearFloatOutputs(frames, outputs)
+		b.lastEvents = nil
+		return true
+	}
+	out, err := b.host.ProcessFloat(frames, inputs, outputs, events)
+	if err != nil {
+		b.logger.Printf("audio process failed: %v", err)
+		b.lastEvents = nil
+		return false
+	}
+	b.lastEvents = out
+	return true
+}
+
+func (b *Bridge) processDoubleLocked(frames int, inputs, outputs [][]float64, events []pluginhost.MIDIEvent) bool {
+	b.ensureHostLocked()
+	if b.host == nil {
+		return false
+	}
+	if !b.active {
+		clearDoubleOutputs(frames, outputs)
+		b.lastEvents = nil
+		return true
+	}
+	out, err := b.host.ProcessDouble(frames, inputs, outputs, events)
+	if err != nil {
+		b.logger.Printf("audio process failed: %v", err)
+		b.lastEvents = nil
+		return false
+	}
+	b.lastEvents = out
+	return true
+}
+
+func clearFloatOutputs(frames int, outputs [][]float32) {
+	for ch := range outputs {
+		n := frames
+		if n > len(outputs[ch]) {
+			n = len(outputs[ch])
+		}
+		clear(outputs[ch][:n])
+	}
+}
+
+func clearDoubleOutputs(frames int, outputs [][]float64) {
+	for ch := range outputs {
+		n := frames
+		if n > len(outputs[ch]) {
+			n = len(outputs[ch])
+		}
+		clear(outputs[ch][:n])
+	}
+}
+
+func cFloatChannels(ptrs **C.float, count, frames int) [][]float32 {
+	if count <= 0 || frames <= 0 {
+		return nil
+	}
+	out := make([][]float32, count)
+	if ptrs == nil {
+		for ch := range out {
+			out[ch] = make([]float32, frames)
+		}
+		return out
+	}
+	values := unsafe.Slice(ptrs, count)
+	for ch := range out {
+		if values[ch] == nil {
+			out[ch] = make([]float32, frames)
+			continue
+		}
+		out[ch] = unsafe.Slice((*float32)(unsafe.Pointer(values[ch])), frames)
+	}
+	return out
+}
+
+func cDoubleChannels(ptrs **C.double, count, frames int) [][]float64 {
+	if count <= 0 || frames <= 0 {
+		return nil
+	}
+	out := make([][]float64, count)
+	if ptrs == nil {
+		for ch := range out {
+			out[ch] = make([]float64, frames)
+		}
+		return out
+	}
+	values := unsafe.Slice(ptrs, count)
+	for ch := range out {
+		if values[ch] == nil {
+			out[ch] = make([]float64, frames)
+			continue
+		}
+		out[ch] = unsafe.Slice((*float64)(unsafe.Pointer(values[ch])), frames)
+	}
+	return out
+}
+
+func makeMIDIEvents(events []pluginhost.MIDIEvent) []C.pw_vst3_midi_event {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]C.pw_vst3_midi_event, 0, len(events))
+	for _, event := range events {
+		if len(event.Data) == 0 {
+			continue
+		}
+		var cEvent C.pw_vst3_midi_event
+		cEvent.frame = C.uint32_t(event.Frame)
+		size := len(event.Data)
+		if size > int(C.PW_VST3_EVENT_DATA_SIZE) {
+			size = int(C.PW_VST3_EVENT_DATA_SIZE)
+		}
+		cEvent.size = C.uint32_t(size)
+		dst := unsafe.Slice((*byte)(unsafe.Pointer(&cEvent.data[0])), size)
+		copy(dst, event.Data[:size])
+		out = append(out, cEvent)
+	}
+	return out
+}
+
+func midiEventsFromC(events *C.pw_vst3_midi_event, count int) []pluginhost.MIDIEvent {
+	if events == nil || count <= 0 {
+		return nil
+	}
+	if count > 4096 {
+		count = 4096
+	}
+	values := unsafe.Slice(events, count)
+	out := make([]pluginhost.MIDIEvent, 0, count)
+	for _, event := range values {
+		size := int(event.size)
+		if size <= 0 {
+			continue
+		}
+		if size > int(C.PW_VST3_EVENT_DATA_SIZE) {
+			size = int(C.PW_VST3_EVENT_DATA_SIZE)
+		}
+		data := C.GoBytes(unsafe.Pointer(&event.data[0]), C.int(size))
+		out = append(out, pluginhost.MIDIEvent{Frame: int32(event.frame), Data: data})
+	}
+	return out
+}
+
+//export goVST3CreateBridge
+func goVST3CreateBridge() C.uint64_t {
+	return C.uint64_t(newBridge())
+}
+
+//export goVST3RetainBridge
+func goVST3RetainBridge(id C.uint64_t) C.int {
+	if retainBridge(uint64(id)) == nil {
+		return 0
+	}
+	return 1
+}
+
+//export goVST3ReleaseBridge
+func goVST3ReleaseBridge(id C.uint64_t) {
+	releaseBridge(uint64(id))
+}
+
+//export goVST3Description
+func goVST3Description(out *C.pw_vst3_description) C.int {
+	if out == nil {
+		return 0
+	}
+	desc := globalDescription()
+	if desc.Name == "" {
+		desc.Name = "plugwith-vst3"
+	}
+	if desc.Vendor == "" {
+		desc.Vendor = "nyarla"
+	}
+	if desc.Product == "" {
+		desc.Product = desc.Name
+	}
+	version := desc.VersionText
+	if version == "" {
+		version = fmt.Sprintf("%d.%d.%d", desc.Version/1000, (desc.Version/10)%100, desc.Version%10)
+	}
+	copyCCharArray(&out.name[0], len(out.name), desc.Name)
+	copyCCharArray(&out.vendor[0], len(out.vendor), desc.Vendor)
+	copyCCharArray(&out.product[0], len(out.product), desc.Product)
+	copyCCharArray(&out.version[0], len(out.version), version)
+	out.is_instrument = 0
+	if desc.IsInstrument {
+		out.is_instrument = 1
+	}
+	out.inputs = C.int32_t(desc.Inputs)
+	out.outputs = C.int32_t(desc.Outputs)
+	out.midi_input = 0
+	out.midi_output = 0
+	out.has_editor = 0
+	processor, controller := pluginUIDs(desc)
+	for i := 0; i < 16; i++ {
+		out.processor_id[i] = C.uint8_t(processor[i])
+		out.controller_id[i] = C.uint8_t(controller[i])
+	}
+	return 1
+}
+
+// pluginUIDs derives stable VST3 class ids from the wrapper configuration.
+// Copies of the wrapper with different sidecar files therefore expose
+// different classes, which is required when a host indexes plugins by UID.
+func pluginUIDs(desc pluginhost.Description) ([16]byte, [16]byte) {
+	identity := strings.Join([]string{
+		desc.SourcePath, desc.SourceID, desc.Name, desc.Vendor, desc.Product,
+		desc.VersionText, fmt.Sprint(desc.UniqueID),
+	}, "\x00")
+	processorSum := sha256.Sum256([]byte("processor\x00" + identity))
+	controllerSum := sha256.Sum256([]byte("controller\x00" + identity))
+	var processor [16]byte
+	var controller [16]byte
+	copy(processor[:], processorSum[:16])
+	copy(controller[:], controllerSum[:16])
+	return processor, controller
+}
+
+//export goVST3Initialize
+func goVST3Initialize(id C.uint64_t) C.int {
+	b := lookupBridge(uint64(id))
+	if b == nil || !b.Initialize() {
+		return 0
+	}
+	return 1
+}
+
+//export goVST3SetSampleRate
+func goVST3SetSampleRate(id C.uint64_t, rate C.double) {
+	if b := lookupBridge(uint64(id)); b != nil {
+		b.SetSampleRate(float64(rate))
+	}
+}
+
+//export goVST3SetBlockSize
+func goVST3SetBlockSize(id C.uint64_t, frames C.int32_t) {
+	if b := lookupBridge(uint64(id)); b != nil {
+		b.SetBlockSize(int(frames))
+	}
+}
+
+//export goVST3SetActive
+func goVST3SetActive(id C.uint64_t, state C.int32_t) C.int {
+	b := lookupBridge(uint64(id))
+	if b == nil || !b.SetActive(state != 0) {
+		return 0
+	}
+	return 1
+}
+
+//export goVST3SetProcessing
+func goVST3SetProcessing(id C.uint64_t, state C.int32_t) C.int {
+	b := lookupBridge(uint64(id))
+	if b == nil || !b.SetProcessing(state != 0) {
+		return 0
+	}
+	return 1
+}
+
+//export goVST3AudioInputs
+func goVST3AudioInputs(id C.uint64_t) C.int32_t {
+	if b := lookupBridge(uint64(id)); b != nil {
+		return C.int32_t(b.AudioInputs())
+	}
+	return 0
+}
+
+//export goVST3AudioOutputs
+func goVST3AudioOutputs(id C.uint64_t) C.int32_t {
+	if b := lookupBridge(uint64(id)); b != nil {
+		return C.int32_t(b.AudioOutputs())
+	}
+	return 0
+}
+
+//export goVST3CanReceiveMIDI
+func goVST3CanReceiveMIDI(id C.uint64_t) C.int {
+	if b := lookupBridge(uint64(id)); b != nil && b.CanReceiveMIDI() {
+		return 1
+	}
+	return 0
+}
+
+//export goVST3CanSendMIDI
+func goVST3CanSendMIDI(id C.uint64_t) C.int {
+	if b := lookupBridge(uint64(id)); b != nil && b.CanSendMIDI() {
+		return 1
+	}
+	return 0
+}
+
+//export goVST3ParamCount
+func goVST3ParamCount(id C.uint64_t) C.int32_t {
+	if b := lookupBridge(uint64(id)); b != nil {
+		return C.int32_t(b.ParamCount())
+	}
+	return 0
+}
+
+//export goVST3ParamInfo
+func goVST3ParamInfo(id C.uint64_t, index C.int32_t, out *C.pw_vst3_param_info) C.int {
+	if out == nil {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	info, ok := b.ParamInfo(int(index))
+	if !ok {
+		return 0
+	}
+	*out = C.pw_vst3_param_info{}
+	out.id = C.uint32_t(index)
+	out.step_count = C.int32_t(info.StepCount)
+	out.default_normalized = C.double(info.Default)
+	out.automatable = 0
+	if info.Automatable {
+		out.automatable = 1
+	}
+	out.read_only = 0
+	if info.ReadOnly {
+		out.read_only = 1
+	}
+	out.switch_param = 0
+	if info.Switch || info.StepCount > 0 {
+		out.switch_param = 1
+	}
+	flags := C.int32_t(0)
+	if info.Automatable && !info.ReadOnly {
+		flags |= 1 << 0 // ParameterInfo::kCanAutomate
+	}
+	if info.ReadOnly {
+		flags |= 1 << 1 // ParameterInfo::kIsReadOnly
+	}
+	if info.StepCount > 0 {
+		flags |= 1 << 3 // ParameterInfo::kIsList
+	}
+	out.flags = flags
+	copyCCharArray(&out.name[0], len(out.name), info.Name)
+	copyCCharArray(&out.short_name[0], len(out.short_name), firstNonEmpty(info.Short, info.Name))
+	copyCCharArray(&out.unit[0], len(out.unit), info.Unit)
+	return 1
+}
+
+//export goVST3ParamValue
+func goVST3ParamValue(id C.uint64_t, index C.int32_t) C.double {
+	if b := lookupBridge(uint64(id)); b != nil {
+		return C.double(b.ParamValue(int(index)))
+	}
+	return 0
+}
+
+//export goVST3SetParamValue
+func goVST3SetParamValue(id C.uint64_t, index C.int32_t, value C.double) {
+	if b := lookupBridge(uint64(id)); b != nil {
+		b.SetParamValue(int(index), float64(value))
+	}
+}
+
+//export goVST3ParamDisplay
+func goVST3ParamDisplay(id C.uint64_t, index C.int32_t, value C.double, out *C.char, capacity C.int32_t) C.int {
+	if out == nil || capacity <= 0 {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	text := b.ParamDisplay(int(index), float64(value))
+	copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), text)
+	return 1
+}
+
+//export goVST3CanAutomate
+func goVST3CanAutomate(id C.uint64_t, index C.int32_t) C.int {
+	if b := lookupBridge(uint64(id)); b != nil && b.CanAutomate(int(index)) {
+		return 1
+	}
+	return 0
+}
+
+//export goVST3ProgramCount
+func goVST3ProgramCount(id C.uint64_t) C.int32_t {
+	if b := lookupBridge(uint64(id)); b != nil {
+		return C.int32_t(b.ProgramCount())
+	}
+	return 0
+}
+
+//export goVST3Program
+func goVST3Program(id C.uint64_t) C.int32_t {
+	if b := lookupBridge(uint64(id)); b != nil {
+		return C.int32_t(b.Program())
+	}
+	return 0
+}
+
+//export goVST3SetProgram
+func goVST3SetProgram(id C.uint64_t, index C.int32_t) C.int {
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	b.SetProgram(int(index))
+	return 1
+}
+
+//export goVST3ProgramName
+func goVST3ProgramName(id C.uint64_t, index C.int32_t, out *C.char, capacity C.int32_t) C.int {
+	if out == nil || capacity <= 0 {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	name := b.ProgramName(int(index))
+	if name == "" {
+		return 0
+	}
+	copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), name)
+	return 1
+}
+
+//export goVST3CurrentProgramName
+func goVST3CurrentProgramName(id C.uint64_t, out *C.char, capacity C.int32_t) C.int {
+	if out == nil || capacity <= 0 {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	name := b.CurrentProgramName()
+	if name == "" {
+		return 0
+	}
+	copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), name)
+	return 1
+}
+
+//export goVST3GetState
+func goVST3GetState(id C.uint64_t, out **C.char) C.int32_t {
+	if out == nil {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	data := b.GetState()
+	if len(data) == 0 {
+		return 0
+	}
+	memory := C.CBytes(data)
+	if memory == nil {
+		return 0
+	}
+	*out = (*C.char)(memory)
+	return C.int32_t(len(data))
+}
+
+//export goVST3SetState
+func goVST3SetState(id C.uint64_t, data *C.char, length C.int32_t) C.int {
+	b := lookupBridge(uint64(id))
+	if b == nil || data == nil || length <= 0 {
+		return 0
+	}
+	bytes := C.GoBytes(unsafe.Pointer(data), length)
+	if !b.SetState(bytes) {
+		return 0
+	}
+	return 1
+}
+
+//export goVST3HasEditor
+func goVST3HasEditor(id C.uint64_t) C.int {
+	if b := lookupBridge(uint64(id)); b != nil && b.HasEditor() {
+		return 1
+	}
+	return 0
+}
+
+//export goVST3OpenEditor
+func goVST3OpenEditor(id C.uint64_t, parent C.uintptr_t) C.int {
+	if b := lookupBridge(uint64(id)); b != nil && b.OpenEditor(uintptr(parent)) {
+		return 1
+	}
+	return 0
+}
+
+//export goVST3CloseEditor
+func goVST3CloseEditor(id C.uint64_t) {
+	if b := lookupBridge(uint64(id)); b != nil {
+		b.CloseEditor()
+	}
+}
+
+//export goVST3EditorIdle
+func goVST3EditorIdle(id C.uint64_t) {
+	if b := lookupBridge(uint64(id)); b != nil {
+		b.EditorIdle()
+	}
+}
+
+//export goVST3EditorSize
+func goVST3EditorSize(id C.uint64_t, width, height *C.int32_t) C.int {
+	if width == nil || height == nil {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	w, h, ok := b.EditorSize()
+	if !ok {
+		return 0
+	}
+	*width = C.int32_t(w)
+	*height = C.int32_t(h)
+	return 1
+}
+
+//export goVST3EditorCanResize
+func goVST3EditorCanResize(id C.uint64_t) C.int {
+	if b := lookupBridge(uint64(id)); b != nil && b.EditorCanResize() {
+		return 1
+	}
+	return 0
+}
+
+//export goVST3CheckEditorSize
+func goVST3CheckEditorSize(id C.uint64_t, width, height *C.int32_t) C.int {
+	if width == nil || height == nil {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	w, h, ok := b.CheckEditorSize(int(*width), int(*height))
+	if !ok {
+		return 0
+	}
+	*width = C.int32_t(w)
+	*height = C.int32_t(h)
+	return 1
+}
+
+//export goVST3SetEditorSize
+func goVST3SetEditorSize(id C.uint64_t, width, height C.int32_t) C.int {
+	if b := lookupBridge(uint64(id)); b != nil && b.SetEditorSize(int(width), int(height)) {
+		return 1
+	}
+	return 0
+}
+
+//export goVST3TakeEditorResize
+func goVST3TakeEditorResize(id C.uint64_t, width, height *C.int32_t) C.int {
+	if width == nil || height == nil {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	w, h, ok := b.takeResize()
+	if !ok {
+		return 0
+	}
+	*width = C.int32_t(w)
+	*height = C.int32_t(h)
+	return 1
+}
+
+//export goVST3ProcessFloat
+func goVST3ProcessFloat(id C.uint64_t, frames C.int32_t, inputs **C.float, inputChannels C.int32_t,
+	outputs **C.float, outputChannels C.int32_t, events *C.pw_vst3_midi_event, eventCount C.int32_t) C.int {
+	b := lookupBridge(uint64(id))
+	if b == nil || frames <= 0 {
+		return 0
+	}
+	in := cFloatChannels(inputs, int(inputChannels), int(frames))
+	out := cFloatChannels(outputs, int(outputChannels), int(frames))
+	midi := midiEventsFromC(events, int(eventCount))
+	b.mu.Lock()
+	ok := b.processFloatLocked(int(frames), in, out, midi)
+	b.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	return 1
+}
+
+//export goVST3ProcessDouble
+func goVST3ProcessDouble(id C.uint64_t, frames C.int32_t, inputs **C.double, inputChannels C.int32_t,
+	outputs **C.double, outputChannels C.int32_t, events *C.pw_vst3_midi_event, eventCount C.int32_t) C.int {
+	b := lookupBridge(uint64(id))
+	if b == nil || frames <= 0 {
+		return 0
+	}
+	in := cDoubleChannels(inputs, int(inputChannels), int(frames))
+	out := cDoubleChannels(outputs, int(outputChannels), int(frames))
+	midi := midiEventsFromC(events, int(eventCount))
+	b.mu.Lock()
+	ok := b.processDoubleLocked(int(frames), in, out, midi)
+	b.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	return 1
+}
+
+//export goVST3OutputEventCount
+func goVST3OutputEventCount(id C.uint64_t) C.int32_t {
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return C.int32_t(len(b.lastEvents))
+}
+
+//export goVST3OutputEvent
+func goVST3OutputEvent(id C.uint64_t, index C.int32_t, frame *C.uint32_t, buffer *C.uint8_t,
+	capacity C.uint32_t, size *C.uint32_t) C.int {
+	if frame == nil || buffer == nil || size == nil {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if index < 0 || int(index) >= len(b.lastEvents) {
+		return 0
+	}
+	event := b.lastEvents[index]
+	n := len(event.Data)
+	if n > int(capacity) {
+		n = int(capacity)
+	}
+	if n <= 0 {
+		return 0
+	}
+	dst := unsafe.Slice((*byte)(unsafe.Pointer(buffer)), n)
+	copy(dst, event.Data[:n])
+	*frame = C.uint32_t(event.Frame)
+	*size = C.uint32_t(n)
+	return 1
+}
+
+//export goVST3TakeEditEvent
+func goVST3TakeEditEvent(id C.uint64_t, kind, param *C.int32_t, value *C.float) C.int {
+	if kind == nil || param == nil || value == nil {
+		return 0
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return 0
+	}
+	event, ok := b.takeEdit()
+	if !ok {
+		return 0
+	}
+	*kind = C.int32_t(event.kind)
+	*param = C.int32_t(event.param)
+	*value = C.float(event.value)
+	return 1
+}
+
+// templateState owns the inner plugin instance opened while the host queries
+// the factory. The first component/controller adopts that instance instead of
+// loading the plugin a second time. The instance is intentionally not probed
+// via format.Probe: factory queries happen inside the real host process, and
+// creating/terminating a short-lived probe instance can crash or hang plugins
+// that are not safe to initialize twice.
+var templateState struct {
+	once sync.Once
+	mu   sync.Mutex
+	host pluginhost.Hosted
+	cfg  config
+	desc pluginhost.Description
+}
+
+func globalDescription() pluginhost.Description {
+	templateState.once.Do(func() {
+		logger := newLogger()
+		cfg := loadConfig(logger)
+		opts := pluginhost.OpenOptions{SampleRate: 44100, BlockSize: 512, Logger: logger}
+		if debugEnabled() {
+			opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
+		}
+		host, err := pluginhost.Open(cfg, opts)
+		if err != nil {
+			logger.Printf("cannot inspect %s: %v", cfg.Plugin, err)
+			host = pluginhost.NewNull("plugwith-vst3 (load failed)")
+		}
+		desc := host.Describe()
+		desc.SourcePath = cfg.Plugin
+		desc.SourceID = cfg.PluginID
+		desc = pluginhost.ApplyConfig(desc, cfg)
+		templateState.mu.Lock()
+		templateState.host = host
+		templateState.cfg = cfg
+		templateState.desc = desc
+		templateState.mu.Unlock()
+	})
+	return templateState.desc
+}
+
+func takeTemplateHost(cfg config) pluginhost.Hosted {
+	globalDescription()
+	templateState.mu.Lock()
+	defer templateState.mu.Unlock()
+	if templateState.host == nil {
+		return nil
+	}
+	if templateState.cfg.Plugin != cfg.Plugin || templateState.cfg.PluginID != cfg.PluginID {
+		return nil
+	}
+	host := templateState.host
+	templateState.host = nil
+	return host
+}
+
+func copyCCharArray(dst *C.char, capacity int, value string) {
+	if dst == nil || capacity <= 0 {
+		return
+	}
+	copyCString(unsafe.Slice((*byte)(unsafe.Pointer(dst)), capacity), value)
+}
+
+func copyCString(dst []byte, value string) {
+	if len(dst) == 0 {
+		return
+	}
+	n := len(value)
+	if n > len(dst)-1 {
+		n = len(dst) - 1
+	}
+	copy(dst[:n], value[:n])
+	dst[n] = 0
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
