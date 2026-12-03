@@ -251,6 +251,25 @@ func TestOpenProcess(t *testing.T) {
 	}
 }
 
+func TestActivateToleratesNotImplementedSetProcessing(t *testing.T) {
+	t.Setenv("PW_VST3_FIXTURE_SETPROCESSING_NOTIMPLEMENTED", "1")
+	bundle := buildBundle(t, buildModule(t))
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	inst, err := Open(bundle, OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+
+	if err := inst.Activate(48000, 256, false); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	inst.Deactivate()
+}
+
 func TestProbeModuleFile(t *testing.T) {
 	module := buildModule(t)
 

@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "pluginterfaces/base/funknown.h"
@@ -162,7 +163,12 @@ public:
 
 	uint32 PLUGIN_API getLatencySamples() override { return 7; }
 	tresult PLUGIN_API setupProcessing(ProcessSetup&) override { return kResultOk; }
-	tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
+	tresult PLUGIN_API setProcessing(TBool state) override
+	{
+		if (state && std::getenv("PW_VST3_FIXTURE_SETPROCESSING_NOTIMPLEMENTED") != nullptr)
+			return kNotImplemented;
+		return kResultOk;
+	}
 
 	tresult PLUGIN_API process(ProcessData& data) override
 	{

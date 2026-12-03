@@ -1580,11 +1580,16 @@ public:
 			error = "IComponent::setActive(true) failed";
 			return false;
 		}
-		if (processor_->setProcessing(true) != kResultOk)
+		// setProcessing() is optional in practice. The VST3 SDK's own helper
+		// classes return kNotImplemented, and plugins such as Surge still do
+		// their processing-state bookkeeping before returning it.
+		const tresult processingResult = processor_->setProcessing(true);
+		if (processingResult != kResultOk && processingResult != kNotImplemented)
 		{
 			component_->setActive(false);
 			deactivateBuses();
-			error = "IAudioProcessor::setProcessing(true) failed";
+			error = "IAudioProcessor::setProcessing(true) failed (" +
+			        std::to_string(processingResult) + ")";
 			return false;
 		}
 
