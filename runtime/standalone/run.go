@@ -124,7 +124,7 @@ func runInfo(args []string) error {
 			continue
 		}
 		for _, info := range infos {
-			entries = append(entries, jsonEntry{Path: path, Info: info.value()})
+			entries = append(entries, jsonEntry{Path: path, Info: info.jsonValue()})
 		}
 		if err != nil {
 			probeErrs = append(probeErrs, fmt.Errorf("%s: %w", path, err))

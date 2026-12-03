@@ -35,10 +35,10 @@ type effectHeader struct {
 	Version      int32
 }
 
-// effect returns the AEffect header of an instantiated plugin. The second
-// result is false when the layout can not be trusted, in which case the
+// readEffectHeader returns the AEffect header of an instantiated plugin. The
+// second result is false when the layout can not be trusted, in which case the
 // header must be ignored.
-func effect(p *vst2.Plugin) (*effectHeader, bool) {
+func readEffectHeader(p *vst2.Plugin) (*effectHeader, bool) {
 	// Pointer and int64 alignment of the mirror struct only matches the C
 	// AEffect on 64 bit platforms.
 	if unsafe.Sizeof(uintptr(0)) != unsafe.Sizeof(int64(0)) {

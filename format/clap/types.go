@@ -20,4 +20,4 @@ func (v Version) String() string {
 // Compatible reports whether the version is compatible with this host.
 // Versions 0.x.y were used while the API was unstable; everything from 1.0
 // onwards is compatible (see clap_version_is_compatible in clap/version.h).
-func (v Version) Compatible() bool { return v.Major >= 1 }
+func (v Version) IsCompatible() bool { return v.Major >= 1 }

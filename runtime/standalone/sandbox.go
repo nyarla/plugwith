@@ -106,8 +106,8 @@ type pluginInfo struct {
 	CLAP *clap.Info
 }
 
-// value returns the underlying information in a form that json can encode.
-func (p pluginInfo) value() any {
+// jsonValue returns the underlying information in a form that json can encode.
+func (p pluginInfo) jsonValue() any {
 	if p.CLAP != nil {
 		return p.CLAP
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/host"
 	"pipelined.dev/audio/vst2"
 )
 
@@ -146,7 +147,7 @@ func (e *VST2Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 		return nil, fmt.Errorf("cannot create X11 window: %w", err)
 	}
 
-	title := vst2PluginName(e.inst.Info)
+	title := host.DisplayName(e.inst.Info.PluginName, e.inst.Info.FileName)
 	if title == "" {
 		title = "VST2 plugin"
 	}
@@ -198,7 +199,7 @@ func (e *VST2Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 	if e.debug {
 		e.logger.Printf("opening plugin editor in X11 window 0x%x (%dx%d)", uint32(wid), width, height)
 	}
-	e.dispatch(vst2.PlugEditOpen, 0, 0, x11WindowHandle(wid), 0)
+	e.dispatch(vst2.PlugEditOpen, 0, 0, effEditOpenWindowHandle(wid), 0)
 	e.dispatch(plugEditTop, 0, 0, nil, 0)
 	return win, nil
 }
@@ -311,18 +312,11 @@ func (e *VST2Editor) signalDone() {
 	e.doneOnce.Do(func() { close(e.done) })
 }
 
-// x11WindowHandle converts an X11 window ID to the void* that effEditOpen
-// expects. The value is an XID, not a Go pointer, so it is copied into a
-// pointer instead of using a uintptr conversion that go vet rejects.
-func x11WindowHandle(id xproto.Window) unsafe.Pointer {
+// effEditOpenWindowHandle converts an X11 window ID to the void* that
+// effEditOpen expects. The value is an XID, not a Go pointer, so it is copied
+// into a pointer instead of using a uintptr conversion that go vet rejects.
+func effEditOpenWindowHandle(id xproto.Window) unsafe.Pointer {
 	var ptr unsafe.Pointer
 	*(*uintptr)(unsafe.Pointer(&ptr)) = uintptr(id)
 	return ptr
-}
-
-func vst2PluginName(info *vst2host.Info) string {
-	if info.PluginName != "" {
-		return info.PluginName
-	}
-	return info.FileName
 }

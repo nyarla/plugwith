@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/host"
 )
 
 // vst2Format labels VST2 probe results on the wire. CLAP results use
@@ -100,7 +101,7 @@ func writeVST2Scan(w io.Writer, results []vst2host.Result, short bool) {
 			if r.Info == nil {
 				continue
 			}
-			fmt.Fprintf(tw, "%s\t%s\n", vst2PluginName(r.Info), r.Info.Path)
+			fmt.Fprintf(tw, "%s\t%s\n", host.DisplayName(r.Info.PluginName, r.Info.FileName), r.Info.Path)
 		}
 		tw.Flush()
 		return
@@ -113,7 +114,7 @@ func writeVST2Scan(w io.Writer, results []vst2host.Result, short bool) {
 		}
 		info := r.Info
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
-			vst2PluginName(info),
+			host.DisplayName(info.PluginName, info.FileName),
 			orDash(info.Vendor),
 			info.CategoryName,
 			info.Kind,
@@ -133,13 +134,6 @@ func probeVST2InProcess(path string, opts options) []probeResponse {
 		return []probeResponse{{Path: path, Format: vst2Format, Error: err.Error()}}
 	}
 	return []probeResponse{newProbeResponse(path, vst2Format, info)}
-}
-
-func vst2PluginName(info *vst2host.Info) string {
-	if info.PluginName != "" {
-		return info.PluginName
-	}
-	return info.FileName
 }
 
 func vst2VersionString(v int32) string {

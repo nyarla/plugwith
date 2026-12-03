@@ -5,9 +5,9 @@ import (
 	"pipelined.dev/audio/vst2"
 )
 
-// midiToVST converts JACK MIDI events to a VST2 event container. The caller
+// midiToVST2 converts JACK MIDI events to a VST2 event container. The caller
 // must free the returned container and the SysEx data values.
-func midiToVST(events []*jacklib.MidiData, frames int) (*vst2.EventsPtr, []vst2.SysExDataPtr) {
+func midiToVST2(events []*jacklib.MidiData, frames int) (*vst2.EventsPtr, []vst2.SysExDataPtr) {
 	vstEvents := make([]vst2.Event, 0, len(events))
 	var sysex []vst2.SysExDataPtr
 	for _, event := range events {
@@ -52,9 +52,9 @@ func midiToVST(events []*jacklib.MidiData, frames int) (*vst2.EventsPtr, []vst2.
 	return vst2.Events(vstEvents...), sysex
 }
 
-// vstMIDIBytes returns the meaningful bytes of a VST2 MIDI event. The event
+// vst2MIDIBytes returns the meaningful bytes of a VST2 MIDI event. The event
 // stores a fixed three byte array, so the status byte decides the length.
-func vstMIDIBytes(event *vst2.MIDIEvent) []byte {
+func vst2MIDIBytes(event *vst2.MIDIEvent) []byte {
 	if event == nil || event.Data[0] == 0 {
 		return nil
 	}

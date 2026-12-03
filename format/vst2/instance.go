@@ -113,9 +113,9 @@ func (i *Instance) inspect(abs string, opts Options) (*Info, error) {
 	info := &Info{
 		Path:             abs,
 		FileName:         filepath.Base(abs),
-		PluginName:       in.string(vst2.PlugGetPluginName, maxPluginNameLen),
-		ProductName:      in.string(vst2.PlugGetProductString, maxProductStrLen),
-		Vendor:           in.string(vst2.PlugGetVendorString, maxVendorStrLen),
+		PluginName:       in.dispatchString(vst2.PlugGetPluginName, maxPluginNameLen),
+		ProductName:      in.dispatchString(vst2.PlugGetProductString, maxProductStrLen),
+		Vendor:           in.dispatchString(vst2.PlugGetVendorString, maxVendorStrLen),
 		VendorVersion:    int32(in.dispatch(vst2.PlugGetVendorVersion, 0, 0, nil, 0)),
 		VSTVersion:       int32(in.dispatch(vst2.PlugGetVstVersion, 0, 0, nil, 0)),
 		Category:         vst2.PluginCategory(in.dispatch(vst2.PlugGetPlugCategory, 0, 0, nil, 0)),
@@ -130,7 +130,7 @@ func (i *Instance) inspect(abs string, opts Options) (*Info, error) {
 	info.Kind = kindOf(info.Category, info.Flags)
 	info.FlagNames = FlagNames(info.Flags)
 
-	if hdr, ok := effect(plugin); ok {
+	if hdr, ok := readEffectHeader(plugin); ok {
 		info.HeaderAvailable = true
 		info.Inputs = int(hdr.NumInputs)
 		info.Outputs = int(hdr.NumOutputs)
@@ -141,10 +141,10 @@ func (i *Instance) inspect(abs string, opts Options) (*Info, error) {
 
 	info.MIDIInputChannels = midiChannelCount(int64(in.dispatch(vst2.PlugGetNumMidiInputChannels, 0, 0, nil, 0)))
 	info.MIDIOutputChannels = midiChannelCount(int64(in.dispatch(vst2.PlugGetNumMidiOutputChannels, 0, 0, nil, 0)))
-	info.Parameters = in.parameters(info.NumParams)
-	info.Programs = in.programs(info.NumPrograms)
+	info.Parameters = in.collectParameters(info.NumParams)
+	info.Programs = in.collectPrograms(info.NumPrograms)
 	info.CurrentProgram = plugin.CurrentProgramName()
-	info.Capabilities = in.capabilities()
+	info.Capabilities = in.collectCapabilities()
 
 	return info, nil
 }

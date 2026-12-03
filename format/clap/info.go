@@ -100,7 +100,7 @@ func ProbeWith(path string, opts Options) ([]Info, error) {
 	defer e.close()
 
 	debug("clap entry: %s (CLAP %s)", path, e.version())
-	if !e.version().Compatible() {
+	if !e.version().IsCompatible() {
 		return nil, fmt.Errorf("incompatible CLAP version %s (need major 1 or later)", e.version())
 	}
 	if err := e.init(); err != nil {
@@ -149,8 +149,8 @@ func ProbeWith(path string, opts Options) ([]Info, error) {
 }
 
 func describe(path string, d *descriptor) (Info, error) {
-	id, name, vendor, url, manualURL, supportURL, version, description := d.fields()
-	if id == "" || name == "" {
+	meta := d.strings()
+	if meta.ID == "" || meta.Name == "" {
 		return Info{}, errors.New("descriptor is missing the mandatory id or name")
 	}
 	features := d.features()
@@ -158,16 +158,16 @@ func describe(path string, d *descriptor) (Info, error) {
 		Path:       path,
 		FileName:   filepath.Base(path),
 		Format:     Format,
-		PluginName: name,
-		Vendor:     vendor,
-		Version:    version,
+		PluginName: meta.Name,
+		Vendor:     meta.Vendor,
+		Version:    meta.Version,
 		Kind:       kindOf(features),
 		Details: Details{
-			ID:          id,
-			Description: description,
-			URL:         url,
-			ManualURL:   manualURL,
-			SupportURL:  supportURL,
+			ID:          meta.ID,
+			Description: meta.Description,
+			URL:         meta.URL,
+			ManualURL:   meta.ManualURL,
+			SupportURL:  meta.SupportURL,
 			Features:    features,
 			CLAPVersion: d.version().String(),
 		},

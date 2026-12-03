@@ -15,6 +15,7 @@ import (
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/gui/x11"
+	"github.com/nyarla/plugwith/host"
 	jacklib "github.com/xthexder/go-jack"
 	"pipelined.dev/audio/vst2"
 	"pipelined.dev/signal"
@@ -23,8 +24,8 @@ import (
 type processMode int
 
 const (
-	processFloat processMode = iota
-	processDouble
+	processModeFloat processMode = iota
+	processModeDouble
 )
 
 // vst2Runtime owns the JACK client and the audio buffers used to transfer
@@ -85,10 +86,10 @@ func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Clie
 
 func chooseVST2ProcessMode(info *vst2host.Info) (processMode, error) {
 	if info.FloatProcessing {
-		return processFloat, nil
+		return processModeFloat, nil
 	}
 	if info.DoubleProcessing {
-		return processDouble, nil
+		return processModeDouble, nil
 	}
 	return 0, errors.New("plugin does not support the VST2 replacing process (neither float nor double)")
 }
@@ -232,7 +233,7 @@ func (r *vst2Runtime) allocateLocked(frames int) {
 	}
 	r.freeBuffersLocked()
 	switch r.mode {
-	case processDouble:
+	case processModeDouble:
 		r.inDouble = vst2.NewDoubleBuffer(r.inChannels, frames)
 		r.outDouble = vst2.NewDoubleBuffer(r.outChannels, frames)
 	default:
@@ -248,7 +249,7 @@ func (r *vst2Runtime) freeBuffersLocked() {
 		return
 	}
 	switch r.mode {
-	case processDouble:
+	case processModeDouble:
 		r.inDouble.Free()
 		r.outDouble.Free()
 		r.inDouble = vst2.DoubleBuffer{}
@@ -295,7 +296,7 @@ func (r *vst2Runtime) process(nframes uint32) int {
 	}
 
 	switch r.mode {
-	case processDouble:
+	case processModeDouble:
 		r.processDouble(frames)
 	default:
 		r.processFloat(frames)
@@ -345,7 +346,7 @@ func (r *vst2Runtime) processDouble(frames int) {
 }
 
 func (r *vst2Runtime) sendEvents(events []*jacklib.MidiData) {
-	vstEvents, sysex := midiToVST(events, r.frames)
+	vstEvents, sysex := midiToVST2(events, r.frames)
 	if vstEvents == nil {
 		for _, data := range sysex {
 			data.Free()
@@ -366,7 +367,7 @@ func (r *vst2Runtime) processPluginEvents(events *vst2.EventsPtr) {
 	for i := 0; i < events.NumEvents(); i++ {
 		switch event := events.Event(i).(type) {
 		case *vst2.MIDIEvent:
-			r.writeMIDI(event.DeltaFrames, vstMIDIBytes(event))
+			r.writeMIDI(event.DeltaFrames, vst2MIDIBytes(event))
 		case *vst2.SysExMIDIEvent:
 			r.writeMIDI(event.DeltaFrames, event.SysExDump.Bytes())
 		}
@@ -457,7 +458,7 @@ func runVST2Client(path string, cfg config) error {
 	var editor *x11.VST2Editor
 	if cfg.gui {
 		if !inst.Info.HasEditor {
-			return fmt.Errorf("plugin %s does not provide an editor", vst2PluginName(inst.Info))
+			return fmt.Errorf("plugin %s does not provide an editor", host.DisplayName(inst.Info.PluginName, inst.Info.FileName))
 		}
 		editor = x11.NewVST2Editor(inst, logger, cfg.debug)
 		// Set this before the plugin is resumed so sizeWindow requests made
@@ -495,7 +496,7 @@ func runVST2Client(path string, cfg config) error {
 		defer editor.Close()
 	}
 
-	fmt.Printf("Plugin: %s (%s)\n", vst2PluginName(inst.Info), inst.Info.Kind)
+	fmt.Printf("Plugin: %s (%s)\n", host.DisplayName(inst.Info.PluginName, inst.Info.FileName), inst.Info.Kind)
 	if vendor := inst.Info.Vendor; vendor != "" {
 		fmt.Printf("Vendor: %s\n", vendor)
 	}
@@ -548,13 +549,6 @@ func makeVST2PortPlan(info *vst2host.Info) (portPlan, error) {
 		return portPlan{}, errors.New("plugin exposes no usable JACK ports")
 	}
 	return plan, nil
-}
-
-func vst2PluginName(info *vst2host.Info) string {
-	if info.PluginName != "" {
-		return info.PluginName
-	}
-	return info.FileName
 }
 
 func vst2ClientName(requested string, info *vst2host.Info) string {
