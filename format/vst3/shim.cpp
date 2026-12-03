@@ -1084,15 +1084,11 @@ public:
 		return kNoInterface;
 	}
 
-	uint32 PLUGIN_API addRef() override { return ++refs_; }
-
-	uint32 PLUGIN_API release() override
-	{
-		const auto refs = --refs_;
-		if (refs == 0)
-			delete this;
-		return refs;
-	}
+	// Parameter queues are owned by ParameterChanges and only valid for the
+	// current process call. Returning a stable reference avoids requiring
+	// plugins to release queues they receive from the host.
+	uint32 PLUGIN_API addRef() override { return 1; }
+	uint32 PLUGIN_API release() override { return 1; }
 
 	ParamID PLUGIN_API getParameterId() override { return id_; }
 	int32 PLUGIN_API getPointCount() override { return static_cast<int32>(points_.size()); }
@@ -1124,7 +1120,6 @@ private:
 
 	ParamID id_;
 	std::vector<Point> points_;
-	std::atomic<uint32> refs_{1};
 };
 
 class ParameterChanges final : public IParameterChanges
@@ -1145,15 +1140,10 @@ public:
 		return kNoInterface;
 	}
 
-	uint32 PLUGIN_API addRef() override { return ++refs_; }
-
-	uint32 PLUGIN_API release() override
-	{
-		const auto refs = --refs_;
-		if (refs == 0)
-			delete this;
-		return refs;
-	}
+	// ParameterChanges is a host-owned object that lives for the duration of
+	// the VST3 instance. Plugins must not destroy it.
+	uint32 PLUGIN_API addRef() override { return 1; }
+	uint32 PLUGIN_API release() override { return 1; }
 
 	int32 PLUGIN_API getParameterCount() override { return static_cast<int32>(queues_.size()); }
 
@@ -1161,7 +1151,6 @@ public:
 	{
 		if (index < 0 || index >= static_cast<int32>(queues_.size()))
 			return nullptr;
-		queues_[index]->addRef();
 		return queues_[index];
 	}
 
@@ -1172,27 +1161,24 @@ public:
 			if (queues_[i]->getParameterId() == id)
 			{
 				index = i;
-				queues_[i]->addRef();
 				return queues_[i];
 			}
 		}
 		auto* queue = new ParamValueQueue(id);
 		queues_.push_back(queue);
 		index = static_cast<int32>(queues_.size()) - 1;
-		queue->addRef();
 		return queue;
 	}
 
 	void clear()
 	{
 		for (auto* queue : queues_)
-			queue->release();
+			delete queue;
 		queues_.clear();
 	}
 
 private:
 	std::vector<ParamValueQueue*> queues_;
-	std::atomic<uint32> refs_{1};
 };
 
 class EventList final : public IEventList
@@ -1217,15 +1203,9 @@ public:
 		return kNoInterface;
 	}
 
-	uint32 PLUGIN_API addRef() override { return ++refs_; }
-
-	uint32 PLUGIN_API release() override
-	{
-		const auto refs = --refs_;
-		if (refs == 0)
-			delete this;
-		return refs;
-	}
+	// EventList is host-owned and valid for the current process call.
+	uint32 PLUGIN_API addRef() override { return 1; }
+	uint32 PLUGIN_API release() override { return 1; }
 
 	int32 PLUGIN_API getEventCount() override { return static_cast<int32>(events_.size()); }
 
@@ -1276,7 +1256,6 @@ private:
 	std::vector<Event> events_;
 	std::vector<std::vector<uint8_t>> data_;
 	std::vector<int32> dataIndex_;
-	std::atomic<uint32> refs_{1};
 };
 
 struct BusLayout
@@ -1617,6 +1596,7 @@ public:
 		inputEvents_.clear();
 		outputEvents_.clear();
 		inputChanges_.clear();
+		outputChanges_.clear();
 		outEvents_.clear();
 		return true;
 	}
@@ -1768,7 +1748,9 @@ private:
 		data.inputs = audioInBuffers_.empty() ? nullptr : audioInBuffers_.data();
 		data.outputs = audioOutBuffers_.empty() ? nullptr : audioOutBuffers_.data();
 		data.inputParameterChanges = &inputChanges_;
-		data.outputParameterChanges = nullptr;
+		// Some plugins (notably DPF-based ones) assert when the host does not
+		// provide an output parameter list, even if they emit no changes.
+		data.outputParameterChanges = &outputChanges_;
 		data.inputEvents = hasEventInput_ ? &inputEvents_ : nullptr;
 		data.outputEvents = hasEventOutput_ ? &outputEvents_ : nullptr;
 		data.processContext = &context_;
@@ -1820,6 +1802,7 @@ private:
 		inputEvents_.clear();
 		inputChanges_.clear();
 		outputEvents_.clear();
+		outputChanges_.clear();
 		outEvents_.clear();
 		updateContext();
 		fillInputEvents(events, eventCount, frames);
@@ -1922,7 +1905,6 @@ private:
 			return;
 		int32 pointIndex = 0;
 		queue->addPoint(frame, value, pointIndex);
-		queue->release();
 	}
 
 	void fillInputEvents(const ::pw_vst3_midi_event* events, int32 eventCount, int32 frames)
@@ -2211,6 +2193,7 @@ private:
 	EventList inputEvents_;
 	EventList outputEvents_;
 	ParameterChanges inputChanges_;
+	ParameterChanges outputChanges_;
 	ProcessContext context_ = {};
 	std::vector<OutputEvent> outEvents_;
 

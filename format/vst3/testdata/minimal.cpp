@@ -168,6 +168,9 @@ public:
 	{
 		if (data.numSamples <= 0)
 			return kResultOk;
+		// DPF-based plugins assert when the host omits this list.
+		if (data.outputParameterChanges == nullptr)
+			return kResultFalse;
 
 		if (data.symbolicSampleSize == kSample32)
 		{
