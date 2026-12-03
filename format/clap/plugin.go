@@ -49,17 +49,33 @@ func (d *descriptor) version() Version {
 	}
 }
 
-// fields returns the strings of the descriptor. Mandatory fields that are
+// descriptorStrings holds the string fields of a clap_plugin_descriptor_t.
+type descriptorStrings struct {
+	ID          string
+	Name        string
+	Vendor      string
+	URL         string
+	ManualURL   string
+	SupportURL  string
+	Version     string
+	Description string
+}
+
+func (d *descriptor) id() string { return C.GoString(d.ptr.id) }
+
+// strings returns the strings of the descriptor. Mandatory fields that are
 // missing come back empty.
-func (d *descriptor) fields() (id, name, vendor, url, manualURL, supportURL, version, description string) {
-	return C.GoString(d.ptr.id),
-		C.GoString(d.ptr.name),
-		C.GoString(d.ptr.vendor),
-		C.GoString(d.ptr.url),
-		C.GoString(d.ptr.manual_url),
-		C.GoString(d.ptr.support_url),
-		C.GoString(d.ptr.version),
-		C.GoString(d.ptr.description)
+func (d *descriptor) strings() descriptorStrings {
+	return descriptorStrings{
+		ID:          d.id(),
+		Name:        C.GoString(d.ptr.name),
+		Vendor:      C.GoString(d.ptr.vendor),
+		URL:         C.GoString(d.ptr.url),
+		ManualURL:   C.GoString(d.ptr.manual_url),
+		SupportURL:  C.GoString(d.ptr.support_url),
+		Version:     C.GoString(d.ptr.version),
+		Description: C.GoString(d.ptr.description),
+	}
 }
 
 // features returns the feature keywords of the descriptor.
@@ -77,7 +93,7 @@ func (d *descriptor) features() []string {
 
 // String implements fmt.Stringer for debugging.
 func (d *descriptor) String() string {
-	_, name, _, _, _, _, _, _ := d.fields()
+	name := d.strings().Name
 	if name == "" {
 		return fmt.Sprintf("descriptor(%p)", d.ptr)
 	}

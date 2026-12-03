@@ -10,11 +10,12 @@ import (
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 	"github.com/nyarla/plugwith/format/clap"
+	"github.com/nyarla/plugwith/host"
 )
 
 // CLAPEditor displays a CLAP plugin GUI in an X11 window.
 //
-// Unlike the VST2 Editor, CLAPEditor does not create its own goroutine. The
+// Unlike VST2Editor, CLAPEditor does not create its own goroutine. The
 // CLAP specification wants GUI calls on the thread that created the plugin,
 // so Start and Pump must be called from the main thread of the JACK client.
 type CLAPEditor struct {
@@ -147,7 +148,7 @@ func (e *CLAPEditor) start() error {
 		// A floating GUI owns its window. Creating an unmapped transient
 		// parent can make some window managers keep the plugin window
 		// hidden, so leave the window to the plugin.
-		if title := clapPluginDisplayName(e.inst.Info); title != "" {
+		if title := host.DisplayName(e.inst.Info.PluginName, e.inst.Info.FileName); title != "" {
 			e.inst.SuggestGUITitle(title)
 		}
 		if err := e.inst.ShowGUI(); err != nil && e.debug {
@@ -349,7 +350,7 @@ func (e *CLAPEditor) Pump() bool {
 		if e.debug {
 			e.logWindowTree()
 		}
-		if e.EmbeddedFailed() {
+		if e.EmbeddingFailed() {
 			e.logger.Printf("embedded CLAP GUI has no viewable child window")
 		}
 	}
@@ -624,9 +625,9 @@ func (e *CLAPEditor) windowChildren(window xproto.Window, depth int) []xproto.Wi
 	return children
 }
 
-// EmbeddedFailed reports whether an embedded GUI has no viewable child
+// EmbeddingFailed reports whether an embedded GUI has no viewable child
 // window. That is the usual sign of a black host window under Xwayland.
-func (e *CLAPEditor) EmbeddedFailed() bool {
+func (e *CLAPEditor) EmbeddingFailed() bool {
 	if e.floating || e.conn == nil || e.win == nil {
 		return false
 	}
@@ -700,7 +701,7 @@ func (e *CLAPEditor) createWindow(conn *xgb.Conn, width, height int) (*x11Window
 		return nil, fmt.Errorf("cannot create X11 window: %w", err)
 	}
 
-	title := clapPluginDisplayName(e.inst.Info)
+	title := host.DisplayName(e.inst.Info.PluginName, e.inst.Info.FileName)
 	if title == "" {
 		title = "CLAP plugin"
 	}
@@ -885,11 +886,4 @@ func (e *CLAPEditor) configureWindow(width, height int) {
 		return
 	}
 	e.conn.Sync()
-}
-
-func clapPluginDisplayName(info *clap.Info) string {
-	if info.PluginName != "" {
-		return info.PluginName
-	}
-	return info.FileName
 }

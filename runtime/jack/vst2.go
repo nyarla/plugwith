@@ -1,14 +1,21 @@
 package jack
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	ossignal "os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/gui/x11"
+	"github.com/nyarla/plugwith/host"
 	jacklib "github.com/xthexder/go-jack"
 	"pipelined.dev/audio/vst2"
 	"pipelined.dev/signal"
@@ -17,13 +24,13 @@ import (
 type processMode int
 
 const (
-	processFloat processMode = iota
-	processDouble
+	processModeFloat processMode = iota
+	processModeDouble
 )
 
-// runtime owns the JACK client and the audio buffers used to transfer samples
-// between JACK and the plugin.
-type runtime struct {
+// vst2Runtime owns the JACK client and the audio buffers used to transfer
+// samples between JACK and a VST2 plugin.
+type vst2Runtime struct {
 	plugin *vst2.Plugin
 	host   *vst2host.Host
 	plan   portPlan
@@ -59,12 +66,12 @@ type runtime struct {
 	sizeWarning atomic.Bool
 }
 
-func newRuntime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*runtime, error) {
-	mode, err := chooseProcessMode(inst.Info)
+func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*vst2Runtime, error) {
+	mode, err := chooseVST2ProcessMode(inst.Info)
 	if err != nil {
 		return nil, err
 	}
-	return &runtime{
+	return &vst2Runtime{
 		plugin:      inst.Plugin(),
 		host:        inst.Host(),
 		plan:        plan,
@@ -77,17 +84,17 @@ func newRuntime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, 
 	}, nil
 }
 
-func chooseProcessMode(info *vst2host.Info) (processMode, error) {
+func chooseVST2ProcessMode(info *vst2host.Info) (processMode, error) {
 	if info.FloatProcessing {
-		return processFloat, nil
+		return processModeFloat, nil
 	}
 	if info.DoubleProcessing {
-		return processDouble, nil
+		return processModeDouble, nil
 	}
 	return 0, errors.New("plugin does not support the VST2 replacing process (neither float nor double)")
 }
 
-func (r *runtime) start() error {
+func (r *vst2Runtime) start() error {
 	r.mu.Lock()
 	r.configureLocked(int(r.client.GetSampleRate()), int(r.client.GetBufferSize()))
 	r.mu.Unlock()
@@ -124,7 +131,7 @@ func (r *runtime) start() error {
 	return nil
 }
 
-func (r *runtime) stop() {
+func (r *vst2Runtime) stop() {
 	if r.client != nil {
 		r.client.Close()
 		r.client = nil
@@ -134,11 +141,11 @@ func (r *runtime) stop() {
 	r.mu.Unlock()
 }
 
-func (r *runtime) signalDone() {
+func (r *vst2Runtime) signalDone() {
 	r.doneOnce.Do(func() { close(r.done) })
 }
 
-func (r *runtime) registerPorts() error {
+func (r *vst2Runtime) registerPorts() error {
 	for i := 1; i <= r.plan.audioIn; i++ {
 		name := fmt.Sprintf("audio_in_%d", i)
 		port := r.client.PortRegister(name, jacklib.DEFAULT_AUDIO_TYPE, jacklib.PortIsInput, 0)
@@ -176,7 +183,7 @@ func (r *runtime) registerPorts() error {
 	return nil
 }
 
-func (r *runtime) configureLocked(sampleRate, bufferSize int) {
+func (r *vst2Runtime) configureLocked(sampleRate, bufferSize int) {
 	if sampleRate <= 0 {
 		sampleRate = int(vst2host.DefaultSampleRate)
 	}
@@ -190,7 +197,7 @@ func (r *runtime) configureLocked(sampleRate, bufferSize int) {
 	r.allocateLocked(bufferSize)
 }
 
-func (r *runtime) bufferSizeChanged(nframes uint32) int {
+func (r *vst2Runtime) bufferSizeChanged(nframes uint32) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -204,7 +211,7 @@ func (r *runtime) bufferSizeChanged(nframes uint32) int {
 	return 0
 }
 
-func (r *runtime) sampleRateChanged(sampleRate uint32) int {
+func (r *vst2Runtime) sampleRateChanged(sampleRate uint32) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -217,7 +224,7 @@ func (r *runtime) sampleRateChanged(sampleRate uint32) int {
 	return 0
 }
 
-func (r *runtime) allocateLocked(frames int) {
+func (r *vst2Runtime) allocateLocked(frames int) {
 	if frames < 1 {
 		frames = 1
 	}
@@ -226,7 +233,7 @@ func (r *runtime) allocateLocked(frames int) {
 	}
 	r.freeBuffersLocked()
 	switch r.mode {
-	case processDouble:
+	case processModeDouble:
 		r.inDouble = vst2.NewDoubleBuffer(r.inChannels, frames)
 		r.outDouble = vst2.NewDoubleBuffer(r.outChannels, frames)
 	default:
@@ -237,12 +244,12 @@ func (r *runtime) allocateLocked(frames int) {
 	r.allocated = true
 }
 
-func (r *runtime) freeBuffersLocked() {
+func (r *vst2Runtime) freeBuffersLocked() {
 	if !r.allocated {
 		return
 	}
 	switch r.mode {
-	case processDouble:
+	case processModeDouble:
 		r.inDouble.Free()
 		r.outDouble.Free()
 		r.inDouble = vst2.DoubleBuffer{}
@@ -260,7 +267,7 @@ func (r *runtime) freeBuffersLocked() {
 // process is the JACK realtime callback. All plugin calls happen under the
 // same mutex as buffer reallocation, so the plugin never sees half updated
 // sample buffers.
-func (r *runtime) process(nframes uint32) int {
+func (r *vst2Runtime) process(nframes uint32) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -289,7 +296,7 @@ func (r *runtime) process(nframes uint32) int {
 	}
 
 	switch r.mode {
-	case processDouble:
+	case processModeDouble:
 		r.processDouble(frames)
 	default:
 		r.processFloat(frames)
@@ -302,7 +309,7 @@ func (r *runtime) process(nframes uint32) int {
 	return 0
 }
 
-func (r *runtime) processFloat(frames int) {
+func (r *vst2Runtime) processFloat(frames int) {
 	r.inFloat.Frames = frames
 	r.outFloat.Frames = frames
 
@@ -320,7 +327,7 @@ func (r *runtime) processFloat(frames int) {
 	}
 }
 
-func (r *runtime) processDouble(frames int) {
+func (r *vst2Runtime) processDouble(frames int) {
 	r.inDouble.Frames = frames
 	r.outDouble.Frames = frames
 
@@ -338,8 +345,8 @@ func (r *runtime) processDouble(frames int) {
 	}
 }
 
-func (r *runtime) sendEvents(events []*jacklib.MidiData) {
-	vstEvents, sysex := midiToVST(events, r.frames)
+func (r *vst2Runtime) sendEvents(events []*jacklib.MidiData) {
+	vstEvents, sysex := midiToVST2(events, r.frames)
 	if vstEvents == nil {
 		for _, data := range sysex {
 			data.Free()
@@ -353,21 +360,21 @@ func (r *runtime) sendEvents(events []*jacklib.MidiData) {
 	}
 }
 
-func (r *runtime) processPluginEvents(events *vst2.EventsPtr) {
+func (r *vst2Runtime) processPluginEvents(events *vst2.EventsPtr) {
 	if events == nil || r.midiOut == nil || r.midiOutBuffer == nil {
 		return
 	}
 	for i := 0; i < events.NumEvents(); i++ {
 		switch event := events.Event(i).(type) {
 		case *vst2.MIDIEvent:
-			r.writeMIDI(event.DeltaFrames, vstMIDIBytes(event))
+			r.writeMIDI(event.DeltaFrames, vst2MIDIBytes(event))
 		case *vst2.SysExMIDIEvent:
 			r.writeMIDI(event.DeltaFrames, event.SysExDump.Bytes())
 		}
 	}
 }
 
-func (r *runtime) writeMIDI(delta int32, data []byte) {
+func (r *vst2Runtime) writeMIDI(delta int32, data []byte) {
 	if len(data) == 0 || r.midiOutBuffer == nil {
 		return
 	}
@@ -421,4 +428,129 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func runVST2Client(path string, cfg config) error {
+	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
+
+	ctx, stopSignals := ossignal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	opts := vst2host.Options{
+		// The final MIDI port plan is known only after the plugin has been
+		// opened, but many plugins ask the host about MIDI in effOpen. Tell
+		// them yes while loading; start() narrows this to the ports that
+		// were actually created.
+		ConfigureHost: func(h *vst2host.Host) {
+			h.SendEvents = true
+			h.ReceiveEvents = true
+		},
+	}
+	if cfg.debug {
+		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
+	}
+	inst, err := vst2host.Open(path, opts)
+	if err != nil {
+		return err
+	}
+	defer inst.Close()
+
+	var editor *x11.VST2Editor
+	if cfg.gui {
+		if !inst.Info.HasEditor {
+			return fmt.Errorf("plugin %s does not provide an editor", host.DisplayName(inst.Info.PluginName, inst.Info.FileName))
+		}
+		editor = x11.NewVST2Editor(inst, logger, cfg.debug)
+		// Set this before the plugin is resumed so sizeWindow requests made
+		// from the audio thread can not race with a later assignment.
+		inst.Host().SizeWindow = editor.RequestSize
+	}
+
+	plan, err := makeVST2PortPlan(inst.Info)
+	if err != nil {
+		return err
+	}
+
+	client, status := jacklib.ClientOpen(vst2ClientName(cfg.name, inst.Info), jacklib.NoStartServer)
+	if client == nil {
+		if err := jacklib.StrError(status); err != nil {
+			return fmt.Errorf("cannot connect to JACK: %w", err)
+		}
+		return errors.New("cannot connect to JACK")
+	}
+
+	r, err := newVST2Runtime(inst, plan, client, logger)
+	if err != nil {
+		client.Close()
+		return err
+	}
+	defer r.stop()
+
+	if err := r.start(); err != nil {
+		return err
+	}
+	if editor != nil {
+		if err := editor.Start(ctx); err != nil {
+			return err
+		}
+		defer editor.Close()
+	}
+
+	fmt.Printf("Plugin: %s (%s)\n", host.DisplayName(inst.Info.PluginName, inst.Info.FileName), inst.Info.Kind)
+	if vendor := inst.Info.Vendor; vendor != "" {
+		fmt.Printf("Vendor: %s\n", vendor)
+	}
+	fmt.Printf("Client: %s\n", client.GetName())
+	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
+	if editor != nil {
+		fmt.Println("Editor: X11 window opened")
+	}
+	logger.Printf("active; press Ctrl-C to quit")
+
+	var editorDone <-chan struct{}
+	if editor != nil {
+		editorDone = editor.Done()
+	}
+	select {
+	case <-ctx.Done():
+		logger.Printf("shutting down")
+	case <-r.done:
+		logger.Printf("JACK server shut down")
+	case <-editorDone:
+		logger.Printf("editor closed, shutting down")
+	}
+	return nil
+}
+
+// makeVST2PortPlan builds the JACK ports that reflect a VST2 plugin's type
+// and declared connectivity.
+func makeVST2PortPlan(info *vst2host.Info) (portPlan, error) {
+	if info == nil {
+		return portPlan{}, errors.New("plugin information is missing")
+	}
+	if !info.HeaderAvailable {
+		return portPlan{}, errors.New("cannot determine the plugin audio I/O on this platform")
+	}
+	if info.Inputs < 0 || info.Outputs < 0 {
+		return portPlan{}, fmt.Errorf("invalid plugin I/O: %d in / %d out", info.Inputs, info.Outputs)
+	}
+
+	plan := portPlan{
+		audioIn:  info.Inputs,
+		audioOut: info.Outputs,
+		// CanReceiveMIDI treats instruments as receiving MIDI even when the
+		// plugin does not answer the capability query.
+		midiIn: info.CanReceiveMIDI(),
+		// A synth may also emit MIDI (arpeggiators, MIDI effects, ...), but
+		// only create an output port when the plugin actually says it can.
+		midiOut: info.CanSendMIDI(),
+	}
+	if plan.audioIn == 0 && plan.audioOut == 0 && !plan.midiIn && !plan.midiOut {
+		return portPlan{}, errors.New("plugin exposes no usable JACK ports")
+	}
+	return plan, nil
+}
+
+func vst2ClientName(requested string, info *vst2host.Info) string {
+	return composeClientName(requested, info.PluginName, info.FileName)
 }

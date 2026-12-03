@@ -174,15 +174,15 @@ func (i *inspector) dispatch(op vst2.PluginOpcode, index int32, value int64, ptr
 	return i.plugin.Dispatch(op, index, value, ptr, opt)
 }
 
-// string dispatches an opcode that fills a NUL terminated ASCII buffer of
-// size bytes.
-func (i *inspector) string(op vst2.PluginOpcode, size int) string {
+// dispatchString dispatches an opcode that fills a NUL terminated ASCII
+// buffer of size bytes.
+func (i *inspector) dispatchString(op vst2.PluginOpcode, size int) string {
 	buf := make([]byte, size)
 	i.dispatch(op, 0, 0, unsafe.Pointer(&buf[0]), 0)
 	return asciiString(buf)
 }
 
-func (i *inspector) parameters(n int) []Parameter {
+func (i *inspector) collectParameters(n int) []Parameter {
 	if n <= 0 {
 		return nil
 	}
@@ -215,7 +215,7 @@ func (i *inspector) parameters(n int) []Parameter {
 	return params
 }
 
-func (i *inspector) programs(n int) []string {
+func (i *inspector) collectPrograms(n int) []string {
 	if n <= 0 {
 		return nil
 	}
@@ -229,7 +229,7 @@ func (i *inspector) programs(n int) []string {
 	return programs
 }
 
-func (i *inspector) capabilities() []Capability {
+func (i *inspector) collectCapabilities() []Capability {
 	caps := make([]Capability, 0, len(canDoStrings))
 	for _, name := range canDoStrings {
 		// PlugCanDo expects a NUL terminated C string.

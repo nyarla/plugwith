@@ -8,7 +8,7 @@ import (
 	"pipelined.dev/audio/vst2"
 )
 
-func TestMakePortPlan(t *testing.T) {
+func TestMakeVST2PortPlan(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		info *vst2host.Info
@@ -70,39 +70,39 @@ func TestMakePortPlan(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := makePortPlan(tc.info)
+			got, err := makeVST2PortPlan(tc.info)
 			if err != nil {
-				t.Fatalf("makePortPlan: %v", err)
+				t.Fatalf("makeVST2PortPlan: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("makePortPlan = %+v, want %+v", got, tc.want)
+				t.Fatalf("makeVST2PortPlan = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestMakePortPlanErrors(t *testing.T) {
+func TestMakeVST2PortPlanErrors(t *testing.T) {
 	for _, info := range []*vst2host.Info{
 		nil,
 		{HeaderAvailable: false, Kind: host.KindEffect, Inputs: 2, Outputs: 2},
 		{HeaderAvailable: true, Kind: host.KindUnknown},
 	} {
-		if _, err := makePortPlan(info); err == nil {
-			t.Errorf("makePortPlan(%+v) returned no error", info)
+		if _, err := makeVST2PortPlan(info); err == nil {
+			t.Errorf("makeVST2PortPlan(%+v) returned no error", info)
 		}
 	}
 }
 
-func TestClientName(t *testing.T) {
+func TestVST2ClientName(t *testing.T) {
 	info := &vst2host.Info{PluginName: "My Synth: 1", FileName: "synth.so"}
-	if got, want := clientName("", info), "My_Synth__1"; got != want {
-		t.Errorf("clientName = %q, want %q", got, want)
+	if got, want := vst2ClientName("", info), "My_Synth__1"; got != want {
+		t.Errorf("vst2ClientName = %q, want %q", got, want)
 	}
-	if got, want := clientName("custom-name", info), "custom-name"; got != want {
-		t.Errorf("clientName = %q, want %q", got, want)
+	if got, want := vst2ClientName("custom-name", info), "custom-name"; got != want {
+		t.Errorf("vst2ClientName = %q, want %q", got, want)
 	}
-	if got := clientName("", &vst2host.Info{}); got != "plugwith" {
-		t.Errorf("clientName = %q, want plugwith", got)
+	if got := vst2ClientName("", &vst2host.Info{}); got != "plugwith" {
+		t.Errorf("vst2ClientName = %q, want plugwith", got)
 	}
 }
 

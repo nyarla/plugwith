@@ -13,20 +13,15 @@
 package jack
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
-	"github.com/nyarla/plugwith/gui/x11"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -156,109 +151,6 @@ func detectFormat(path string) (pluginFormat, error) {
 		return formatCLAP, nil
 	}
 	return 0, fmt.Errorf("not a VST2 or CLAP plugin: %v; %v", vst2Err, clapErr)
-}
-
-func runVST2Client(path string, cfg config) error {
-	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
-
-	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSignals()
-
-	opts := vst2host.Options{
-		// The final MIDI port plan is known only after the plugin has been
-		// opened, but many plugins ask the host about MIDI in effOpen. Tell
-		// them yes while loading; start() narrows this to the ports that
-		// were actually created.
-		ConfigureHost: func(h *vst2host.Host) {
-			h.SendEvents = true
-			h.ReceiveEvents = true
-		},
-	}
-	if cfg.debug {
-		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
-	}
-	inst, err := vst2host.Open(path, opts)
-	if err != nil {
-		return err
-	}
-	defer inst.Close()
-
-	var editor *x11.Editor
-	if cfg.gui {
-		if !inst.Info.HasEditor {
-			return fmt.Errorf("plugin %s does not provide an editor", pluginName(inst.Info))
-		}
-		editor = x11.NewEditor(inst, logger, cfg.debug)
-		// Set this before the plugin is resumed so sizeWindow requests made
-		// from the audio thread can not race with a later assignment.
-		inst.Host().SizeWindow = editor.RequestSize
-	}
-
-	plan, err := makePortPlan(inst.Info)
-	if err != nil {
-		return err
-	}
-
-	client, status := jacklib.ClientOpen(clientName(cfg.name, inst.Info), jacklib.NoStartServer)
-	if client == nil {
-		if err := jacklib.StrError(status); err != nil {
-			return fmt.Errorf("cannot connect to JACK: %w", err)
-		}
-		return errors.New("cannot connect to JACK")
-	}
-
-	r, err := newRuntime(inst, plan, client, logger)
-	if err != nil {
-		client.Close()
-		return err
-	}
-	defer r.stop()
-
-	if err := r.start(); err != nil {
-		return err
-	}
-	if editor != nil {
-		if err := editor.Start(ctx); err != nil {
-			return err
-		}
-		defer editor.Close()
-	}
-
-	fmt.Printf("Plugin: %s (%s)\n", pluginName(inst.Info), inst.Info.Kind)
-	if vendor := inst.Info.Vendor; vendor != "" {
-		fmt.Printf("Vendor: %s\n", vendor)
-	}
-	fmt.Printf("Client: %s\n", client.GetName())
-	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
-	if editor != nil {
-		fmt.Println("Editor: X11 window opened")
-	}
-	logger.Printf("active; press Ctrl-C to quit")
-
-	var editorDone <-chan struct{}
-	if editor != nil {
-		editorDone = editor.Done()
-	}
-	select {
-	case <-ctx.Done():
-		logger.Printf("shutting down")
-	case <-r.done:
-		logger.Printf("JACK server shut down")
-	case <-editorDone:
-		logger.Printf("editor closed, shutting down")
-	}
-	return nil
-}
-
-func pluginName(info *vst2host.Info) string {
-	if info.PluginName != "" {
-		return info.PluginName
-	}
-	return info.FileName
-}
-
-func clientName(requested string, info *vst2host.Info) string {
-	return composeClientName(requested, info.PluginName, info.FileName)
 }
 
 // composeClientName picks the JACK client name from the requested name or the

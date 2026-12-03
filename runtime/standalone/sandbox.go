@@ -25,10 +25,6 @@ const probeCommand = "__probe"
 // defaultProbeTimeout bounds a single plugin probe.
 const defaultProbeTimeout = 30 * time.Second
 
-// vst2Format labels VST2 probe results on the wire. CLAP results use
-// clap.Format.
-const vst2Format = "VST2"
-
 // runProbeChild implements the hidden probe subcommand. The results are
 // written as JSON to the file descriptor the parent passed (fd 3) so that
 // anything the plugin prints can not corrupt them. A bundled CLAP library
@@ -70,20 +66,9 @@ type probeResponse struct {
 func probeInProcess(path string, opts options) []probeResponse {
 	var responses []probeResponse
 	if isCLAPPath(path) {
-		infos, err := clap.ProbeWith(path, opts.clapOptions())
-		for _, info := range infos {
-			responses = append(responses, newProbeResponse(path, clap.Format, info))
-		}
-		if err != nil {
-			responses = append(responses, probeResponse{Path: path, Format: clap.Format, Error: err.Error()})
-		}
+		responses = probeCLAPInProcess(path, opts)
 	} else {
-		info, err := vst2host.ProbeWith(path, opts.probeOptions())
-		if err != nil {
-			responses = append(responses, probeResponse{Path: path, Format: vst2Format, Error: err.Error()})
-		} else {
-			responses = append(responses, newProbeResponse(path, vst2Format, info))
-		}
+		responses = probeVST2InProcess(path, opts)
 	}
 	if len(responses) == 0 {
 		responses = append(responses, probeResponse{
@@ -121,8 +106,8 @@ type pluginInfo struct {
 	CLAP *clap.Info
 }
 
-// value returns the underlying information in a form that json can encode.
-func (p pluginInfo) value() any {
+// jsonValue returns the underlying information in a form that json can encode.
+func (p pluginInfo) jsonValue() any {
 	if p.CLAP != nil {
 		return p.CLAP
 	}

@@ -8,8 +8,8 @@ package host
 type Kind string
 
 const (
-	// KindInstrument is a VST instrument (synth, sampler, ...). It normally
-	// consumes MIDI and produces audio.
+	// KindInstrument is an instrument plugin (synth, sampler, ...). It
+	// normally consumes MIDI and produces audio.
 	KindInstrument Kind = "instrument"
 	// KindEffect is an audio effect (including dynamics, reverb, ...).
 	KindEffect Kind = "effect"

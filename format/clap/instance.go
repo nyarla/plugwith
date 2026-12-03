@@ -177,7 +177,7 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 		}
 	}
 
-	if !e.version().Compatible() {
+	if !e.version().IsCompatible() {
 		e.close()
 		return nil, fmt.Errorf("incompatible CLAP version %s", e.version())
 	}
@@ -227,8 +227,8 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 	inst.scanPorts()
 	inst.inChannels = channelCount(inst.audioInputs)
 	inst.outChannels = channelCount(inst.audioOutputs)
-	inst.Info.Inputs = intPtr(inst.inChannels)
-	inst.Info.Outputs = intPtr(inst.outChannels)
+	inst.Info.Inputs = intPointer(inst.inChannels)
+	inst.Info.Outputs = intPointer(inst.outChannels)
 	inst.inPortChannels = portChannels(inst.audioInputs)
 	inst.outPortChannels = portChannels(inst.audioOutputs)
 
@@ -262,8 +262,7 @@ func findDescriptor(factory *pluginFactory, opts OpenOptions) (*descriptor, erro
 			if d == nil {
 				continue
 			}
-			id, _, _, _, _, _, _, _ := d.fields()
-			if id == opts.PluginID {
+			if d.id() == opts.PluginID {
 				return d, nil
 			}
 		}
@@ -824,4 +823,4 @@ func channelCount(ports []AudioPort) int {
 	return total
 }
 
-func intPtr(value int) *int { return &value }
+func intPointer(value int) *int { return &value }

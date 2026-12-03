@@ -17,6 +17,7 @@ import (
 	"github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/gui/x11"
+	"github.com/nyarla/plugwith/host"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -109,7 +110,7 @@ func runCLAPClient(path string, cfg config) error {
 	defer inst.Close()
 
 	if cfg.gui && !inst.HasGUI() {
-		return fmt.Errorf("plugin %s does not provide a CLAP GUI", clapPluginName(inst.Info))
+		return fmt.Errorf("plugin %s does not provide a CLAP GUI", host.DisplayName(inst.Info.PluginName, inst.Info.FileName))
 	}
 
 	plan, err := makeCLAPPortPlan(inst.AudioInputs(), inst.AudioOutputs(), inst.NoteInputs(), inst.NoteOutputs())
@@ -155,10 +156,10 @@ func runCLAPClient(path string, cfg config) error {
 			return errors.New("-gui-floating and -gui-embedded cannot be used together")
 		}
 		if cfg.guiFloating && !inst.GUISupported(clap.GUIApiX11, true) {
-			return fmt.Errorf("plugin %s does not support a floating X11 GUI", clapPluginName(inst.Info))
+			return fmt.Errorf("plugin %s does not support a floating X11 GUI", host.DisplayName(inst.Info.PluginName, inst.Info.FileName))
 		}
 		floating := cfg.guiFloating
-		if !floating && !cfg.guiEmbedded && waylandSession() && inst.GUISupported(clap.GUIApiX11, true) {
+		if !floating && !cfg.guiEmbedded && isWaylandSession() && inst.GUISupported(clap.GUIApiX11, true) {
 			// Embedded X11 windows are unreliable under Xwayland: the host
 			// window can stay black even though set_parent/show succeeded.
 			logger.Printf("Wayland session detected; using a floating CLAP GUI")
@@ -193,7 +194,7 @@ func runCLAPClient(path string, cfg config) error {
 		}()
 	}
 
-	fmt.Printf("Plugin: %s (%s)\n", clapPluginName(inst.Info), inst.Info.Kind)
+	fmt.Printf("Plugin: %s (%s)\n", host.DisplayName(inst.Info.PluginName, inst.Info.FileName), inst.Info.Kind)
 	if vendor := inst.Info.Vendor; vendor != "" {
 		fmt.Printf("Vendor: %s\n", vendor)
 	}
@@ -242,7 +243,7 @@ func runCLAPClient(path string, cfg config) error {
 				!triedFloating &&
 				!editor.Floating() &&
 				time.Since(editorStarted) > time.Second &&
-				editor.EmbeddedFailed() &&
+				editor.EmbeddingFailed() &&
 				inst.GUISupported(clap.GUIApiX11, true) {
 				triedFloating = true
 				logger.Printf("embedded CLAP GUI has no visible child window; retrying as a floating window")
@@ -657,17 +658,10 @@ func clapChannelCount(ports []clap.AudioPort) int {
 	return total
 }
 
-// waylandSession reports whether the process runs in a Wayland session and
+// isWaylandSession reports whether the process runs in a Wayland session and
 // X11 access goes through Xwayland.
-func waylandSession() bool {
+func isWaylandSession() bool {
 	return os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("XDG_SESSION_TYPE") == "wayland"
-}
-
-func clapPluginName(info *clap.Info) string {
-	if info.PluginName != "" {
-		return info.PluginName
-	}
-	return info.FileName
 }
 
 func clapClientName(requested string, info *clap.Info) string {
