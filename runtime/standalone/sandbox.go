@@ -16,6 +16,7 @@ import (
 
 	"github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	vst3host "github.com/nyarla/plugwith/format/vst3"
 )
 
 // probeCommand is the hidden subcommand that inspects one plugin. The
@@ -65,9 +66,12 @@ type probeResponse struct {
 // probe child, and directly when re-execution is impossible.
 func probeInProcess(path string, opts options) []probeResponse {
 	var responses []probeResponse
-	if isCLAPPath(path) {
+	switch {
+	case isCLAPPath(path):
 		responses = probeCLAPInProcess(path, opts)
-	} else {
+	case isVST3Path(path):
+		responses = probeVST3InProcess(path, opts)
+	default:
 		responses = probeVST2InProcess(path, opts)
 	}
 	if len(responses) == 0 {
@@ -99,19 +103,24 @@ func probeResultWriter() (io.Writer, func() error) {
 	return os.Stdout, func() error { return nil }
 }
 
-// pluginInfo is a probe result of either format. Exactly one of the two
-// fields is set.
+// pluginInfo is a probe result of one format. Exactly one of the fields is
+// set.
 type pluginInfo struct {
 	VST2 *vst2host.Info
+	VST3 *vst3host.Info
 	CLAP *clap.Info
 }
 
 // jsonValue returns the underlying information in a form that json can encode.
 func (p pluginInfo) jsonValue() any {
-	if p.CLAP != nil {
+	switch {
+	case p.CLAP != nil:
 		return p.CLAP
+	case p.VST3 != nil:
+		return p.VST3
+	default:
+		return p.VST2
 	}
-	return p.VST2
 }
 
 // probePlugin inspects one plugin in a child process. Plugins are native
@@ -203,6 +212,13 @@ func decodeProbeResponses(responses []probeResponse) ([]pluginInfo, error) {
 				continue
 			}
 			infos = append(infos, pluginInfo{CLAP: &info})
+		case vst3host.Format:
+			var info vst3host.Info
+			if err := json.Unmarshal(response.Info, &info); err != nil {
+				errs = append(errs, fmt.Errorf("invalid VST3 probe result: %w", err))
+				continue
+			}
+			infos = append(infos, pluginInfo{VST3: &info})
 		default:
 			var info vst2host.Info
 			if err := json.Unmarshal(response.Info, &info); err != nil {
@@ -227,11 +243,23 @@ func isCLAPPath(path string) bool {
 	return strings.EqualFold(filepath.Ext(path), ".clap")
 }
 
+// isVST3Path reports whether path is a VST3 bundle or module. The extension
+// is not always enough because the shared library inside a .vst3 bundle is
+// an ordinary .so, so the format package also checks for the VST3 entry
+// point.
+func isVST3Path(path string) bool {
+	return vst3host.LooksLikeVST3(path)
+}
+
 func formatOf(path string) string {
-	if isCLAPPath(path) {
+	switch {
+	case isCLAPPath(path):
 		return clap.Format
+	case isVST3Path(path):
+		return vst3host.Format
+	default:
+		return vst2Format
 	}
-	return vst2Format
 }
 
 // limitWriter keeps at most max bytes and discards the rest.

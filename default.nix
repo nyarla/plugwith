@@ -26,16 +26,17 @@ buildGoModule {
     CGO_ENABLED = "1";
   };
 
+  # The VST3 shim contains C++ objects. Go's internal linker can not handle
+  # their symbol tables, so keep the default external link mode.
   ldflags = [
     "-s"
     "-w"
-    "-linkmode=internal"
   ];
 
   checkPhase = "true";
 
   meta = {
-    description = "a small VST2 plugin host";
+    description = "a small VST2, VST3 and CLAP plugin host";
     homepage = "https://github.com/nyarla/plugwith";
     mainProgram = "plugwith";
     platforms = lib.platforms.linux;

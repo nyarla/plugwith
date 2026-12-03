@@ -1,14 +1,17 @@
 # plugwith
 
-VST2 / CLAP プラグインホスト（開発中）。プラグインの情報を表示する
+VST2 / VST3 / CLAP プラグインホスト（開発中）。プラグインの情報を表示する
 スタンドアロン CLI `plugwith` と、VST2 / CLAP プラグインを JACK クライアント
 として動かす `plugwith-jack-client` を実装しています。
 
 ## 必要なもの
 
 - Go 1.26 以降
-- cgo が使える C コンパイラ（`pipelined.dev/audio/vst2` が cgo を使います）
+- cgo が使える C / C++ コンパイラ（`pipelined.dev/audio/vst2` が cgo を、
+  VST3 対応が C++ の shim を使います）
 - CLAP の C ヘッダ（`include/clap` に同梱、追加の依存は不要）
+- VST3 の C++ ヘッダ（`include/vst3` に同梱、追加の依存は不要。MIT、
+  `include/vst3/LICENSE` を参照）
 - JACK 2 の開発ファイル（`plugwith-jack-client` が `libjack` を使います）
 - `plugwith-jack-client -gui` を使う場合は X11 の `DISPLAY`
 
@@ -66,7 +69,7 @@ Programs:
 | コマンド | 説明 |
 | --- | --- |
 | `plugwith info <plugin>...` | プラグインの情報を表示する（`plugwith <plugin>` も同じ） |
-| `plugwith scan [dir]...` | ディレクトリを走査して見つかったプラグインを一覧表示する |
+| `plugwith scan [dir]...` | VST2 プラグインを走査して一覧表示する |
 | `plugwith paths` | OS ごとの既定の VST2 ディレクトリを表示する |
 
 オプション（`info` / `scan` 共通）:
@@ -80,6 +83,39 @@ Programs:
 
 オプションはプラグインのパスの後ろに書いても構いません
 （`plugwith info plugin.so -json`）。
+
+## VST3 プラグイン
+
+`.vst3` バンドル（`Contents/<machine>-linux/*.so` を含むディレクトリ）は
+`plugwith info` で情報を表示できます。バンドル内の共有ライブラリを直接
+指定することもできます。1 つのモジュールが複数の audio module class を
+公開する場合は、同じパスを持つ項目が複数表示されます。
+
+```console
+$ ./plugwith info /usr/lib/vst3/Gain.vst3
+Path:                   /usr/lib/vst3/Gain.vst3
+Format:                 VST3 (VST 3.8.1)
+Name:                   Gain
+Vendor:                 nyarla
+Version:                1.2.3
+Category:               Audio Module Class
+Sub-category:           Fx, Analyzer
+Kind:                   analysis
+Unique ID:              11111111222233334444555566667777
+Inputs / outputs:       2 in / 2 out
+MIDI inputs / outputs:  1 / 0
+Parameters:             2
+Programs:               2
+Latency:                7 samples
+Tail:                   none
+Precision:              float32, float64
+Editor:                 no
+Module:                 /usr/lib/vst3/Gain.vst3/Contents/x86_64-linux/Gain.so
+```
+
+VST3 のパラメータは正規化値とプラグインの表示値を表示します。音声処理と
+エディタの表示は未実装です。`plugwith scan` の VST3 対応（バンドルの再帰
+探索と既定パス）も未実装です。
 
 ## CLAP プラグイン
 
