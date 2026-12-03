@@ -5,7 +5,8 @@
 // instantiates every audio module class, asks the component and edit
 // controller for their information and serializes the result as JSON for the
 // Go side. It also keeps a selected class alive for audio processing and
-// translates JACK-style MIDI messages to and from VST3 events.
+// translates JACK-style MIDI messages to and from VST3 events. It also owns
+// the IPlugView / IPlugFrame / Linux IRunLoop objects used by the X11 editor.
 //
 // The VST3 interface headers are vendored under include/vst3 (MIT, see
 // include/vst3/LICENSE). Nothing of the SDK is compiled into the host: only
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -31,6 +33,8 @@
 
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/base/ipluginbase.h"
+#include "pluginterfaces/gui/iplugview.h"
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #include "pluginterfaces/vst/ivstattributes.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
@@ -495,6 +499,14 @@ public:
 class HostComponentHandler final : public IComponentHandler
 {
 public:
+	using PerformEditCallback = void (*)(void*, ParamID, ParamValue);
+
+	void setPerformEditCallback(PerformEditCallback callback, void* context)
+	{
+		performEditCallback_ = callback;
+		performEditContext_ = context;
+	}
+
 	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override
 	{
 		if (sameIID(iid, FUnknown_iid) || sameIID(iid, IComponentHandler_iid))
@@ -510,7 +522,12 @@ public:
 	uint32 PLUGIN_API release() override { return 1; }
 
 	tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
-	tresult PLUGIN_API performEdit(ParamID, ParamValue) override { return kResultOk; }
+	tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override
+	{
+		if (performEditCallback_ != nullptr)
+			performEditCallback_(performEditContext_, id, value);
+		return kResultOk;
+	}
 	tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
 	tresult PLUGIN_API restartComponent(int32 flags) override
 	{
@@ -522,6 +539,233 @@ public:
 
 private:
 	std::atomic<int32> restartFlags_{0};
+	PerformEditCallback performEditCallback_ = nullptr;
+	void* performEditContext_ = nullptr;
+};
+
+// PlugFrame is passed to IPlugView::setFrame. Besides handling resize requests
+// it provides the Linux IRunLoop that VSTGUI, DPF and other toolkits use to
+// drive their GUI event loops. The frame is owned by Instance and lives longer
+// than any view attached to it.
+class PlugFrame final : public IPlugFrame, public Steinberg::Linux::IRunLoop
+{
+public:
+	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override
+	{
+		if (sameIID(iid, FUnknown_iid) || sameIID(iid, IPlugFrame_iid))
+		{
+			*obj = static_cast<IPlugFrame*>(this);
+			return kResultOk;
+		}
+		if (sameIID(iid, Steinberg::Linux::IRunLoop_iid))
+		{
+			*obj = static_cast<Steinberg::Linux::IRunLoop*>(this);
+			return kResultOk;
+		}
+		*obj = nullptr;
+		return kNoInterface;
+	}
+
+	// The frame is a host-owned member of Instance; a view must not destroy it.
+	uint32 PLUGIN_API addRef() override { return 1; }
+	uint32 PLUGIN_API release() override { return 1; }
+
+	tresult PLUGIN_API resizeView(IPlugView*, ViewRect* newSize) override
+	{
+		if (newSize == nullptr)
+			return kInvalidArgument;
+		const int32 width = newSize->right - newSize->left;
+		const int32 height = newSize->bottom - newSize->top;
+		if (width <= 0 || height <= 0)
+			return kInvalidArgument;
+		std::lock_guard<std::mutex> lock(mutex_);
+		pendingWidth_ = width;
+		pendingHeight_ = height;
+		pendingResize_ = true;
+		return kResultOk;
+	}
+
+	bool takeResize(int32& width, int32& height)
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!pendingResize_)
+			return false;
+		width = pendingWidth_;
+		height = pendingHeight_;
+		pendingResize_ = false;
+		return true;
+	}
+
+	tresult PLUGIN_API registerEventHandler(Steinberg::Linux::IEventHandler* handler,
+	                                        Steinberg::Linux::FileDescriptor fd) override
+	{
+		if (handler == nullptr || fd < 0)
+			return kInvalidArgument;
+		handler->addRef();
+		std::lock_guard<std::mutex> lock(mutex_);
+		eventHandlers_.push_back(EventHandler{handler, fd});
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API unregisterEventHandler(Steinberg::Linux::IEventHandler* handler) override
+	{
+		if (handler == nullptr)
+			return kInvalidArgument;
+		Steinberg::Linux::IEventHandler* removed = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			for (auto it = eventHandlers_.begin(); it != eventHandlers_.end(); ++it)
+			{
+				if (it->handler == handler)
+				{
+					removed = it->handler;
+					eventHandlers_.erase(it);
+					break;
+				}
+			}
+		}
+		if (removed == nullptr)
+			return kResultFalse;
+		removed->release();
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API registerTimer(Steinberg::Linux::ITimerHandler* handler,
+	                                 Steinberg::Linux::TimerInterval milliseconds) override
+	{
+		if (handler == nullptr)
+			return kInvalidArgument;
+		const auto interval = std::chrono::milliseconds(milliseconds > 0 ? milliseconds : 1);
+		handler->addRef();
+		std::lock_guard<std::mutex> lock(mutex_);
+		timers_.push_back(Timer{handler, interval, std::chrono::steady_clock::now() + interval});
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API unregisterTimer(Steinberg::Linux::ITimerHandler* handler) override
+	{
+		if (handler == nullptr)
+			return kInvalidArgument;
+		Steinberg::Linux::ITimerHandler* removed = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			for (auto it = timers_.begin(); it != timers_.end(); ++it)
+			{
+				if (it->handler == handler)
+				{
+					removed = it->handler;
+					timers_.erase(it);
+					break;
+				}
+			}
+		}
+		if (removed == nullptr)
+			return kResultFalse;
+		removed->release();
+		return kResultOk;
+	}
+
+	int32 fdCount()
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		return static_cast<int32>(eventHandlers_.size());
+	}
+
+	int32 fds(int32* out, int32 capacity)
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const int32 total = static_cast<int32>(eventHandlers_.size());
+		if (out != nullptr)
+		{
+			const int32 count = std::min(total, capacity);
+			for (int32 i = 0; i < count; i++)
+				out[i] = eventHandlers_[i].fd;
+		}
+		return total;
+	}
+
+	void dispatchFD(int32 fd)
+	{
+		std::vector<Steinberg::Linux::IEventHandler*> due;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			for (const auto& entry : eventHandlers_)
+			{
+				if (entry.fd != fd)
+					continue;
+				entry.handler->addRef();
+				due.push_back(entry.handler);
+			}
+		}
+		for (auto* handler : due)
+		{
+			handler->onFDIsSet(fd);
+			handler->release();
+		}
+	}
+
+	void pumpTimers()
+	{
+		std::vector<Steinberg::Linux::ITimerHandler*> due;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			const auto now = std::chrono::steady_clock::now();
+			for (auto& timer : timers_)
+			{
+				if (now < timer.next)
+					continue;
+				timer.next = now + timer.interval;
+				timer.handler->addRef();
+				due.push_back(timer.handler);
+			}
+		}
+		for (auto* handler : due)
+		{
+			handler->onTimer();
+			handler->release();
+		}
+	}
+
+	void clear()
+	{
+		std::vector<Steinberg::Linux::IEventHandler*> events;
+		std::vector<Steinberg::Linux::ITimerHandler*> timers;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			pendingResize_ = false;
+			for (const auto& entry : eventHandlers_)
+				events.push_back(entry.handler);
+			for (const auto& timer : timers_)
+				timers.push_back(timer.handler);
+			eventHandlers_.clear();
+			timers_.clear();
+		}
+		for (auto* handler : events)
+			handler->release();
+		for (auto* handler : timers)
+			handler->release();
+	}
+
+private:
+	struct EventHandler
+	{
+		Steinberg::Linux::IEventHandler* handler = nullptr;
+		Steinberg::Linux::FileDescriptor fd = -1;
+	};
+
+	struct Timer
+	{
+		Steinberg::Linux::ITimerHandler* handler = nullptr;
+		std::chrono::milliseconds interval{1};
+		std::chrono::steady_clock::time_point next;
+	};
+
+	std::mutex mutex_;
+	int32 pendingWidth_ = 0;
+	int32 pendingHeight_ = 0;
+	bool pendingResize_ = false;
+	std::vector<EventHandler> eventHandlers_;
+	std::vector<Timer> timers_;
 };
 
 using GetFactoryProc = IPluginFactory* (*)();
@@ -958,8 +1202,9 @@ bool describeClass(Module& module, const PClassInfo2& classInfo,
 	}
 	// Do not call createView() just to discover whether an editor exists.
 	// Some plugins start GUI threads or timers there and crash when the
-	// view is released without a host frame. VST3 GUI support is not
-	// implemented yet, so the probe reports no editor.
+	// view is released without a host frame. The probe therefore reports no
+	// editor; Open() reports whether a controller is available and the GUI
+	// host creates the view only when -gui is requested.
 	json.key("hasEditor");
 	json.boolean(false);
 	json.endObject();
@@ -1416,6 +1661,7 @@ public:
 			}
 		}
 
+		handler_.setPerformEditCallback(&Instance::performEditThunk, this);
 		if (controller_ != nullptr)
 			controller_->setComponentHandler(&handler_);
 
@@ -1479,7 +1725,13 @@ public:
 
 	void close()
 	{
+		destroyView();
 		deactivate();
+		handler_.setPerformEditCallback(nullptr, nullptr);
+		{
+			std::lock_guard<std::mutex> lock(parameterMutex_);
+			pendingParameters_.clear();
+		}
 
 		if (midiMapping_ != nullptr)
 		{
@@ -1668,6 +1920,157 @@ public:
 	bool hasMIDIInput() const { return hasEventInput_; }
 	bool hasMIDIOutput() const { return hasEventOutput_; }
 
+	bool hasEditor() const { return controller_ != nullptr; }
+
+	bool createView(std::string& error)
+	{
+		if (view_ != nullptr)
+			return true;
+		if (controller_ == nullptr)
+		{
+			error = "plugin has no edit controller";
+			return false;
+		}
+
+		view_ = controller_->createView(ViewType::kEditor);
+		if (view_ == nullptr)
+		{
+			error = "plugin does not provide an editor";
+			return false;
+		}
+		if (view_->isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) != kResultTrue)
+		{
+			view_->release();
+			view_ = nullptr;
+			error = "plugin editor does not support X11 embedding";
+			return false;
+		}
+
+		view_->setFrame(&frame_);
+		IPlugViewContentScaleSupport* scale = nullptr;
+		if (view_->queryInterface(IPlugViewContentScaleSupport_iid,
+		                          reinterpret_cast<void**>(&scale)) == kResultOk &&
+		    scale != nullptr)
+		{
+			// X11 coordinates are physical pixels.
+			scale->setContentScaleFactor(1.0f);
+			scale->release();
+		}
+		debugLine(debug_, "editor view created: " +
+		                      fixedString(classInfo_.name, sizeof(classInfo_.name)));
+		return true;
+	}
+
+	void destroyView()
+	{
+		if (view_ == nullptr)
+			return;
+		if (viewAttached_)
+		{
+			view_->removed();
+			viewAttached_ = false;
+		}
+		view_->setFrame(nullptr);
+		view_->release();
+		view_ = nullptr;
+		frame_.clear();
+		debugLine(debug_, "editor view destroyed: " +
+		                      fixedString(classInfo_.name, sizeof(classInfo_.name)));
+	}
+
+	bool attachView(uint64_t parent, std::string& error)
+	{
+		if (view_ == nullptr)
+		{
+			error = "plugin editor view is not created";
+			return false;
+		}
+		if (viewAttached_)
+		{
+			error = "plugin editor view is already attached";
+			return false;
+		}
+		void* handle = reinterpret_cast<void*>(static_cast<uintptr_t>(parent));
+		if (view_->attached(handle, kPlatformTypeX11EmbedWindowID) != kResultOk)
+		{
+			error = "plugin editor could not attach to the X11 window";
+			return false;
+		}
+		viewAttached_ = true;
+		return true;
+	}
+
+	void detachView()
+	{
+		if (view_ != nullptr && viewAttached_)
+		{
+			view_->removed();
+			viewAttached_ = false;
+		}
+	}
+
+	bool viewSize(int32& width, int32& height) const
+	{
+		if (view_ == nullptr)
+			return false;
+		ViewRect rect;
+		if (view_->getSize(&rect) != kResultOk)
+			return false;
+		width = rect.right - rect.left;
+		height = rect.bottom - rect.top;
+		return width > 0 && height > 0;
+	}
+
+	bool viewCanResize() const
+	{
+		return view_ != nullptr && view_->canResize() == kResultTrue;
+	}
+
+	bool checkViewSize(int32& width, int32& height) const
+	{
+		if (view_ == nullptr || width <= 0 || height <= 0)
+			return false;
+		ViewRect rect(0, 0, width, height);
+		view_->checkSizeConstraint(&rect);
+		width = rect.right - rect.left;
+		height = rect.bottom - rect.top;
+		return width > 0 && height > 0;
+	}
+
+	bool viewOnSize(int32 width, int32 height, std::string& error)
+	{
+		if (view_ == nullptr)
+		{
+			error = "plugin editor view is not created";
+			return false;
+		}
+		if (width <= 0 || height <= 0)
+		{
+			error = "invalid plugin editor size";
+			return false;
+		}
+		ViewRect rect(0, 0, width, height);
+		const tresult result = view_->onSize(&rect);
+		if (result != kResultOk)
+		{
+			error = "plugin editor rejected its size";
+			return false;
+		}
+		return true;
+	}
+
+	void viewFocus(bool focused)
+	{
+		if (view_ != nullptr)
+			view_->onFocus(focused ? 1 : 0);
+	}
+
+	bool takeViewResize(int32& width, int32& height) { return frame_.takeResize(width, height); }
+	int32 runLoopFDCount() { return frame_.fdCount(); }
+	int32 runLoopFDs(int32* out, int32 capacity) { return frame_.fds(out, capacity); }
+	void dispatchRunLoopFD(int32 fd) { frame_.dispatchFD(fd); }
+	void pumpRunLoopTimers() { frame_.pumpTimers(); }
+
 	bool infoJson(std::string& output, std::string& error) const
 	{
 		if (component_ == nullptr)
@@ -1714,7 +2117,7 @@ public:
 			json.number(processor_->getTailSamples());
 		}
 		json.key("hasEditor");
-		json.boolean(false);
+		json.boolean(hasEditor());
 		json.endObject();
 		output = json.str();
 		return true;
@@ -1810,6 +2213,7 @@ private:
 		outputChanges_.clear();
 		outEvents_.clear();
 		updateContext();
+		applyPendingParameters();
 		fillInputEvents(events, eventCount, frames);
 
 		const tresult result = processor_->process(data);
@@ -1895,6 +2299,35 @@ private:
 			return 0.0;
 		const double samples = static_cast<double>(processedSamples_ + frame);
 		return (samples / sampleRate_) * 2.0;
+	}
+
+	static void performEditThunk(void* context, ParamID id, ParamValue value)
+	{
+		static_cast<Instance*>(context)->queueParameter(id, value);
+	}
+
+	void queueParameter(ParamID id, ParamValue value)
+	{
+		std::lock_guard<std::mutex> lock(parameterMutex_);
+		pendingParameters_[id] = value;
+	}
+
+	void applyPendingParameters()
+	{
+		std::map<ParamID, ParamValue> pending;
+		{
+			std::lock_guard<std::mutex> lock(parameterMutex_);
+			pending.swap(pendingParameters_);
+		}
+		for (const auto& entry : pending)
+		{
+			int32 queueIndex = 0;
+			IParamValueQueue* queue = inputChanges_.addParameterData(entry.first, queueIndex);
+			if (queue == nullptr)
+				continue;
+			int32 pointIndex = 0;
+			queue->addPoint(0, entry.second, pointIndex);
+		}
 	}
 
 	void addParameterForMIDI(int16 channel, CtrlNumber controller, int32 frame, double value)
@@ -2171,8 +2604,11 @@ private:
 	PClassInfo2 classInfo_ = {};
 	HostApplication host_;
 	HostComponentHandler handler_;
+	PlugFrame frame_;
 	IComponent* component_ = nullptr;
 	IEditController* controller_ = nullptr;
+	IPlugView* view_ = nullptr;
+	bool viewAttached_ = false;
 	IAudioProcessor* processor_ = nullptr;
 	IConnectionPoint* componentCP_ = nullptr;
 	IConnectionPoint* controllerCP_ = nullptr;
@@ -2201,6 +2637,9 @@ private:
 	ParameterChanges outputChanges_;
 	ProcessContext context_ = {};
 	std::vector<OutputEvent> outEvents_;
+
+	std::mutex parameterMutex_;
+	std::map<ParamID, ParamValue> pendingParameters_;
 
 	bool floatProcessing_ = false;
 	bool doubleProcessing_ = false;
@@ -2338,6 +2777,198 @@ extern "C" int32_t pw_vst3_instance_audio_inputs(pw_vst3_instance* instance)
 extern "C" int32_t pw_vst3_instance_audio_outputs(pw_vst3_instance* instance)
 {
 	return instance != nullptr ? instance->impl.audioOutputs() : 0;
+}
+
+extern "C" int pw_vst3_instance_has_editor(pw_vst3_instance* instance)
+{
+	return instance != nullptr && instance->impl.hasEditor() ? 1 : 0;
+}
+
+extern "C" int pw_vst3_instance_create_view(pw_vst3_instance* instance, char** out_error)
+{
+	if (out_error != nullptr)
+		*out_error = nullptr;
+	if (instance == nullptr)
+	{
+		setError(out_error, "invalid VST3 instance");
+		return 0;
+	}
+	try
+	{
+		std::string error;
+		if (!instance->impl.createView(error))
+		{
+			setError(out_error, error);
+			return 0;
+		}
+		return 1;
+	}
+	catch (const std::exception& e)
+	{
+		setError(out_error, std::string("failed to create VST3 editor: ") + e.what());
+		return 0;
+	}
+	catch (...)
+	{
+		setError(out_error, "failed to create VST3 editor with an unknown exception");
+		return 0;
+	}
+}
+
+extern "C" void pw_vst3_instance_destroy_view(pw_vst3_instance* instance)
+{
+	if (instance != nullptr)
+		instance->impl.destroyView();
+}
+
+extern "C" int pw_vst3_instance_view_size(pw_vst3_instance* instance, int32_t* width,
+                                           int32_t* height)
+{
+	if (instance == nullptr)
+		return 0;
+	int32 w = 0;
+	int32 h = 0;
+	if (!instance->impl.viewSize(w, h))
+		return 0;
+	if (width != nullptr)
+		*width = w;
+	if (height != nullptr)
+		*height = h;
+	return 1;
+}
+
+extern "C" int pw_vst3_instance_view_can_resize(pw_vst3_instance* instance)
+{
+	return instance != nullptr && instance->impl.viewCanResize() ? 1 : 0;
+}
+
+extern "C" int pw_vst3_instance_view_check_size(pw_vst3_instance* instance, int32_t* width,
+                                                 int32_t* height)
+{
+	if (instance == nullptr || width == nullptr || height == nullptr)
+		return 0;
+	int32 w = *width;
+	int32 h = *height;
+	if (!instance->impl.checkViewSize(w, h))
+		return 0;
+	*width = w;
+	*height = h;
+	return 1;
+}
+
+extern "C" int pw_vst3_instance_view_attach(pw_vst3_instance* instance, uint64_t parent,
+                                             char** out_error)
+{
+	if (out_error != nullptr)
+		*out_error = nullptr;
+	if (instance == nullptr)
+	{
+		setError(out_error, "invalid VST3 instance");
+		return 0;
+	}
+	try
+	{
+		std::string error;
+		if (!instance->impl.attachView(parent, error))
+		{
+			setError(out_error, error);
+			return 0;
+		}
+		return 1;
+	}
+	catch (const std::exception& e)
+	{
+		setError(out_error, std::string("failed to attach VST3 editor: ") + e.what());
+		return 0;
+	}
+	catch (...)
+	{
+		setError(out_error, "failed to attach VST3 editor with an unknown exception");
+		return 0;
+	}
+}
+
+extern "C" void pw_vst3_instance_view_detach(pw_vst3_instance* instance)
+{
+	if (instance != nullptr)
+		instance->impl.detachView();
+}
+
+extern "C" int pw_vst3_instance_view_on_size(pw_vst3_instance* instance, int32_t width,
+                                              int32_t height, char** out_error)
+{
+	if (out_error != nullptr)
+		*out_error = nullptr;
+	if (instance == nullptr)
+	{
+		setError(out_error, "invalid VST3 instance");
+		return 0;
+	}
+	try
+	{
+		std::string error;
+		if (!instance->impl.viewOnSize(width, height, error))
+		{
+			setError(out_error, error);
+			return 0;
+		}
+		return 1;
+	}
+	catch (const std::exception& e)
+	{
+		setError(out_error, std::string("failed to resize VST3 editor: ") + e.what());
+		return 0;
+	}
+	catch (...)
+	{
+		setError(out_error, "failed to resize VST3 editor with an unknown exception");
+		return 0;
+	}
+}
+
+extern "C" void pw_vst3_instance_view_focus(pw_vst3_instance* instance, int focused)
+{
+	if (instance != nullptr)
+		instance->impl.viewFocus(focused != 0);
+}
+
+extern "C" int pw_vst3_instance_take_view_resize(pw_vst3_instance* instance, int32_t* width,
+                                                  int32_t* height)
+{
+	if (instance == nullptr)
+		return 0;
+	int32 w = 0;
+	int32 h = 0;
+	if (!instance->impl.takeViewResize(w, h))
+		return 0;
+	if (width != nullptr)
+		*width = w;
+	if (height != nullptr)
+		*height = h;
+	return 1;
+}
+
+extern "C" int32_t pw_vst3_instance_runloop_fd_count(pw_vst3_instance* instance)
+{
+	return instance != nullptr ? instance->impl.runLoopFDCount() : 0;
+}
+
+extern "C" int32_t pw_vst3_instance_runloop_fds(pw_vst3_instance* instance, int32_t* fds,
+                                                 int32_t capacity)
+{
+	return instance != nullptr ? instance->impl.runLoopFDs(fds, capacity) : 0;
+}
+
+extern "C" void pw_vst3_instance_runloop_dispatch_fd(pw_vst3_instance* instance, int32_t fd)
+{
+	if (instance != nullptr)
+		instance->impl.dispatchRunLoopFD(fd);
+}
+
+extern "C" void pw_vst3_instance_runloop_pump_timers(pw_vst3_instance* instance)
+{
+	if (instance != nullptr)
+		instance->impl.pumpRunLoopTimers();
 }
 
 extern "C" int pw_vst3_instance_info(pw_vst3_instance* instance, char** out_json, char** out_error)

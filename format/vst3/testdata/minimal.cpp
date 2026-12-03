@@ -2,13 +2,14 @@
 //
 // It exposes one audio module class with a separate edit controller, two
 // parameters and one program list. Processing copies audio from input to
-// output and echoes input events to the event output bus. There is no editor:
-// the fixture exists to exercise module loading, class enumeration, the
-// information the host collects from a component and audio processing.
+// output and echoes input events to the event output bus. The edit controller
+// exposes a minimal X11 IPlugView with a timer and an event handler so the
+// fixture also exercises the editor and IRunLoop APIs.
 //
 // Build (Linux):
 //   g++ -std=c++17 -shared -fPIC -I../../../include/vst3 -o minimal.vst3 minimal.cpp
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,8 @@
 
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/base/ipluginbase.h"
+#include "pluginterfaces/gui/iplugview.h"
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -226,6 +229,179 @@ public:
 	uint32 PLUGIN_API getTailSamples() override { return 0; }
 };
 
+class TestEventHandler final : public Linux::IEventHandler, public RefCounted
+{
+public:
+	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override
+	{
+		if (sameIID(iid, FUnknown_iid) || sameIID(iid, Linux::IEventHandler_iid))
+		{
+			*obj = static_cast<Linux::IEventHandler*>(this);
+			addRef();
+			return kResultOk;
+		}
+		*obj = nullptr;
+		return kNoInterface;
+	}
+	uint32 PLUGIN_API addRef() override { return RefCounted::addRef(); }
+	uint32 PLUGIN_API release() override { return RefCounted::release(); }
+	void PLUGIN_API onFDIsSet(Linux::FileDescriptor) override {}
+};
+
+class TestTimerHandler final : public Linux::ITimerHandler, public RefCounted
+{
+public:
+	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override
+	{
+		if (sameIID(iid, FUnknown_iid) || sameIID(iid, Linux::ITimerHandler_iid))
+		{
+			*obj = static_cast<Linux::ITimerHandler*>(this);
+			addRef();
+			return kResultOk;
+		}
+		*obj = nullptr;
+		return kNoInterface;
+	}
+	uint32 PLUGIN_API addRef() override { return RefCounted::addRef(); }
+	uint32 PLUGIN_API release() override { return RefCounted::release(); }
+	void PLUGIN_API onTimer() override {}
+};
+
+class TestView final : public IPlugView, public IPlugViewContentScaleSupport, public RefCounted
+{
+public:
+	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override
+	{
+		if (sameIID(iid, FUnknown_iid) || sameIID(iid, IPlugView_iid))
+		{
+			*obj = static_cast<IPlugView*>(this);
+			addRef();
+			return kResultOk;
+		}
+		if (sameIID(iid, IPlugViewContentScaleSupport_iid))
+		{
+			*obj = static_cast<IPlugViewContentScaleSupport*>(this);
+			addRef();
+			return kResultOk;
+		}
+		*obj = nullptr;
+		return kNoInterface;
+	}
+
+	uint32 PLUGIN_API addRef() override { return RefCounted::addRef(); }
+	uint32 PLUGIN_API release() override { return RefCounted::release(); }
+
+	tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override
+	{
+		return type != nullptr && std::strcmp(type, kPlatformTypeX11EmbedWindowID) == 0
+		           ? kResultOk
+		           : kResultFalse;
+	}
+
+	tresult PLUGIN_API attached(void*, FIDString type) override
+	{
+		if (isPlatformTypeSupported(type) != kResultOk)
+			return kResultFalse;
+		attached_ = true;
+		if (frame_ != nullptr)
+		{
+			ViewRect requested(0, 0, 400, 300);
+			frame_->resizeView(this, &requested);
+			Linux::IRunLoop* runLoop = nullptr;
+			if (frame_->queryInterface(Linux::IRunLoop_iid,
+			                           reinterpret_cast<void**>(&runLoop)) == kResultOk &&
+			    runLoop != nullptr)
+			{
+				runLoop->registerEventHandler(&eventHandler_, 7);
+				runLoop->registerTimer(&timerHandler_, 25);
+				runLoop->release();
+				runLoopRegistered_ = true;
+			}
+		}
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API removed() override
+	{
+		attached_ = false;
+		if (runLoopRegistered_ && frame_ != nullptr)
+		{
+			Linux::IRunLoop* runLoop = nullptr;
+			if (frame_->queryInterface(Linux::IRunLoop_iid,
+			                           reinterpret_cast<void**>(&runLoop)) == kResultOk &&
+			    runLoop != nullptr)
+			{
+				runLoop->unregisterEventHandler(&eventHandler_);
+				runLoop->unregisterTimer(&timerHandler_);
+				runLoop->release();
+			}
+			runLoopRegistered_ = false;
+		}
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API onWheel(float) override { return kResultFalse; }
+	tresult PLUGIN_API onKeyDown(char16, int16, int16) override { return kResultFalse; }
+	tresult PLUGIN_API onKeyUp(char16, int16, int16) override { return kResultFalse; }
+
+	tresult PLUGIN_API getSize(ViewRect* size) override
+	{
+		if (size == nullptr)
+			return kInvalidArgument;
+		*size = size_;
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API onSize(ViewRect* newSize) override
+	{
+		if (newSize == nullptr)
+			return kInvalidArgument;
+		size_ = *newSize;
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API onFocus(TBool) override { return kResultOk; }
+
+	tresult PLUGIN_API setFrame(IPlugFrame* frame) override
+	{
+		frame_ = frame;
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API canResize() override { return kResultTrue; }
+
+	tresult PLUGIN_API checkSizeConstraint(ViewRect* rect) override
+	{
+		if (rect == nullptr)
+			return kInvalidArgument;
+		const int32 width = std::max<int32>(100, std::min<int32>(2000, rect->right - rect->left));
+		const int32 height = std::max<int32>(80, std::min<int32>(2000, rect->bottom - rect->top));
+		rect->left = 0;
+		rect->top = 0;
+		rect->right = width;
+		rect->bottom = height;
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API setContentScaleFactor(ScaleFactor factor) override
+	{
+		scale_ = factor;
+		return kResultOk;
+	}
+
+	bool attached() const { return attached_; }
+	float scale() const { return scale_; }
+
+private:
+	IPlugFrame* frame_ = nullptr;
+	ViewRect size_{0, 0, 320, 240};
+	float scale_ = 1.0f;
+	bool attached_ = false;
+	bool runLoopRegistered_ = false;
+	TestEventHandler eventHandler_;
+	TestTimerHandler timerHandler_;
+};
+
 class Controller final : public IEditController, public IUnitInfo, public RefCounted
 {
 public:
@@ -320,7 +496,7 @@ public:
 	ParamValue PLUGIN_API getParamNormalized(ParamID id) override { return id == 0 ? 0.5 : 1.0; }
 	tresult PLUGIN_API setParamNormalized(ParamID, ParamValue) override { return kResultOk; }
 	tresult PLUGIN_API setComponentHandler(IComponentHandler*) override { return kResultOk; }
-	IPlugView* PLUGIN_API createView(FIDString) override { return nullptr; }
+	IPlugView* PLUGIN_API createView(FIDString) override { return new TestView; }
 
 	int32 PLUGIN_API getUnitCount() override { return 1; }
 

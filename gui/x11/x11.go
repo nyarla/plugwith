@@ -1,4 +1,4 @@
-// Package x11 displays VST2 and CLAP plugin editors in X11 windows.
+// Package x11 displays VST2, VST3 and CLAP plugin editors in X11 windows.
 package x11
 
 import (

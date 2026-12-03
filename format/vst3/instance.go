@@ -112,6 +112,7 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 	instance.Info.MIDIOutputChannels = boolInt(instance.midiOutput)
 	instance.Info.FloatProcessing = instance.floatProcessing
 	instance.Info.DoubleProcessing = instance.doubleProcessing
+	instance.Info.HasEditor = instance.HasEditor()
 	return instance, nil
 }
 

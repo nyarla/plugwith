@@ -52,6 +52,36 @@ int pw_vst3_instance_has_midi_output(pw_vst3_instance* instance);
 int32_t pw_vst3_instance_audio_inputs(pw_vst3_instance* instance);
 int32_t pw_vst3_instance_audio_outputs(pw_vst3_instance* instance);
 
+/* Editor view lifecycle. create_view returns 0 when the controller has no
+ * editor or the editor does not support X11 embedding. view_attach() takes the
+ * X11 Window ID (an XID, not a pointer). All view calls must run on the
+ * instance's main thread. */
+int pw_vst3_instance_has_editor(pw_vst3_instance* instance);
+int pw_vst3_instance_create_view(pw_vst3_instance* instance, char** out_error);
+void pw_vst3_instance_destroy_view(pw_vst3_instance* instance);
+int pw_vst3_instance_view_size(pw_vst3_instance* instance, int32_t* width, int32_t* height);
+int pw_vst3_instance_view_can_resize(pw_vst3_instance* instance);
+int pw_vst3_instance_view_check_size(pw_vst3_instance* instance, int32_t* width,
+                                     int32_t* height);
+int pw_vst3_instance_view_attach(pw_vst3_instance* instance, uint64_t parent,
+                                 char** out_error);
+void pw_vst3_instance_view_detach(pw_vst3_instance* instance);
+int pw_vst3_instance_view_on_size(pw_vst3_instance* instance, int32_t width,
+                                  int32_t height, char** out_error);
+void pw_vst3_instance_view_focus(pw_vst3_instance* instance, int focused);
+
+/* Resize requests made by the plugin through IPlugFrame::resizeView. */
+int pw_vst3_instance_take_view_resize(pw_vst3_instance* instance, int32_t* width,
+                                      int32_t* height);
+
+/* Linux IRunLoop support. The host polls the registered file descriptors and
+ * calls the timer handlers from its GUI thread. */
+int32_t pw_vst3_instance_runloop_fd_count(pw_vst3_instance* instance);
+int32_t pw_vst3_instance_runloop_fds(pw_vst3_instance* instance, int32_t* fds,
+                                     int32_t capacity);
+void pw_vst3_instance_runloop_dispatch_fd(pw_vst3_instance* instance, int32_t fd);
+void pw_vst3_instance_runloop_pump_timers(pw_vst3_instance* instance);
+
 /* symbolic_sample_size is 0 for float32 and 1 for float64. */
 int pw_vst3_instance_info(pw_vst3_instance* instance, char** out_json, char** out_error);
 

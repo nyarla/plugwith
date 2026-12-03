@@ -251,6 +251,67 @@ func TestOpenProcess(t *testing.T) {
 	}
 }
 
+func TestView(t *testing.T) {
+	bundle := buildBundle(t, buildModule(t))
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	inst, err := Open(bundle, OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+
+	if !inst.Info.HasEditor || !inst.HasEditor() {
+		t.Fatal("plugin editor was not detected")
+	}
+	if err := inst.CreateView(); err != nil {
+		t.Fatalf("CreateView: %v", err)
+	}
+	defer inst.DestroyView()
+
+	if width, height, ok := inst.ViewSize(); !ok || width != 320 || height != 240 {
+		t.Errorf("ViewSize = %dx%d, %v", width, height, ok)
+	}
+	if !inst.ViewCanResize() {
+		t.Error("ViewCanResize = false")
+	}
+	if width, height, ok := inst.CheckViewSize(50, 50); !ok || width != 100 || height != 80 {
+		t.Errorf("CheckViewSize = %dx%d, %v", width, height, ok)
+	}
+	if err := inst.AttachView(0x1234); err != nil {
+		t.Fatalf("AttachView: %v", err)
+	}
+	if width, height, ok := inst.TakeViewResize(); !ok || width != 400 || height != 300 {
+		t.Errorf("TakeViewResize = %dx%d, %v", width, height, ok)
+	}
+	if err := inst.OnViewSize(400, 300); err != nil {
+		t.Errorf("OnViewSize: %v", err)
+	}
+	if width, height, ok := inst.ViewSize(); !ok || width != 400 || height != 300 {
+		t.Errorf("ViewSize after resize = %dx%d, %v", width, height, ok)
+	}
+	inst.SetViewFocus(true)
+	inst.SetViewFocus(false)
+	if fds := inst.RunLoopFDs(); len(fds) != 1 || fds[0] != 7 {
+		t.Errorf("RunLoopFDs = %v, want [7]", fds)
+	}
+	inst.DispatchRunLoopFD(7)
+	inst.PumpRunLoopTimers()
+
+	if err := inst.CreateView(); err != nil {
+		t.Errorf("second CreateView: %v", err)
+	}
+	inst.DestroyView()
+	if _, _, ok := inst.ViewSize(); ok {
+		t.Error("ViewSize succeeded after DestroyView")
+	}
+	if fds := inst.RunLoopFDs(); len(fds) != 0 {
+		t.Errorf("RunLoopFDs after DestroyView = %v, want none", fds)
+	}
+}
+
 func TestActivateToleratesNotImplementedSetProcessing(t *testing.T) {
 	t.Setenv("PW_VST3_FIXTURE_SETPROCESSING_NOTIMPLEMENTED", "1")
 	bundle := buildBundle(t, buildModule(t))

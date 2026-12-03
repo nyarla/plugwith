@@ -16,6 +16,7 @@ import (
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/gui/x11"
 	"github.com/nyarla/plugwith/host"
 	jacklib "github.com/xthexder/go-jack"
 )
@@ -490,8 +491,8 @@ func runVST3Client(path string, cfg config) error {
 	}
 	defer inst.Close()
 
-	if cfg.gui {
-		return errors.New("VST3 GUI support is not implemented yet")
+	if cfg.gui && !inst.Info.HasEditor {
+		return fmt.Errorf("plugin %s does not provide an editor", host.DisplayName(inst.Info.PluginName, inst.Info.FileName))
 	}
 
 	plan, err := makeVST3PortPlan(&inst.Info)
@@ -518,6 +519,16 @@ func runVST3Client(path string, cfg config) error {
 		return err
 	}
 
+	var editor *x11.VST3Editor
+	if cfg.gui {
+		editor = x11.NewVST3Editor(inst, logger, cfg.debug)
+		if err := editor.Start(); err != nil {
+			return err
+		}
+		// Close the editor before deactivating and destroying the plugin.
+		defer editor.Close()
+	}
+
 	fmt.Printf("Plugin: %s (%s)\n", host.DisplayName(inst.Info.PluginName, inst.Info.FileName), inst.Info.Kind)
 	if vendor := inst.Info.Vendor; vendor != "" {
 		fmt.Printf("Vendor: %s\n", vendor)
@@ -525,10 +536,18 @@ func runVST3Client(path string, cfg config) error {
 	fmt.Printf("Format: %s\n", vst3host.Format)
 	fmt.Printf("Client: %s\n", client.GetName())
 	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
+	if editor != nil {
+		fmt.Println("Editor: X11 window opened")
+	}
 	logger.Printf("active; press Ctrl-C to quit")
 
-	// Service restart requests and deferred sample rate changes on the
-	// plugin's main thread.
+	var editorDone <-chan struct{}
+	if editor != nil {
+		editorDone = editor.Done()
+	}
+
+	// Service restart requests, deferred sample rate changes and the plugin
+	// GUI on the plugin's main thread.
 	ticker := time.NewTicker(16 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -540,8 +559,15 @@ func runVST3Client(path string, cfg config) error {
 		case <-r.done:
 			logger.Printf("JACK server shut down")
 			return nil
+		case <-editorDone:
+			logger.Printf("editor closed, shutting down")
+			return nil
 		case <-ticker.C:
 			r.service()
+			if editor != nil && !editor.Pump() {
+				logger.Printf("editor closed, shutting down")
+				return nil
+			}
 		}
 	}
 }

@@ -9,8 +9,8 @@
 // its audio and event buses, and CLAP uses its audio and note port
 // extensions. Instruments get a MIDI input port and effects get the audio
 // ports the plugin declares; plugins that can exchange MIDI events with their
-// host get the matching MIDI ports as well. With -gui, a VST2 or CLAP plugin
-// editor is shown in an X11 window; the VST3 editor is not implemented yet.
+// host get the matching MIDI ports as well. With -gui, a VST2, VST3 or CLAP
+// plugin editor is shown in an X11 window.
 package jack
 
 import (
@@ -47,8 +47,7 @@ Options:
   -version           print the version
   -h, -help          print this message
 
-The VST3 editor is not implemented yet; -gui is only supported for VST2 and
-CLAP plugins.
+The -gui-floating and -gui-embedded options only apply to CLAP plugins.
 
 The plugin format is detected from the file. For VST2 the plugin type
 reported by the plugin decides which ports are created:
@@ -94,7 +93,7 @@ func Run(args []string) error {
 	fs.Usage = func() { fmt.Fprint(fs.Output(), usageText) }
 	fs.StringVar(&cfg.name, "name", "", "JACK client name")
 	fs.StringVar(&cfg.pluginID, "plugin-id", "", "select a bundled CLAP plugin or VST3 class")
-	fs.BoolVar(&cfg.gui, "gui", false, "show the plugin editor in an X11 window (VST2/CLAP)")
+	fs.BoolVar(&cfg.gui, "gui", false, "show the plugin editor in an X11 window")
 	fs.BoolVar(&cfg.guiFloating, "gui-floating", false, "use a floating CLAP GUI")
 	fs.BoolVar(&cfg.guiEmbedded, "gui-embedded", false, "force an embedded CLAP GUI")
 	fs.BoolVar(&cfg.debug, "debug", false, "log plugin dispatches and host callbacks")

@@ -74,7 +74,9 @@ type Info struct {
 	DoubleProcessing bool    `json:"doubleProcessing"`
 	LatencySamples   *uint32 `json:"latencySamples,omitempty"`
 	TailSamples      *uint32 `json:"tailSamples,omitempty"`
-	HasEditor        bool    `json:"hasEditor"`
+	// HasEditor is always false for Probe, which must not create editor
+	// views. Open sets it when the selected class has an edit controller.
+	HasEditor bool `json:"hasEditor"`
 
 	Parameters   []Parameter   `json:"parameters,omitempty"`
 	Programs     []string      `json:"programs,omitempty"`

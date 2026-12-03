@@ -1,8 +1,10 @@
 // Package vst3 implements the host side of the VST3 interface.
 //
 // The VST3 interfaces are C++ classes, so this package uses a small C++
-// shim (shim.cpp) built with cgo and exposes plugin information and audio
-// processing as Go types. The VST3 editor is not implemented yet.
+// shim (shim.cpp) built with cgo and exposes plugin information, audio
+// processing and the IPlugView editor lifecycle as Go types. The Linux
+// IRunLoop required by VSTGUI and DPF based editors is provided through the
+// same shim; gui/x11 owns the actual window.
 //
 // The VST3 interface headers are vendored under include/vst3 (MIT, see
 // include/vst3/LICENSE) and reached through the C++ shim. Nothing of the SDK
