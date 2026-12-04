@@ -29,7 +29,7 @@
 - `runtime/pluginhost`: 両ラッパーが内部プラグインを扱うための `Hosted` 抽象。VST2 / VST3 / CLAP の内部アダプタを持つ。
 - `gui/x11`: X11 ウィンドウ、XEmbed、VST2 / VST3 / CLAP エディタ。
 - `host`: フォーマット非依存の `Kind` など最小の語彙。
-- `include/clap`, `include/vst3`: 同梱ヘッダ（MIT）。
+- `include/clap`, `lib/vst3/include`: 同梱ヘッダ（MIT）。
 
 ### 1.2 現状のサポート状況
 
@@ -1118,7 +1118,7 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
   - `format/clap/*.go`, `format/clap/shim.c`
   - `format/vst2/*.go`
   - `format/vst3/*.go`, `lib/vst3/*.go`, `lib/vst3/shim.cpp`
-  - `include/clap`, `include/vst3`
+  - `include/clap`, `lib/vst3/include`
 - ビルド・CI:
   - `default.nix`, `flake.nix`, `.github/workflows/test.yml`, `.gitignore`, `go.mod`
 - ドキュメント:

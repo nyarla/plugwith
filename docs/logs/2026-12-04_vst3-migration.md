@@ -66,6 +66,16 @@
   `ParameterToPlain` / `ParameterString` / `RunLoopFDs` などをそのまま
   利用する。
 
+### ヘッダの一本化
+
+- ルートの `include/vst3` を削除し、VST3 の C++ ヘッダを
+  `lib/vst3/include` に一本化した。両ディレクトリの内容が同一であることを
+  確認してから削除した。
+- `runtime/vst3plugin` の cgo `CXXFLAGS`、format / lib のテストフィクスチャ、
+  README、`docs/current-tasks.md` の参照を `lib/vst3/include` へ更新した。
+- `format/vst3/imports_test.go` の `TestVST3HeadersAreOnlyInLib` で
+  `include/vst3` が再作成されないことを固定した。
+
 ### 互換性
 
 公開 API と JSON のフィールド名は維持した。挙動が変わるのは次の点:

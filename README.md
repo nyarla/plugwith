@@ -12,8 +12,8 @@ VST2 / VST3 ホストから読み込めるラッパープラグイン `plugwith-
 - cgo が使える C / C++ コンパイラ（`lib/vst2` が cgo を、
   VST3 対応が C++ の shim を使います）
 - CLAP の C ヘッダ（`include/clap` に同梱、追加の依存は不要）
-- VST3 の C++ ヘッダ（`include/vst3` に同梱、追加の依存は不要。MIT、
-  `include/vst3/LICENSE` を参照）
+- VST3 の C++ ヘッダ（`lib/vst3/include` に同梱、追加の依存は不要。MIT、
+  `lib/vst3/include/LICENSE` を参照）
 - JACK 2 の開発ファイル（`plugwith-jack-client` が `libjack` を使います）
 - `plugwith-jack-client -gui` を使う場合は X11 の `DISPLAY`
 
@@ -495,7 +495,7 @@ format/vst3/             lib/vst3 を使う VST3 ホスト側アダプタ（CLI 
 format/clap/             CLAP ホスト側の実装（情報表示・音声処理・GUI ホスト）
 host/                    プラグイン形式に依存しない共通語彙（`Kind`）
 include/clap/            同梱した CLAP ヘッダ（MIT）
-include/vst3/            同梱した VST3 ヘッダ（MIT）
+lib/vst3/include/       同梱した VST3 ヘッダ（MIT）
 format/vst2/testdata/    テスト用の最小ネイティブ VST2 プラグイン（C）
 format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイン（C++）
 format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C）
@@ -729,5 +729,5 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 ## ライセンス
 
 CLAP の C ヘッダは MIT ライセンスで `include/clap` に、VST3 の C++ ヘッダは
-MIT ライセンスで `include/vst3` に同梱しています。全文と著作権表示は
-`include/clap/LICENSE` と `include/vst3/LICENSE` にあります。
+MIT ライセンスで `lib/vst3/include` に同梱しています。全文と著作権表示は
+`include/clap/LICENSE` と `lib/vst3/include/LICENSE` にあります。

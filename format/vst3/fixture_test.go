@@ -33,7 +33,7 @@ var fixtureSpecs = []fixtureSpec{
 	{
 		name:    "minimal",
 		source:  filepath.Join("testdata", "minimal.cpp"),
-		include: filepath.Join("..", "..", "include", "vst3"),
+		include: filepath.Join("..", "..", "lib", "vst3", "include"),
 	},
 	{
 		name:    "multi",

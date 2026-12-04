@@ -1,7 +1,7 @@
 package vst3plugin
 
 /*
-#cgo CXXFLAGS: -std=c++17 -I${SRCDIR}/../../include/vst3
+#cgo CXXFLAGS: -std=c++17 -I${SRCDIR}/../../lib/vst3/include
 #cgo LDFLAGS: -lstdc++ -ldl
 
 #include <stdlib.h>

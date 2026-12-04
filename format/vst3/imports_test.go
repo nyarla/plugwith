@@ -84,6 +84,22 @@ func TestFormatVST3UsesLocalLibrary(t *testing.T) {
 // TestMIDIEventIsCoreAlias makes the compile-time contract explicit: callers
 // such as runtime/jack and runtime/pluginhost exchange format/vst3.MIDIEvent
 // values with lib/vst3 without conversions.
+// TestVST3HeadersAreOnlyInLib guards the single source of truth for the
+// vendored VST3 interface headers. The top-level include/vst3 copy was merged
+// into lib/vst3/include; recreating it would make the two copies drift.
+func TestVST3HeadersAreOnlyInLib(t *testing.T) {
+	topLevel := filepath.Join("..", "..", "include", "vst3")
+	if _, err := os.Stat(topLevel); err == nil {
+		t.Fatalf("%s still exists; VST3 headers must live in lib/vst3/include", topLevel)
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat %s: %v", topLevel, err)
+	}
+	license := filepath.Join("..", "..", "lib", "vst3", "include", "LICENSE")
+	if _, err := os.Stat(license); err != nil {
+		t.Fatalf("VST3 headers are missing from lib/vst3/include: %v", err)
+	}
+}
+
 func TestMIDIEventIsCoreAlias(t *testing.T) {
 	event := MIDIEvent{Frame: 3, Data: []byte{0x90, 60, 100}}
 	var coreEvent core.MIDIEvent = event
