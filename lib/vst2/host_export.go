@@ -16,6 +16,10 @@ const (
 	hostVersion = 2400
 )
 
+// callbacks maps an AEffect pointer to the host callback of its instance. The
+// registry is keyed by the pointer, so a VST2 entry point that returns the same
+// pointer for two instances is not supported: the second registration replaces
+// the first, and closing either instance removes the entry.
 var callbacks = struct {
 	sync.RWMutex
 	mapping map[unsafe.Pointer]HostCallbackFunc

@@ -187,6 +187,12 @@ func (p *Plugin) SetSpeakerArrangement(in, out *SpeakerArrangement) {
 // The channels are read from the buffers by the plugin's AEffect input/output
 // counts. A buffer that does not provide every channel declared by the plugin
 // is ignored instead of panicking.
+//
+// Frames is a public field of the upstream buffer type, so these methods cannot
+// tell whether it still matches the allocation. Callers must keep Frames equal
+// to the frame count passed to NewFloatBuffer or otherwise allocated for every
+// channel; a hand-built buffer that reports more frames than it owns is an out
+// of bounds access.
 func (p *Plugin) ProcessFloat(in, out FloatBuffer) {
 	if p == nil {
 		return
@@ -264,7 +270,9 @@ func doubleChannel(b *DoubleBuffer, index int) (channel []float64, ok bool) {
 // floatChannelPointers builds the channel pointer array passed to the plugin.
 // ok is false when the buffer cannot supply count channels of frames samples;
 // the caller must then skip the process call, because the plugin would read or
-// write past the end of the buffer.
+// write past the end of the buffer. The length test is redundant while upstream
+// Channel returns b.Frames in every channel, but it keeps the guarantee if a
+// buffer with a shorter channel is ever passed in.
 func floatChannelPointers(b *FloatBuffer, count, frames int) (ptrs **C.float, ok bool) {
 	if count <= 0 {
 		return nil, true

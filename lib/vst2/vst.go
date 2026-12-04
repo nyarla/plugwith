@@ -58,6 +58,11 @@ func (v *VST) Plugin(callback HostCallbackFunc) *Plugin {
 	}
 	// The lock is held across the entry point call so that a concurrent
 	// Close cannot unload the library while VSTPluginMain is running.
+	//
+	// The callback is registered only after the entry point returns. A host
+	// callback invoked from VSTPluginMain therefore finds no user callback
+	// and cannot re-enter VST.Plugin or VST.Close while v.mu is held. Keep
+	// this order if the bridge ever reports host state during instantiation.
 	p := (*C.CPlugin)(C.plugwithLoadPluginHostBridge(v.main))
 	if p == nil {
 		return nil
@@ -87,7 +92,8 @@ func (v *VST) releaseInstance() {
 // Close unloads the shared library. It is safe to call more than once. When
 // plugins created by the VST are still open, Close does not unload the library
 // and returns an error wrapping ErrPluginsOpen; close the plugins and call
-// Close again.
+// Close again. A plugin that is never closed keeps the library loaded, so
+// Close keeps returning that error until the instance is closed.
 func (v *VST) Close() error {
 	if v == nil {
 		return nil
