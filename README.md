@@ -490,12 +490,14 @@ runtime/vst3plugin/       VST3 プラグイン側の ABI（C++ shim）と設定�
 gui/x11/                  X11 ウィンドウと VST2 / VST3 / CLAP エディタの実装
 lib/vst2/                VST2 ホスト側ライブラリ（ローダ、AEffect、ホストコールバック）
 lib/vst3/                VST3 ホスト側ライブラリ（C++ shim、ローダ、インスタンス、X11 editor）
+lib/clap/                CLAP ホスト側ライブラリ（C shim、ローダ、インスタンス、params/state/gui）
 format/vst2/             lib/vst2 を使う VST2 ホスト側アダプタ
 format/vst3/             lib/vst3 を使う VST3 ホスト側アダプタ（CLI 用の Info / Parameter）
 format/clap/             CLAP ホスト側の実装（情報表示・音声処理・GUI ホスト）
 host/                    プラグイン形式に依存しない共通語彙（`Kind`）
 include/clap/            同梱した CLAP ヘッダ（MIT）
 lib/vst3/include/       同梱した VST3 ヘッダ（MIT）
+lib/clap/include/       同梱した CLAP ヘッダ（MIT）
 format/vst2/testdata/    テスト用の最小ネイティブ VST2 プラグイン（C）
 format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイン（C++）
 format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C）
