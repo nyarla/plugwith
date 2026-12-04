@@ -8,9 +8,10 @@
 // The package is deliberately independent of the rest of plugwith. It does
 // not import format/vst3, runtime/pluginhost, host or any other project
 // package, and it vendors the pure VST3 interface headers it needs under
-// include/ (MIT, see include/LICENSE). The older format/vst3 and
-// runtime/vst3plugin shims keep their own copies; migration to this package
-// is intentionally out of scope for now.
+// include/ (MIT, see include/LICENSE). format/vst3 is a thin adapter over this
+// package that only converts Info, Parameter and the processing vocabulary;
+// it no longer carries its own C++ shim. runtime/vst3plugin is the plugin-side
+// VST3 ABI implementation and remains separate.
 //
 // # Threading
 //

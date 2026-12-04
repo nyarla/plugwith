@@ -488,8 +488,10 @@ runtime/pluginhost/       VST2 / VST3 / CLAP の内部ホスト共通実装
 runtime/vst2plugin/       VST2 プラグイン側の ABI と設定・state
 runtime/vst3plugin/       VST3 プラグイン側の ABI（C++ shim）と設定・state
 gui/x11/                  X11 ウィンドウと VST2 / VST3 / CLAP エディタの実装
-format/vst2/             VST2 ホスト側の実装
-format/vst3/             VST3 ホスト側の実装（情報表示・音声処理・GUI ホスト）
+lib/vst2/                VST2 ホスト側ライブラリ（ローダ、AEffect、ホストコールバック）
+lib/vst3/                VST3 ホスト側ライブラリ（C++ shim、ローダ、インスタンス、X11 editor）
+format/vst2/             lib/vst2 を使う VST2 ホスト側アダプタ
+format/vst3/             lib/vst3 を使う VST3 ホスト側アダプタ（CLI 用の Info / Parameter）
 format/clap/             CLAP ホスト側の実装（情報表示・音声処理・GUI ホスト）
 host/                    プラグイン形式に依存しない共通語彙（`Kind`）
 include/clap/            同梱した CLAP ヘッダ（MIT）
@@ -569,23 +571,32 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 - `Kind` / `kindOf` — カテゴリと `effFlagsIsSynth` からプラグイン種別を
   判定する。
 
+`lib/vst3` パッケージ:
+
+- `Open` / `Module` — `.vst3` バンドルまたはモジュールをロードし、
+  `IPluginFactory2` のファクトリ情報と audio / controller クラスを列挙する。
+- `Module.Probe` / `Probe` — audio module class ごとに一時インスタンスを
+  開き、バス、パラメータ、プログラム一覧を含む `Info` を返す。
+- `Instance` — `IComponent` / `IEditController` / `IAudioProcessor` を
+  初期化し、activate / process / deactivate / close と MIDI 変換、state、
+  パラメータ、X11 `IPlugView`、Linux `IRunLoop` を提供する。
+- `Preflight` / `ModulePath` / `LooksLikeVST3` — ELF の `GetPluginFactory`
+  シンボルを確認し、バンドル内の共有ライブラリを解決する。
+
 `format/vst3` パッケージ:
 
-- `Probe` / `ProbeWith` — `.vst3` バンドルまたはモジュールを `dlopen` し、
-  ファクトリが公開する audio module class ごとに `Info` を返す。
-- `Open` / `Instance` — `Probe` の情報からクラスを選び、`IComponent` /
-  `IEditController` / `IAudioProcessor` を初期化して activate / process /
-  deactivate / close を提供する。入力 MIDI は note / CC / pitch bend /
-  aftertouch を VST3 の event と parameter changes に変換し、出力 event は
-  生 MIDI に戻す。
+- `Probe` / `ProbeWith` — `lib/vst3` のモジュールとインスタンスを使い、
+  audio module class ごとに CLI 表示用の `Info` を返す。パラメータの
+  plain 値と表示文字列もここで収集する。
+- `Open` / `Instance` — `lib/vst3` のインスタンスを保持し、plugwith の
+  `Info` / `Parameter` / `MIDIEvent` 語彙で activate / process / deactivate /
+  close、パラメータ、エディタ操作を提供する。
 - `CreateView` / `AttachView` / `ViewSize` / `OnViewSize` / `DestroyView` —
-  VST3 エディタのライフサイクルと X11 埋め込み。`IPlugFrame` のリサイズ要求と
-  Linux `IRunLoop` の fd / timer も shim 側で管理する。
+  `lib/vst3` の `IPlugView` と Linux `IRunLoop` をそのまま公開する。
 - `ParameterCount` / `Parameter` / `ParameterValue` / `SetParameterValue` /
-  `ParameterString` — `IEditController` のパラメータ参照とホストからの設定。
-  `SetParameterValue` は次の process の input parameter changes に予約する。
-- `Preflight` — ロード前に ELF 共有ライブラリと `GetPluginFactory` シンボル
-  を検証する。
+  `ParameterString` — パラメータの参照と設定。`Parameter` は lib/vst3 の
+  値に plain 値・表示文字列・フラグ名を付加する。
+- `Preflight` / `ModulePath` / `LooksLikeVST3` — `lib/vst3` へ委譲する。
 - `Info` / `Details` — CLI 表示用の共通情報と、VST3 固有の category /
   sub-category / SDK version など。
 
@@ -617,6 +628,10 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
   ハングを起こし得ます。`info` / `scan` はプラグインごとに自分自身を
   子プロセスとして起動して情報を集めるため、壊れたプラグインがあっても
   ホスト全体は落ちません（`-timeout` で打ち切り）。
+- **VST3 の境界**: `lib/vst3` が C++ shim、モジュールキャッシュ、音声処理、
+  X11 エディタを所有します。`format/vst3` は CLI / wrapper 向けの `Info` /
+  `Parameter` 変換だけを行い、cgo や C++ ソースを持ちません。
+  `format/vst3.MIDIEvent` は `lib/vst3.MIDIEvent` の alias です。
 - **ロード前の検証**: `lib/vst2` の Linux ローダは `dlerror` の戻り値を
   `free` せず、`dlopen` / `dlsym` の失敗を `LoadError` として返します。
   `Preflight` は ELF と `VSTPluginMain` シンボルを事前に確認し、

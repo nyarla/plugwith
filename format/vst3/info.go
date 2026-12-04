@@ -1,6 +1,9 @@
 package vst3
 
-import "github.com/nyarla/plugwith/host"
+import (
+	"github.com/nyarla/plugwith/host"
+	core "github.com/nyarla/plugwith/lib/vst3"
+)
 
 // Parameter describes a single VST3 parameter.
 type Parameter struct {
@@ -85,58 +88,85 @@ type Info struct {
 	Details Details `json:"details"`
 }
 
-var classFlagNamesTable = []struct {
-	flag uint32
-	name string
-}{
-	{1 << 0, "distributable"},
-	{1 << 1, "simpleModeSupported"},
-}
-
-func classFlagNames(flags uint32) []string {
-	var names []string
-	for _, entry := range classFlagNamesTable {
-		if flags&entry.flag != 0 {
-			names = append(names, entry.name)
-		}
+// infoFromCore converts the capability information lib/vst3 collected for an
+// instance. Parameters, programs and their counts are deliberately left empty:
+// Open does not query every parameter, matching the behaviour of the previous
+// native shim.
+func infoFromCore(info core.Info) Info {
+	class := info.Class
+	return Info{
+		Path:               info.Path,
+		FileName:           info.FileName,
+		Format:             Format,
+		PluginName:         class.Name,
+		Vendor:             class.Vendor,
+		Version:            class.Version,
+		Kind:               kindOf(class.SubCategories()),
+		UniqueID:           class.UniqueID,
+		Inputs:             info.Inputs,
+		Outputs:            info.Outputs,
+		MIDIInputChannels:  info.MIDIInputChannels,
+		MIDIOutputChannels: info.MIDIOutputChannels,
+		FloatProcessing:    info.FloatProcessing,
+		DoubleProcessing:   info.DoubleProcessing,
+		LatencySamples:     uint32Pointer(info.LatencySamples),
+		TailSamples:        uint32Pointer(info.TailSamples),
+		HasEditor:          info.HasEditor,
+		Details: Details{
+			SDKVersion:     class.SDKVersion,
+			Category:       class.Category,
+			SubCategories:  class.SubCategories(),
+			ClassFlags:     class.ClassFlags,
+			ClassFlagNames: class.ClassFlagNames(),
+			ModulePath:     info.ModulePath,
+		},
 	}
-	return names
 }
 
-var parameterFlagNamesTable = []struct {
-	flag int32
-	name string
-}{
-	{1 << 0, "canAutomate"},
-	{1 << 1, "readOnly"},
-	{1 << 2, "wrapAround"},
-	{1 << 3, "list"},
-	{1 << 4, "hidden"},
-	{1 << 15, "programChange"},
-	{1 << 16, "bypass"},
-}
-
-func parameterFlagNames(flags int32) []string {
-	var names []string
-	for _, entry := range parameterFlagNamesTable {
-		if flags&entry.flag != 0 {
-			names = append(names, entry.name)
-		}
+// probeInfoFromCore builds the Info returned by Probe. Probe never creates an
+// editor view, so HasEditor is always false even when the class has an edit
+// controller. The controller presence is still used to decide whether the
+// parameter count is known.
+func probeInfoFromCore(info core.Info, params []Parameter, lists []ProgramList, programs []string) Info {
+	out := infoFromCore(info)
+	out.HasEditor = false
+	if info.HasEditor {
+		count := len(params)
+		out.NumParams = &count
 	}
-	return names
+	if len(lists) > 0 {
+		count := len(programs)
+		out.NumPrograms = &count
+	}
+	out.Parameters = params
+	out.ProgramLists = lists
+	out.Programs = programs
+	return out
 }
 
-// CanAutomate reports whether the parameter can be automated.
-func (p Parameter) CanAutomate() bool { return p.Flags&(1<<0) != 0 }
+// programListsFromCore converts the lib/vst3 program lists and flattens the
+// program names the same way Probe always reported them.
+func programListsFromCore(lists []core.ProgramList) ([]ProgramList, []string) {
+	if len(lists) == 0 {
+		return nil, nil
+	}
+	out := make([]ProgramList, 0, len(lists))
+	var programs []string
+	for _, list := range lists {
+		names := append([]string(nil), list.Programs...)
+		out = append(out, ProgramList{
+			ID:       list.ID,
+			Name:     list.Name,
+			Count:    list.ProgramCount,
+			Programs: names,
+		})
+		programs = append(programs, names...)
+	}
+	return out, programs
+}
 
-// ReadOnly reports whether the parameter can only be changed by the plugin.
-func (p Parameter) ReadOnly() bool { return p.Flags&(1<<1) != 0 }
-
-// IsList reports whether the parameter should be displayed as a list.
-func (p Parameter) IsList() bool { return p.Flags&(1<<3) != 0 }
-
-// IsHidden reports whether the parameter is hidden from the host.
-func (p Parameter) IsHidden() bool { return p.Flags&(1<<4) != 0 }
-
-// IsBypass reports whether the parameter is the plugin bypass switch.
-func (p Parameter) IsBypass() bool { return p.Flags&(1<<16) != 0 }
+// uint32Pointer returns a pointer to a copy of value. It is used for the
+// optional latency and tail fields of Info.
+func uint32Pointer(value uint32) *uint32 {
+	return &value
+}
