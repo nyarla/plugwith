@@ -13,15 +13,10 @@ import (
 	"github.com/jezek/xgb/xproto"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/host"
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
-const (
-	editorIdleInterval = time.Second / 60
-
-	// plugEditTop is not exported by pipelined.dev/audio/vst2.
-	plugEditTop = vst2.PlugEditIdle + 1
-)
+const editorIdleInterval = time.Second / 60
 
 // VST2Editor displays a VST2 plugin editor in an X11 window.
 type VST2Editor struct {
@@ -200,7 +195,7 @@ func (e *VST2Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 		e.logger.Printf("opening plugin editor in X11 window 0x%x (%dx%d)", uint32(wid), width, height)
 	}
 	e.dispatch(vst2.PlugEditOpen, 0, 0, effEditOpenWindowHandle(wid), 0)
-	e.dispatch(plugEditTop, 0, 0, nil, 0)
+	e.dispatch(vst2.PlugEditTop, 0, 0, nil, 0)
 	return win, nil
 }
 

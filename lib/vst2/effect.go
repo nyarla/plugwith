@@ -110,10 +110,7 @@ func (p *Plugin) Effect() *Effect {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || p.p == nil || !effectFields.valid {
-		return nil
-	}
-	return (*Effect)(unsafe.Pointer(p.p))
+	return p.effectLocked()
 }
 
 // EffectHeader returns a copy of the live AEffect header. The copy is safe to
@@ -124,17 +121,26 @@ func (p *Plugin) EffectHeader() (Effect, bool) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || p.p == nil || !effectFields.valid {
+	e := p.effectLocked()
+	if e == nil {
 		return Effect{}, false
 	}
-	return *(*Effect)(unsafe.Pointer(p.p)), true
+	return *e, true
 }
 
 func (p *Plugin) effectLocked() *Effect {
 	if p.closed || p.p == nil || !effectFields.valid {
 		return nil
 	}
-	return (*Effect)(unsafe.Pointer(p.p))
+	e := (*Effect)(unsafe.Pointer(p.p))
+	// The old format/vst2 mirror checked the magic value before exposing
+	// any fields. Keep that guard so a plugin that returns a non-AEffect
+	// pointer is reported as having no readable header instead of leaking
+	// garbage input/output counts into the host.
+	if e.Magic != EffectMagic {
+		return nil
+	}
+	return e
 }
 
 // NumInputs returns the number of audio inputs declared by the plugin.

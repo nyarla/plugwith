@@ -427,22 +427,27 @@ func (p *Plugin) SetProgram(index int) {
 	p.Dispatch(plugSetProgram, 0, int64(index), nil, 0)
 }
 
-// GetProgramData returns the current preset chunk.
+// GetProgramData returns a copy of the current preset chunk. The plugin keeps
+// ownership of the pointer returned by effGetChunk; this package copies the
+// bytes and never frees plugin memory.
 func (p *Plugin) GetProgramData() []byte {
 	return p.getChunk(1)
 }
 
-// SetProgramData restores a preset chunk.
+// SetProgramData restores a preset chunk. The bytes are copied into temporary
+// C memory for the duration of the dispatch call.
 func (p *Plugin) SetProgramData(data []byte) {
 	p.setChunk(1, data)
 }
 
-// GetBankData returns the current bank chunk.
+// GetBankData returns a copy of the current bank chunk. The plugin keeps
+// ownership of the pointer returned by effGetChunk.
 func (p *Plugin) GetBankData() []byte {
 	return p.getChunk(0)
 }
 
-// SetBankData restores a bank chunk.
+// SetBankData restores a bank chunk. The bytes are copied into temporary C
+// memory for the duration of the dispatch call.
 func (p *Plugin) SetBankData(data []byte) {
 	p.setChunk(0, data)
 }

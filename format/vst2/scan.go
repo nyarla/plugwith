@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 // Result is a single plugin found (or not probed) by Scan.

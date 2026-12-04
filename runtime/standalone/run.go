@@ -17,7 +17,7 @@ import (
 	"github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	vst3host "github.com/nyarla/plugwith/format/vst3"
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 // Version is the version reported by "plugwith version". It can be

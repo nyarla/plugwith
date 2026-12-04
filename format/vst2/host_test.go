@@ -5,7 +5,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 func TestWriteASCII(t *testing.T) {

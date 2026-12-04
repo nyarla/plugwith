@@ -9,7 +9,7 @@ VST2 / VST3 ホストから読み込めるラッパープラグイン `plugwith-
 ## 必要なもの
 
 - Go 1.26 以降
-- cgo が使える C / C++ コンパイラ（`pipelined.dev/audio/vst2` が cgo を、
+- cgo が使える C / C++ コンパイラ（`lib/vst2` が cgo を、
   VST3 対応が C++ の shim を使います）
 - CLAP の C ヘッダ（`include/clap` に同梱、追加の依存は不要）
 - VST3 の C++ ヘッダ（`include/vst3` に同梱、追加の依存は不要。MIT、
@@ -610,21 +610,18 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 
 ## 設計メモ
 
-- **AEffect の読み取り**: `pipelined.dev/audio/vst2` はホスト側から
-  `AEffect` のフィールド（入出力数、UniqueID、バージョン）を公開していない
-  ため、`format/vst2/effect.go` で先頭部分だけをミラーした構造体を `unsafe` で
-  読んでいます。マジック値（`VstP`）を検証し、一致しなければ読まずに
-  諦めます。
+- **AEffect の読み取り**: `lib/vst2` が `AEffect` の Go ミラーと C レイアウトの
+  一致を起動時に検証し、`Plugin.EffectHeader` で安全なコピーを返します。
+  `format/vst2` はその API だけを使い、独自の `unsafe` ミラーを持ちません。
 - **別プロセスでの走査**: プラグインはネイティブコードで、クラッシュや
   ハングを起こし得ます。`info` / `scan` はプラグインごとに自分自身を
   子プロセスとして起動して情報を集めるため、壊れたプラグインがあっても
   ホスト全体は落ちません（`-timeout` で打ち切り）。
-- **ロード前の検証**: 依存ライブラリの
-  `dlerror` 文字列を `free` するバグがあり、`dlopen` / `dlsym` が失敗すると
-  プロセスが abort します。`Preflight` が ELF と `VSTPluginMain` シンボルを
-  事前に確認することで、明らかにプラグインでないファイルでこの経路を
-  踏まないようにしています（それでも依存解決に失敗するプラグインは
-  子プロセス側で落ちます）。
+- **ロード前の検証**: `lib/vst2` の Linux ローダは `dlerror` の戻り値を
+  `free` せず、`dlopen` / `dlsym` の失敗を `LoadError` として返します。
+  `Preflight` は ELF と `VSTPluginMain` シンボルを事前に確認し、
+  ディレクトリや明らかにプラグインでないファイルをローダへ渡しません
+  （それでも依存解決に失敗するプラグインは子プロセス側で落ちます）。
 
 ## 既知の制限
 

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 // Instance is a loaded VST2 plugin. Unlike Probe, which closes the plugin
@@ -130,7 +130,10 @@ func (i *Instance) inspect(abs string, opts Options) (*Info, error) {
 	info.Kind = kindOf(info.Category, info.Flags)
 	info.FlagNames = FlagNames(info.Flags)
 
-	if hdr, ok := readEffectHeader(plugin); ok {
+	// lib/vst2 owns the AEffect mirror and validates it against the C
+	// layout at startup. EffectHeader returns a safe copy, so the host no
+	// longer needs its own unsafe struct or pointer into plugin memory.
+	if hdr, ok := plugin.EffectHeader(); ok {
 		info.HeaderAvailable = true
 		info.Inputs = int(hdr.NumInputs)
 		info.Outputs = int(hdr.NumOutputs)

@@ -1,15 +1,15 @@
-// Package vst2 implements the host side of the VST2 interface on top of
-// pipelined.dev/audio/vst2.
+// Package vst2 implements the host side of the VST2 interface on top of the
+// local lib/vst2 package.
 //
-// The package currently provides plugin inspection (Probe) and the host
-// callback implementation that plugins use to query the host. Audio
-// processing is intentionally out of scope for now.
+// The package provides plugin inspection (Probe), an audio-processing
+// instance, and the host callback implementation that plugins use to query
+// the host.
 package vst2
 
 import (
 	"unsafe"
 
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 	"pipelined.dev/signal"
 )
 
@@ -27,9 +27,8 @@ const (
 	// DefaultBufferSize is used when Host.BufferSize is not set.
 	DefaultBufferSize = 512
 
-	// hostNeedIdle is audioMasterNeedIdle. The pipelined vst2 package does
-	// not export it.
-	hostNeedIdle vst2.HostOpcode = 14
+	// hostNeedIdle is audioMasterNeedIdle, exported by lib/vst2.
+	hostNeedIdle = vst2.HostNeedIdle
 )
 
 // Host answers the callbacks a plugin sends to its host. The zero value is

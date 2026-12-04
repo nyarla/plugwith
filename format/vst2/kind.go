@@ -2,7 +2,7 @@ package vst2
 
 import (
 	"github.com/nyarla/plugwith/host"
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 // kindOf classifies a plugin. The synth flag wins over the category because

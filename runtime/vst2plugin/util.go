@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/nyarla/plugwith/host"
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 func maxInt(a, b int) int {

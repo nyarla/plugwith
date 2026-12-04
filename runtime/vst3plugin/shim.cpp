@@ -269,14 +269,11 @@ bool idleThreadEnabled()
 	       strcasecmp(value, "false") != 0;
 }
 
-template <typename... Args>
-void debugLog(const char* format, Args... args)
+void debugLog(const char* message)
 {
 	if (!debugEnabled())
 		return;
-	std::fprintf(stderr, "plugwith-vst3: ");
-	std::fprintf(stderr, format, args...);
-	std::fprintf(stderr, "\n");
+	std::fprintf(stderr, "plugwith-vst3: %s\n", message);
 }
 
 bool readStream(IBStream* stream, std::vector<uint8_t>& out)

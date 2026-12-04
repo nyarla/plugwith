@@ -15,6 +15,7 @@ var testFixtures struct {
 	plugin   string
 	noentry  string
 	nullmain string
+	badmagic string
 	err      error
 	skip     string
 }
@@ -80,6 +81,9 @@ func buildTestFixtures() error {
 		return err
 	}
 	if testFixtures.nullmain, err = build("nullmain", "nullmain.c"); err != nil {
+		return err
+	}
+	if testFixtures.badmagic, err = build("badmagic", "badmagic.c"); err != nil {
 		return err
 	}
 	return nil
