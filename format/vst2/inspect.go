@@ -7,7 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/nyarla/plugwith/host"
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 	"pipelined.dev/signal"
 )
 

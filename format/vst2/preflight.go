@@ -10,19 +10,20 @@ import (
 // pluginEntryPoint is the symbol the VST2 loader looks for on Linux.
 const pluginEntryPoint = "VSTPluginMain"
 
-// Preflight checks that path is something vst2.Open can load.
-//
-// pipelined.dev/audio/vst2 frees the string returned by dlerror, which
-// corrupts the heap whenever dlopen or dlsym fails. Rejecting files that
-// obviously are not VST2 plugins before they reach the loader keeps the
-// most common failures from aborting the host. The check is best effort:
-// on platforms other than Linux, and for plugin bundles, it does nothing.
+// Preflight checks that path is something vst2.Open can load. The actual load
+// is performed by lib/vst2, which copies dlerror without freeing it and rejects
+// directories on Linux. This ELF check remains as a cheap format probe for the
+// mixed-format scanners and gives a precise error before the shared library is
+// loaded.
 func Preflight(path string) error {
 	st, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 	if st.IsDir() {
+		if runtime.GOOS == "linux" {
+			return fmt.Errorf("not a VST2 plugin: is a directory")
+		}
 		// macOS plugin bundles are directories.
 		return nil
 	}

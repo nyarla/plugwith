@@ -16,8 +16,8 @@ import (
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/gui/x11"
 	"github.com/nyarla/plugwith/host"
+	"github.com/nyarla/plugwith/lib/vst2"
 	jacklib "github.com/xthexder/go-jack"
-	"pipelined.dev/audio/vst2"
 	"pipelined.dev/signal"
 )
 

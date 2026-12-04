@@ -1,78 +1,80 @@
 package vst2plugin
 
-// VST2 plugin opcodes (AEffectOpcodes from aeffect.h). The pipelined vst2
-// package exports only some of them, and the exported names are inconsistent
-// about the historic effMainsChanged opcode, so the wrapper spells out the
-// values it uses.
+import "github.com/nyarla/plugwith/lib/vst2"
+
+// VST2 plugin opcodes (AEffectOpcodes from aeffect.h). lib/vst2 exports the
+// complete opcode table, including the entries the upstream package keeps
+// unexported, so the wrapper derives every value from the same source as its
+// host-side counterpart.
 const (
-	opOpen                     int32 = 0
-	opClose                    int32 = 1
-	opSetProgram               int32 = 2
-	opGetProgram               int32 = 3
-	opSetProgramName           int32 = 4
-	opGetProgramName           int32 = 5
-	opGetParamLabel            int32 = 6
-	opGetParamDisplay          int32 = 7
-	opGetParamName             int32 = 8
-	opSetSampleRate            int32 = 10
-	opSetBufferSize            int32 = 11
-	opMainsChanged             int32 = 12
-	opEditGetRect              int32 = 13
-	opEditOpen                 int32 = 14
-	opEditClose                int32 = 15
-	opEditIdle                 int32 = 19
-	opGetChunk                 int32 = 23
-	opSetChunk                 int32 = 24
-	opProcessEvents            int32 = 25
-	opCanBeAutomated           int32 = 26
-	opString2Parameter         int32 = 27
-	opGetProgramNameIndexed    int32 = 29
-	opGetInputProperties       int32 = 33
-	opGetOutputProperties      int32 = 34
-	opGetPlugCategory          int32 = 35
-	opGetEffectName            int32 = 45
-	opGetVendorString          int32 = 47
-	opGetProductString         int32 = 48
-	opGetVendorVersion         int32 = 49
-	opVendorSpecific           int32 = 50
-	opCanDo                    int32 = 51
-	opGetTailSize              int32 = 52
-	opIdle                     int32 = 53
-	opGetParameterProperties   int32 = 56
-	opGetVstVersion            int32 = 58
-	opGetNumMidiInputChannels  int32 = 78
-	opGetNumMidiOutputChannels int32 = 79
+	opOpen                     int32 = int32(vst2.PlugOpen)
+	opClose                    int32 = int32(vst2.PlugClose)
+	opSetProgram               int32 = int32(vst2.PlugSetProgram)
+	opGetProgram               int32 = int32(vst2.PlugGetProgram)
+	opSetProgramName           int32 = int32(vst2.PlugSetProgramName)
+	opGetProgramName           int32 = int32(vst2.PlugGetProgramName)
+	opGetParamLabel            int32 = int32(vst2.PlugGetParamLabel)
+	opGetParamDisplay          int32 = int32(vst2.PlugGetParamDisplay)
+	opGetParamName             int32 = int32(vst2.PlugGetParamName)
+	opSetSampleRate            int32 = int32(vst2.PlugSetSampleRate)
+	opSetBufferSize            int32 = int32(vst2.PlugSetBufferSize)
+	opMainsChanged             int32 = int32(vst2.PlugStateChanged)
+	opEditGetRect              int32 = int32(vst2.PlugEditGetRect)
+	opEditOpen                 int32 = int32(vst2.PlugEditOpen)
+	opEditClose                int32 = int32(vst2.PlugEditClose)
+	opEditIdle                 int32 = int32(vst2.PlugEditIdle)
+	opGetChunk                 int32 = int32(vst2.PlugGetChunk)
+	opSetChunk                 int32 = int32(vst2.PlugSetChunk)
+	opProcessEvents            int32 = int32(vst2.PlugProcessEvents)
+	opCanBeAutomated           int32 = int32(vst2.PlugCanBeAutomated)
+	opString2Parameter         int32 = int32(vst2.PlugString2Parameter)
+	opGetProgramNameIndexed    int32 = int32(vst2.PlugGetProgramNameIndexed)
+	opGetInputProperties       int32 = int32(vst2.PlugGetInputProperties)
+	opGetOutputProperties      int32 = int32(vst2.PlugGetOutputProperties)
+	opGetPlugCategory          int32 = int32(vst2.PlugGetPlugCategory)
+	opGetEffectName            int32 = int32(vst2.PlugGetPluginName)
+	opGetVendorString          int32 = int32(vst2.PlugGetVendorString)
+	opGetProductString         int32 = int32(vst2.PlugGetProductString)
+	opGetVendorVersion         int32 = int32(vst2.PlugGetVendorVersion)
+	opVendorSpecific           int32 = int32(vst2.PlugVendorSpecific)
+	opCanDo                    int32 = int32(vst2.PlugCanDo)
+	opGetTailSize              int32 = int32(vst2.PlugGetTailSize)
+	opIdle                     int32 = int32(vst2.PlugIdle)
+	opGetParameterProperties   int32 = int32(vst2.PlugGetParameterProperties)
+	opGetVstVersion            int32 = int32(vst2.PlugGetVstVersion)
+	opGetNumMidiInputChannels  int32 = int32(vst2.PlugGetNumMidiInputChannels)
+	opGetNumMidiOutputChannels int32 = int32(vst2.PlugGetNumMidiOutputChannels)
 )
 
 // VST2 host opcodes (audioMaster* from aeffect.h).
 const (
-	hostAutomate               int32 = 0
-	hostVersion                int32 = 1
-	hostCurrentID              int32 = 2
-	hostIdle                   int32 = 3
-	hostGetTime                int32 = 7
-	hostProcessEvents          int32 = 8
-	hostIOChanged              int32 = 13
-	hostNeedIdle               int32 = 14
-	hostSizeWindow             int32 = 15
-	hostGetSampleRate          int32 = 16
-	hostGetBlockSize           int32 = 17
-	hostGetInputLatency        int32 = 18
-	hostGetOutputLatency       int32 = 19
-	hostGetCurrentProcessLevel int32 = 23
-	hostGetAutomationState     int32 = 24
-	hostCanDo                  int32 = 37
-	hostVendorSpecific         int32 = 35
-	hostGetLanguage            int32 = 38
-	hostGetDirectory           int32 = 41
-	hostUpdateDisplay          int32 = 42
-	hostBeginEdit              int32 = 43
-	hostEndEdit                int32 = 44
+	hostAutomate               int32 = int32(vst2.HostAutomate)
+	hostVersion                int32 = int32(vst2.HostVersion)
+	hostCurrentID              int32 = int32(vst2.HostCurrentID)
+	hostIdle                   int32 = int32(vst2.HostIdle)
+	hostGetTime                int32 = int32(vst2.HostGetTime)
+	hostProcessEvents          int32 = int32(vst2.HostProcessEvents)
+	hostIOChanged              int32 = int32(vst2.HostIOChanged)
+	hostNeedIdle               int32 = int32(vst2.HostNeedIdle)
+	hostSizeWindow             int32 = int32(vst2.HostSizeWindow)
+	hostGetSampleRate          int32 = int32(vst2.HostGetSampleRate)
+	hostGetBlockSize           int32 = int32(vst2.HostGetBufferSize)
+	hostGetInputLatency        int32 = int32(vst2.HostGetInputLatency)
+	hostGetOutputLatency       int32 = int32(vst2.HostGetOutputLatency)
+	hostGetCurrentProcessLevel int32 = int32(vst2.HostGetCurrentProcessLevel)
+	hostGetAutomationState     int32 = int32(vst2.HostGetAutomationState)
+	hostCanDo                  int32 = int32(vst2.HostCanDo)
+	hostVendorSpecific         int32 = int32(vst2.HostVendorSpecific)
+	hostGetLanguage            int32 = int32(vst2.HostGetLanguage)
+	hostGetDirectory           int32 = int32(vst2.HostGetDirectory)
+	hostUpdateDisplay          int32 = int32(vst2.HostUpdateDisplay)
+	hostBeginEdit              int32 = int32(vst2.HostBeginEdit)
+	hostEndEdit                int32 = int32(vst2.HostEndEdit)
 )
 
 // vstEventHeader is the common prefix of VstEvent and VstMidiEvent. It is
 // used to validate the byteSize of an event received from the host before
-// casting it to a pipelined vst2.MIDIEvent.
+// casting it to a lib/vst2 MIDIEvent.
 type vstEventHeader struct {
 	Type     int32
 	ByteSize int32

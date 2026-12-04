@@ -1,8 +1,8 @@
 package jack
 
 import (
+	"github.com/nyarla/plugwith/lib/vst2"
 	jacklib "github.com/xthexder/go-jack"
-	"pipelined.dev/audio/vst2"
 )
 
 // midiToVST2 converts JACK MIDI events to a VST2 event container. The caller

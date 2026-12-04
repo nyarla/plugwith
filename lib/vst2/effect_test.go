@@ -65,6 +65,33 @@ func TestEffectHeaderAndLivePointer(t *testing.T) {
 	live.User = nil
 }
 
+func TestEffectRejectsBadMagic(t *testing.T) {
+	v, err := Open(fixture(t, testFixtures.badmagic))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer v.Close()
+	p := v.Plugin(func(HostOpcode, int32, int64, unsafe.Pointer, float32) int64 { return 0 })
+	if p == nil {
+		t.Fatal("VST.Plugin returned nil")
+	}
+	defer p.Close()
+
+	if p.Effect() != nil {
+		t.Error("Effect returned a pointer for a bad magic value")
+	}
+	if header, ok := p.EffectHeader(); ok {
+		t.Errorf("EffectHeader accepted bad magic: %+v", header)
+	}
+	if p.NumInputs() != 0 || p.NumOutputs() != 0 || p.NumParams() != 0 || p.NumPrograms() != 0 {
+		t.Errorf("counts = %d/%d/%d/%d, want zero",
+			p.NumInputs(), p.NumOutputs(), p.NumParams(), p.NumPrograms())
+	}
+	if p.UniqueID() != 0 || p.Version() != 0 {
+		t.Errorf("id/version = %#x/%d, want zero", p.UniqueID(), p.Version())
+	}
+}
+
 func TestEffectAccessorsAfterClose(t *testing.T) {
 	var nilPlugin *Plugin
 	if nilPlugin.Effect() != nil {

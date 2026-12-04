@@ -5,7 +5,7 @@ import (
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/host"
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 func TestMakeVST2PortPlan(t *testing.T) {

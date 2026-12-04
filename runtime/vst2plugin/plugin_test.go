@@ -4,7 +4,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 func TestFillParameterProperties(t *testing.T) {

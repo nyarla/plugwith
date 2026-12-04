@@ -3,8 +3,8 @@ package vst2plugin
 import (
 	"unsafe"
 
+	"github.com/nyarla/plugwith/lib/vst2"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
-	"pipelined.dev/audio/vst2"
 )
 
 type hosted = pluginhost.Hosted

@@ -2,48 +2,13 @@ package vst2
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/nyarla/plugwith/host"
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
-
-// buildFixture compiles testdata/gain.c into a native VST2 plugin and
-// returns its path. Building a native plugin (instead of using a Go one)
-// keeps the test close to how real plugins are loaded.
-func buildFixture(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping native plugin build in short mode")
-	}
-	if runtime.GOOS != "linux" {
-		t.Skipf("native fixture is not available on %s", runtime.GOOS)
-	}
-	cc := os.Getenv("CC")
-	if cc == "" {
-		cc = "cc"
-	}
-	ccPath, err := exec.LookPath(cc)
-	if err != nil {
-		t.Skipf("C compiler not available: %v", err)
-	}
-	dir, err := os.MkdirTemp("", "plugwith-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-
-	out := filepath.Join(dir, "gain"+vst2.FileExtension)
-	cmd := exec.Command(ccPath, "-shared", "-fPIC", "-o", out, filepath.Join("testdata", "gain.c"))
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build fixture: %v\n%s", err, b)
-	}
-	return out
-}
 
 func TestProbe(t *testing.T) {
 	path := buildFixture(t)

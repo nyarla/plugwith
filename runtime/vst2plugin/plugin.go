@@ -14,8 +14,8 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/nyarla/plugwith/lib/vst2"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
-	"pipelined.dev/audio/vst2"
 )
 
 // Plugin is one instance of the VST2 wrapper. It is created by VSTPluginMain

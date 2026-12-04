@@ -1,9 +1,10 @@
 package vst2
 
 import (
+	"encoding/binary"
 	"fmt"
 
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 var categoryNames = map[vst2.PluginCategory]string{
@@ -39,6 +40,19 @@ var flagNames = []struct {
 	{vst2.PluginIsSynth, "isSynth"},
 	{vst2.PluginNoSoundInStop, "noSoundInStop"},
 	{vst2.PluginDoubleProcessing, "doubleProcessing"},
+}
+
+// uniqueIDString formats a VST2 unique ID the way most hosts display it:
+// four characters followed by the raw hexadecimal value.
+func uniqueIDString(id int32) string {
+	var raw [4]byte
+	binary.BigEndian.PutUint32(raw[:], uint32(id))
+	for i, c := range raw {
+		if c < 32 || c > 126 {
+			raw[i] = '?'
+		}
+	}
+	return string(raw[:])
 }
 
 // FlagNames returns the names of the set plugin flags.

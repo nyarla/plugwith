@@ -8,20 +8,8 @@ import (
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
-	"pipelined.dev/audio/vst2"
+	"github.com/nyarla/plugwith/lib/vst2"
 	"pipelined.dev/signal"
-)
-
-// VST2 plugin opcodes used by the inner plugin adapter.
-const (
-	opEditGetRect    int32 = 13
-	opEditOpen       int32 = 14
-	opEditClose      int32 = 15
-	opEditIdle       int32 = 19
-	opGetChunk       int32 = 23
-	opSetChunk       int32 = 24
-	opProcessEvents  int32 = 25
-	opCanBeAutomated int32 = 26
 )
 
 type vst2Mode int
@@ -231,7 +219,7 @@ func (a *vst2Hosted) ParamLabel(index int) string   { return a.plugin().ParamUni
 func (a *vst2Hosted) ParamName(index int) string    { return a.plugin().ParamName(index) }
 
 func (a *vst2Hosted) CanAutomate(index int) bool {
-	return a.plugin().Dispatch(vst2.PluginOpcode(opCanBeAutomated), int32(index), 0, nil, 0) != 0
+	return a.plugin().Dispatch(vst2.PlugCanBeAutomated, int32(index), 0, nil, 0) != 0
 }
 
 func (a *vst2Hosted) NumPrograms() int { return a.info.NumPrograms }
@@ -256,29 +244,18 @@ func (a *vst2Hosted) CanReceiveMIDI() bool { return a.info.CanReceiveMIDI() }
 func (a *vst2Hosted) CanSendMIDI() bool    { return a.info.CanSendMIDI() }
 
 func (a *vst2Hosted) GetChunk(isProgram bool) []byte {
-	index := int32(0)
 	if isProgram {
-		index = 1
+		return a.plugin().GetProgramData()
 	}
-	var ptr unsafe.Pointer
-	length := a.plugin().Dispatch(vst2.PluginOpcode(opGetChunk), index, 0, unsafe.Pointer(&ptr), 0)
-	if length == 0 || ptr == nil {
-		return nil
-	}
-	defer freeCPointer(ptr)
-	return goBytes(ptr, int(length))
+	return a.plugin().GetBankData()
 }
 
 func (a *vst2Hosted) SetChunk(data []byte, isProgram bool) error {
-	index := int32(0)
 	if isProgram {
-		index = 1
+		a.plugin().SetProgramData(data)
+	} else {
+		a.plugin().SetBankData(data)
 	}
-	ptr := unsafe.Pointer(nil)
-	if len(data) > 0 {
-		ptr = unsafe.Pointer(&data[0])
-	}
-	a.plugin().Dispatch(vst2.PluginOpcode(opSetChunk), index, int64(len(data)), ptr, 0)
 	return nil
 }
 
@@ -533,7 +510,7 @@ func (a *vst2Hosted) sendEvents(frames int, events []MIDIEvent) {
 	}
 	if len(vstEvents) > 0 {
 		container := vst2.Events(vstEvents...)
-		a.plugin().Dispatch(vst2.PluginOpcode(opProcessEvents), 0, 0, unsafe.Pointer(container), 0)
+		a.plugin().Dispatch(vst2.PlugProcessEvents, 0, 0, unsafe.Pointer(container), 0)
 		container.Free()
 	}
 	for _, data := range sysex {
@@ -596,29 +573,21 @@ func (a *vst2Hosted) SetEditorSize(width, height int) error {
 
 func (a *vst2Hosted) HasEditor() bool { return a.info.HasEditor }
 
-type vst2Rect struct {
-	Top    int16
-	Left   int16
-	Bottom int16
-	Right  int16
-}
-
 func (a *vst2Hosted) EditorRect() (width, height int, ok bool) {
-	var rect *vst2Rect
-	a.plugin().Dispatch(vst2.PluginOpcode(opEditGetRect), 0, 0, unsafe.Pointer(&rect), 0)
-	if rect == nil {
+	rect, ok := a.plugin().EditorRect()
+	if !ok {
 		return 0, 0, false
 	}
 	return int(rect.Right - rect.Left), int(rect.Bottom - rect.Top), true
 }
 
 func (a *vst2Hosted) OpenEditor(parent uintptr) error {
-	a.plugin().Dispatch(vst2.PluginOpcode(opEditOpen), 0, 0, pointerFromUintptr(parent), 0)
+	a.plugin().Dispatch(vst2.PlugEditOpen, 0, 0, pointerFromUintptr(parent), 0)
 	return nil
 }
 
-func (a *vst2Hosted) CloseEditor() { a.plugin().Dispatch(vst2.PluginOpcode(opEditClose), 0, 0, nil, 0) }
-func (a *vst2Hosted) EditorIdle()  { a.plugin().Dispatch(vst2.PluginOpcode(opEditIdle), 0, 0, nil, 0) }
+func (a *vst2Hosted) CloseEditor() { a.plugin().Dispatch(vst2.PlugEditClose, 0, 0, nil, 0) }
+func (a *vst2Hosted) EditorIdle()  { a.plugin().Dispatch(vst2.PlugEditIdle, 0, 0, nil, 0) }
 
 func (a *vst2Hosted) Close() error {
 	a.freeFloat()
