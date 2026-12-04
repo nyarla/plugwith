@@ -7,7 +7,7 @@
 // fixture also exercises the editor and IRunLoop APIs.
 //
 // Build (Linux):
-//   g++ -std=c++17 -shared -fPIC -I../../../include/vst3 -o minimal.vst3 minimal.cpp
+//   g++ -std=c++17 -shared -fPIC -I../../../lib/vst3/include -o minimal.vst3 minimal.cpp
 
 #include <algorithm>
 #include <atomic>

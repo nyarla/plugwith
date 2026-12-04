@@ -29,7 +29,7 @@
 - `runtime/pluginhost`: 両ラッパーが内部プラグインを扱うための `Hosted` 抽象。VST2 / VST3 / CLAP の内部アダプタを持つ。
 - `gui/x11`: X11 ウィンドウ、XEmbed、VST2 / VST3 / CLAP エディタ。
 - `host`: フォーマット非依存の `Kind` など最小の語彙。
-- `include/clap`, `include/vst3`: 同梱ヘッダ（MIT）。
+- `include/clap`, `lib/vst3/include`: 同梱ヘッダ（MIT）。
 
 ### 1.2 現状のサポート状況
 
@@ -143,8 +143,8 @@
 | スタンドアロン probe のタイムアウト | 30 秒 | `runtime/standalone/sandbox.go` |
 | probe 子プロセスの出力保持 | 4096 バイト | `runtime/standalone/sandbox.go` |
 | VST2 パラメータ / プログラム一覧 | 4096 件 | `format/vst2/inspect.go` |
-| VST3 パラメータ / プログラム一覧 | 4096 件 | `format/vst3/shim.cpp` |
-| VST3 probe の 1 ブロック出力イベント | 256 件 | `format/vst3/shim.cpp` |
+| VST3 パラメータ / プログラム一覧 | 4096 件 | `lib/vst3/shim.cpp` |
+| VST3 probe の 1 ブロック出力イベント | 256 件 | `lib/vst3/shim.cpp` |
 | VST3 ラッパーの 1 ブロック出力イベント | 4096 件 | `runtime/vst3plugin/shim.cpp` |
 | CLAP 1 ファイル内プラグイン数 | 4096 件 | `format/clap/info.go` |
 | CLAP features | 256 件 | `format/clap/plugin.go` |
@@ -440,7 +440,7 @@
   - `runtime/jack/run.go` の `detectFormat`。`.clap` / `.vst3` 拡張子を優先し、それ以外は VST2 → CLAP → VST3 の `Preflight` 順。
   - `runtime/pluginhost/pluginhost.go` の `detectFormat`。JACK と同じ VST2 → CLAP → VST3 順。
   - `format/vst2/preflight.go` は `st.IsDir()` なら無条件に `nil` を返す（macOS バンドルを想定）。
-  - `format/vst3/preflight.go` の `LooksLikeVST3` は任意のディレクトリを VST3 と判定する。
+  - `format/vst3` の `LooksLikeVST3` は `lib/vst3` へ委譲され、`.vst3` 拡張子か `GetPluginFactory` を持つモジュールだけを許可する（移行で VST3 側は修正済み）。
 - 内容: 同じパスでも `plugwith info`、`plugwith-jack-client`、ラッパーで形式判定が異なる。特に任意のディレクトリが、standalone では VST3、JACK / ラッパーでは VST2 と解釈される。VST2 側はディレクトリを許可するため、`vst2.Open` が `dlopen` して `dlerror` バグを踏み得る。
 - 影響: 「info では読めるが JACK では読めない」、またはその逆。存在しないプラグインをディレクトリとしてロードしようとして abort する可能性がある。
 - 対応案: `format.Detect` を 1 箇所に集約し、拡張子だけでなくバンドル構造・ELF シンボル・プラットフォームを共通に判定する。ディレクトリは形式固有の条件（`Contents/<machine>-linux` の実在、macOS バンドルの構造など）を満たす場合だけ許可する。
@@ -486,7 +486,7 @@
   - `runtime/jack/vst2.go` の `process` はバッファ拡張時に audio thread で `allocateLocked` を呼ぶ。
   - `runtime/jack/clap.go` の `clapInputs` / `clapOutputs` は毎ブロック `[][]float32` を割り当てる。
   - `runtime/jack/vst3.go` の `processBlock` は毎ブロック `[][]float32/64` を割り当てる。
-  - `format/vst3/instance.go` の `ProcessFloat` / `ProcessDouble` は毎ブロック `C.malloc` でポインタ配列を確保する。
+  - `lib/vst3/instance.go` の `ProcessFloat` / `ProcessDouble` は毎ブロック `C.malloc` でポインタ配列を確保する。
   - `format/clap/instance.go` の `Process` は出力イベントのスライスを毎ブロック割り当てる。
   - `runtime/jack/clap.go` / `runtime/jack/vst3.go` / `runtime/jack/vst2.go` は audio thread からログ出力する。
 - 影響: GC スパイク、ロック競合、ページフォールトによる xrun。README でも「厳密なリアルタイム性は保証しない」とされているが、現状は「通常サイズで動く」レベル。
@@ -496,7 +496,7 @@
 
 - 根拠:
   - `runtime/jack/vst2.go` は `Host.TimeInfo` を設定しない。
-  - `format/vst3/shim.cpp` の `updateContext` はテンポ 120、4/4、再生位置を固定値にしている。
+  - `lib/vst3/shim.cpp` の `updateContext` はテンポ 120、4/4、再生位置を固定値にしている。
   - `format/clap` には transport 拡張の公開がない。
   - `format/vst3.Info.LatencySamples` / `TailSamples` はあるが、`runtime/jack` から参照されない。
 - 影響: テンポ同期、トランスポート停止、レイテンシ補償、テール処理ができない。DAW 的な利用には不足する。
@@ -532,7 +532,6 @@
   - `runtime/pluginhost/pluginhost.go` の `OpenVST2` / `OpenVST3` / `OpenCLAP` はテスト以外で使われない。
   - `runtime/pluginhost/pluginhost.go` の `ProbeDescription` は呼び出し元がない。
   - `runtime/pluginhost/pluginhost.go` の `CopyASCII` は未使用。
-  - `format/vst3.selectInfo` はテストのみ。実際の選択は C++ shim。
   - `runtime/vst2plugin/util.go` の `versionNumber` / `vst2Category` は未使用。
   - `runtime/vst2plugin/hosted.go` の `openVST2Hosted` / `openVST3Hosted` / `openCLAPHosted` はテストのみ。
   - `runtime/vst3plugin/bridge.go` の `initialized` は設定されるが読まれない。
@@ -545,9 +544,9 @@
 - 根拠:
   - `format/vst2/instance.go` の `Open` は `filepath.Abs` する。
   - `format/clap/instance.go` の `Open` は Abs するが、`format/clap/info.go` の `Probe` は渡されたパスのまま。
-  - `format/vst3/instance.go` の `Open` は `Preflight(path)` / `ModulePath(path)` に渡されたパスのまま。
-  - `format/vst3/preflight.go` の `ModulePath` は渡されたパスを正規化せずに返す。
-  - `format/vst3/shim.cpp` はそのパス文字列をキーにモジュールキャッシュを持つ。
+  - `format/vst3/instance.go` の `Open` は `lib/vst3.Open` へ委譲し、モジュール解決は絶対パスで行う。
+  - `format/vst3/preflight.go` の `ModulePath` は `lib/vst3` の絶対パス解決へ委譲する（移行で VST3 側は修正済み）。
+  - `lib/vst3/shim.cpp` は絶対パスをキーにモジュールキャッシュを持つ。
 - 影響: 同じプラグインを相対パスと絶対パスで指定すると、`Info.Path` が変わったり、VST3 モジュールが二重にロードされたりする。state の `Config.Plugin` も相対パスのまま保存され、後から解決できなくなる。
 - 対応案: `Open` / `Probe` の入口で必ず `filepath.Abs` と `filepath.Clean` を行い、キャッシュキーと state のパスを正規化する。
 
@@ -589,7 +588,7 @@
 
 - 根拠:
   - `format/clap/instance.go` は `Open` などの呼び出し側に `runtime.LockOSThread` を要求している。
-  - `format/vst3/instance.go` は `Instance` の作成・破棄をメインスレッドに固定するよう要求している。
+  - `format/vst3/instance.go` は `Instance` の作成・破棄をメインスレッドに固定するよう要求している（内部は `lib/vst3.Instance`）。
   - `runtime/pluginhost/inner_clap.go` は `clap.Open` を呼ぶが `LockOSThread` しない。
   - `runtime/pluginhost/inner_vst3.go` は `vst3host.Open` を呼ぶが `LockOSThread` しない。
   - `runtime/vst2plugin` / `runtime/vst3plugin` はホストの cgo コールバックからこれらを呼ぶ。
@@ -635,7 +634,7 @@
 #### X-22 モジュール・プラグインのライフサイクルが形式ごとに不統一（Low / Medium）
 
 - 根拠:
-  - VST3: `format/vst3/shim.cpp` のモジュールキャッシュはプロセス終了まで保持。`runtime/pluginhost/inner_vst3.go` は `KeepModuleLoaded: true`。
+  - VST3: `lib/vst3/shim.cpp` のモジュールキャッシュはプロセス終了まで保持。`runtime/pluginhost/inner_vst3.go` は `KeepModuleLoaded: true`。
   - CLAP: `format/clap/info.go` の `Probe` は `dlclose`。`runtime/pluginhost/inner_clap.go` は `Open` 後に `entry.close` でアンロード。
   - VST2: `format/vst2/instance.go` は `Close` で `vst.Close`、`runtime/pluginhost/inner_vst2.go` も同様。
 - 影響: VST3 は「終了まで保持」、CLAP/VST2 は「Close でアンロード」という非対称な運用になり、プラグインの補助スレッドによるクラッシュリスクが形式ごとに異なる。CLAP には `KeepAlive` 相当のオプションがない。
@@ -647,7 +646,7 @@
 - **B-02** `default.nix` の VST3 バンドルパスが `Contents/x86_64-linux` 固定。aarch64 などでビルドしても `format/vst3.ModulePath` が探す `Contents/aarch64-linux` と一致しない。`meta.platforms = lib.platforms.linux` と矛盾する。
 - **B-03** `default.nix` は `version = "2026.12.0"`、`runtime/standalone/run.go` と `runtime/jack/run.go` は `Version = "0.1.0-dev"`。Nix では `-ldflags -X` を設定していないため、`plugwith version` とパッケージバージョンが一致しない。
 - **B-04** `lib.cleanSource ./.` は `.gitignore` を尊重しない。作業ツリーの `carla.log`、`Ildaeil.log`、`Surge.log`、`.tmp-arion-docker-compose*.yaml`、`plugwith-vst3.vst3/`、`result` などが Nix ソースに入り得る。flake の git source では追跡ファイルだけが使われるが、`nix-build default.nix` のように直接評価すると未追跡ファイルも含まれ得る。
-- **B-05** `.github/workflows/test.yml` の `paths` は `**/*.c`、`**/*.h`、`**/*.go`、`go.mod`、`go.sum` のみ。`.cpp`（`format/vst3/shim.cpp`、`runtime/vst3plugin/shim.cpp`）や `default.nix`、`flake.nix`、ドキュメントが対象外。
+- **B-05** `.github/workflows/test.yml` の `paths` は `**/*.c`、`**/*.h`、`**/*.go`、`go.mod`、`go.sum` のみ。`.cpp`（`lib/vst3/shim.cpp`、`runtime/vst3plugin/shim.cpp`）や `default.nix`、`flake.nix`、ドキュメントが対象外。
 - **B-06** CI は `go test -v ./...` のみ。`go vet`、`go test -race`、Nix ビルドを実行しない。
 - **B-07** `.gitignore` は `/plugwith`、`*.so`、`*.vst`、`*.dll` のみ。ログ、`result`、`.tmp-arion-*`、`plugwith-vst3.vst3/`、`plugwith-vst2.so.conf` などが未追跡のまま残りやすい。
 - **B-08** `flake.nix` の `description = "infolista";` がプロジェクト名・説明と一致しない。
@@ -675,7 +674,7 @@
 #### X-26 `HasEditor` の意味が「controller がある」と「X11 view を作れる」で揺れる（Medium）
 
 - 根拠:
-  - VST3 は `format/vst3/shim.cpp` の `hasEditor()` が `controller_ != nullptr` を返す。`format/vst3.Instance.HasEditor` はそれをそのまま返す。
+  - VST3 は `lib/vst3/shim.cpp` の `hasEditor()` が `controller_ != nullptr` を返す。`format/vst3.Instance.HasEditor` は `lib/vst3.Instance.HasEditor` へ委譲する。
   - CLAP は `format/clap.Instance` の `Info.HasEditor = HasGUI()`（拡張の有無）で、X11 対応は見ていない。ラッパーの `clapHosted.HasEditor` は `HasGUI() && GUISupported(X11, false)` で判定が異なる。
   - JACK の CLAP `-gui` 事前チェックは `inst.HasGUI()` のみ。
 - 影響: `-gui` を付けると起動後に「editor がない」エラーになる。VST2 ホストが `effEditOpen` を呼んで失敗する。`info` の `Editor:` と実際の起動可否が一致しない。
@@ -829,8 +828,8 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 ##### V3-01 `HasEditor` が「コントローラがある」だけで true になる（Medium）
 
 - 根拠:
-  - `format/vst3/shim.cpp` の `hasEditor()` は `controller_ != nullptr` を返す。
-  - `format/vst3/gui.go` の `Instance.HasEditor` はそれをそのまま返す。
+  - `lib/vst3/shim.cpp` の `hasEditor()` は `controller_ != nullptr` を返す。
+  - `format/vst3/gui.go` の `Instance.HasEditor` は `lib/vst3.Instance.HasEditor` へ委譲する。
   - `runtime/pluginhost/inner_vst3.go` の `HasEditor` もその値を公開する。
   - `runtime/vst2plugin/plugin.go` は VST2 の `PluginHasEditor` フラグに反映する。
 - 内容: `IEditController` は存在しても `createView("editor")` が X11 view を返さないプラグインがある。`Probe` は常に false だが、`Open` 後は true になるため、`-gui` の事前チェックや VST2 ホストの editor フラグが実態とずれる。
@@ -839,7 +838,7 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 
 ##### V3-02 `ModulePath` がアーキテクチャ・補助ライブラリを誤選択し得る（Medium）
 
-- 根拠: `format/vst3/preflight.go` の `ModulePath` は、最初に `Contents/<machine>-linux/<stem>.so` を候補にし、その後 `Contents/*-linux/<stem>.so` と `Contents/*-linux/*.so` を広く glob する。
+- 根拠: `lib/vst3/preflight.go` の `ModulePath` は、現在のアーキテクチャの `Contents/<machine>-linux` を優先し、その後 `Contents/*-linux/<stem>.so` と `Contents/*-linux/*.so` を glob する。
 - 影響: マルチアーキテクチャのバンドルでは別アーキテクチャの `.so` を選び得る。バンドル内に helper の `.so` があると、それを VST3 モジュールとしてロードしようとする。
 - 対応案: 現在の `GOARCH` に対応する `Contents/<machine>-linux` だけを候補にし、stem が一致する `.so` を優先する。候補が複数ある場合はエラーにする。
 
@@ -847,7 +846,7 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 
 - 根拠:
   - `runtime/vst3plugin/shim.cpp` の `getLatencySamples()` は常に 0、`getTailSamples()` は常に `kNoTail`。
-  - `format/vst3/shim.cpp` は `outputChanges_` をプラグインに渡すが、`process` 後に読んでいない。
+  - `lib/vst3/shim.cpp` は `outputChanges_` をプラグインに渡すが、`format/vst3` は `process` 後にそれを読んでいない（`lib/vst3` には `OutputParameterChanges` がある）。
   - `runtime/pluginhost/pluginhost.go` の `Hosted` インターフェースに latency / tail がない。
 - 影響: VST3 ホスト側の遅延補償・テール処理ができない。プラグインが `outputParameterChanges` で返す変更（内部オートメーションなど）が失われる。
 - 対応案: `Hosted` に latency / tail を追加し、`format/vst3` / `format/clap` から取得する。`outputChanges_` を読み取って VST3 ホストへ返す。VST2 ラッパーの `effGetTailSize` も同様に内部値へ対応させる。
@@ -872,7 +871,7 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 
 - **V3-01**: `-gui` の事前チェックが `Info.HasEditor`（controller の有無）で、`CreateView` の成功を保証しない。
 - **V3-04**: 再 activate 失敗後の無音。
-- **X-06**: `processBlock` のスライス割り当て、`format/vst3.ProcessFloat` / `ProcessDouble` の `C.malloc`、ログ。
+- **X-06**: `processBlock` のスライス割り当て、`lib/vst3.ProcessFloat` / `ProcessDouble` の `C.malloc`、ログ。
 - **X-07**: `updateContext` の固定テンポ / 4/4、JACK transport の不在、レイテンシ補償の不在。
 - **X-08**: VST3 エディタの `PollForEvent` 無限ループ。
 - **X-12**: モジュールパスの正規化とキャッシュキー。
@@ -1118,8 +1117,8 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 - フォーマット:
   - `format/clap/*.go`, `format/clap/shim.c`
   - `format/vst2/*.go`
-  - `format/vst3/*.go`, `format/vst3/shim.cpp`
-  - `include/clap`, `include/vst3`
+  - `format/vst3/*.go`, `lib/vst3/*.go`, `lib/vst3/shim.cpp`
+  - `include/clap`, `lib/vst3/include`
 - ビルド・CI:
   - `default.nix`, `flake.nix`, `.github/workflows/test.yml`, `.gitignore`, `go.mod`
 - ドキュメント:

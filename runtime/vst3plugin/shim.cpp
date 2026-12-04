@@ -5,8 +5,8 @@
 // forwards the actual work to the Go bridge in bridge.go. The Go side hosts
 // one VST2, VST3 or CLAP plugin through runtime/pluginhost.
 //
-// The VST3 interface headers are vendored under include/vst3 (MIT, see
-// include/vst3/LICENSE). Nothing of the SDK is compiled into the wrapper:
+// The VST3 interface headers are vendored under lib/vst3/include (MIT, see
+// lib/vst3/include/LICENSE). Nothing of the SDK is compiled into the wrapper:
 // only the pure interface headers are used.
 
 #include "shim.h"

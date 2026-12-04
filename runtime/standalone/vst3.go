@@ -16,8 +16,9 @@ func (o *options) vst3Options() vst3host.Options {
 	// or a controller is being torn down.
 	opts := vst3host.Options{KeepModuleLoaded: true, KeepProbeAlive: true}
 	if o.debug {
-		// The VST3 shim writes its progress to stderr directly; a non-nil
-		// callback only tells it that debugging is enabled.
+		// lib/vst3 writes its progress to stderr directly and also invokes
+		// the callback for high-level operations. A non-nil callback is
+		// enough to enable both forms of logging.
 		opts.Debug = func(string) {}
 	}
 	return opts

@@ -2,7 +2,6 @@ package vst3
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -10,66 +9,6 @@ import (
 
 	"github.com/nyarla/plugwith/host"
 )
-
-// buildModule compiles testdata/minimal.cpp into a native VST3 module. A real
-// module keeps the test close to how plugins are loaded.
-func buildModule(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping native plugin build in short mode")
-	}
-	if runtime.GOOS != "linux" {
-		t.Skipf("native fixture is not available on %s", runtime.GOOS)
-	}
-	sdk := os.Getenv("VST3SDK_DIR")
-	if sdk == "" {
-		sdk = filepath.Join("..", "..", "include", "vst3")
-	}
-	if _, err := os.Stat(sdk); err != nil {
-		t.Fatalf("vendored VST3 headers not available: %v", err)
-	}
-	cxx := os.Getenv("CXX")
-	if cxx == "" {
-		cxx = "g++"
-	}
-	cxxPath, err := exec.LookPath(cxx)
-	if err != nil {
-		t.Skipf("C++ compiler not available: %v", err)
-	}
-
-	out := filepath.Join(t.TempDir(), "minimal.so")
-	cmd := exec.Command(cxxPath,
-		"-std=c++17", "-shared", "-fPIC",
-		"-I", sdk,
-		"-o", out,
-		filepath.Join("testdata", "minimal.cpp"),
-	)
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build fixture: %v\n%s", err, b)
-	}
-	return out
-}
-
-// buildBundle arranges a module in the Linux VST3 bundle layout.
-func buildBundle(t *testing.T, module string) string {
-	t.Helper()
-	bundle := filepath.Join(t.TempDir(), "Gain.vst3")
-	dir := filepath.Join(bundle, "Contents", machineName()+"-linux")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(dir, "Gain.so")
-	if err := os.Rename(module, target); err != nil {
-		data, readErr := os.ReadFile(module)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if writeErr := os.WriteFile(target, data, 0o755); writeErr != nil {
-			t.Fatal(writeErr)
-		}
-	}
-	return bundle
-}
 
 func TestProbe(t *testing.T) {
 	bundle := buildBundle(t, buildModule(t))
@@ -104,8 +43,8 @@ func TestProbe(t *testing.T) {
 	if info.Kind != host.KindAnalysis {
 		t.Errorf("Kind = %q, want %q", info.Kind, host.KindAnalysis)
 	}
-	if info.UniqueID == "" {
-		t.Error("UniqueID is empty")
+	if info.UniqueID == "" || len(info.UniqueID) != 32 {
+		t.Errorf("UniqueID = %q, want 32 hexadecimal digits", info.UniqueID)
 	}
 	if info.Details.SDKVersion == "" {
 		t.Error("Details.SDKVersion is empty")
@@ -116,8 +55,14 @@ func TestProbe(t *testing.T) {
 	if got := strings.Join(info.Details.SubCategories, ","); got != "Fx,Analyzer" {
 		t.Errorf("Details.SubCategories = %q", got)
 	}
+	if info.Details.ClassFlags != 1 {
+		t.Errorf("Details.ClassFlags = %d, want 1", info.Details.ClassFlags)
+	}
 	if got := strings.Join(info.Details.ClassFlagNames, ","); got != "distributable" {
 		t.Errorf("Details.ClassFlagNames = %q", got)
+	}
+	if !strings.HasPrefix(info.Details.ModulePath, bundle) {
+		t.Errorf("Details.ModulePath = %q, want a path inside %q", info.Details.ModulePath, bundle)
 	}
 	if info.Inputs != 2 || info.Outputs != 2 {
 		t.Errorf("I/O = %d/%d", info.Inputs, info.Outputs)
@@ -148,24 +93,72 @@ func TestProbe(t *testing.T) {
 		t.Fatalf("parameters = %d, want 2", len(info.Parameters))
 	}
 	gain := info.Parameters[0]
+	if gain.Index != 0 || gain.ID != 0 {
+		t.Errorf("gain index/id = %d/%d", gain.Index, gain.ID)
+	}
 	if gain.Name != "Gain" || gain.ShortName != "G" || gain.Unit != "dB" {
 		t.Errorf("gain parameter = %+v", gain)
 	}
 	if gain.Value != 0.5 || gain.Plain != 50 || gain.Display != "+50.00" {
 		t.Errorf("gain values = %+v", gain)
 	}
-	if gain.StepCount != 100 || !gain.CanAutomate() || gain.ReadOnly() {
+	if gain.StepCount != 100 || gain.DefaultValue != 0.5 || !gain.CanAutomate() || gain.ReadOnly() {
 		t.Errorf("gain flags = %+v", gain)
 	}
+	if got := strings.Join(gain.FlagNames, ","); got != "canAutomate" {
+		t.Errorf("gain FlagNames = %q", got)
+	}
 	mode := info.Parameters[1]
+	if mode.Index != 1 || mode.ID != 1 {
+		t.Errorf("mode index/id = %d/%d", mode.Index, mode.ID)
+	}
 	if mode.Name != "Mode" || !mode.IsList() || mode.CanAutomate() {
 		t.Errorf("mode parameter = %+v", mode)
+	}
+	if mode.Value != 1 || mode.Plain != 1 || mode.Display != "B" {
+		t.Errorf("mode values = %+v", mode)
+	}
+	if got := strings.Join(mode.FlagNames, ","); got != "list" {
+		t.Errorf("mode FlagNames = %q", got)
 	}
 	if got := strings.Join(info.Programs, ","); got != "Init,Loud" {
 		t.Errorf("Programs = %q", got)
 	}
-	if len(info.ProgramLists) != 1 || info.ProgramLists[0].Name != "Programs" {
-		t.Errorf("ProgramLists = %+v", info.ProgramLists)
+	if len(info.ProgramLists) != 1 {
+		t.Fatalf("ProgramLists = %+v", info.ProgramLists)
+	}
+	list := info.ProgramLists[0]
+	if list.ID != 0 || list.Name != "Programs" || list.Count != 2 {
+		t.Errorf("ProgramList = %+v", list)
+	}
+	if got := strings.Join(list.Programs, ","); got != "Init,Loud" {
+		t.Errorf("ProgramList.Programs = %q", got)
+	}
+}
+
+func TestProbeDebugAndOptions(t *testing.T) {
+	bundle := buildBundle(t, buildModule(t))
+
+	var lines []string
+	infos, err := ProbeWith(bundle, Options{
+		Debug:            func(line string) { lines = append(lines, line) },
+		KeepModuleLoaded: true,
+	})
+	if err != nil {
+		t.Fatalf("ProbeWith: %v", err)
+	}
+	if len(infos) != 1 {
+		t.Fatalf("ProbeWith returned %d plugins, want 1", len(infos))
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "loaded module") {
+		t.Errorf("debug lines do not mention the module load:\n%s", joined)
+	}
+	if !strings.Contains(joined, "opened instance") {
+		t.Errorf("debug lines do not mention the instance open:\n%s", joined)
+	}
+	if !strings.Contains(joined, "closed instance") {
+		t.Errorf("debug lines do not mention the instance close:\n%s", joined)
 	}
 }
 
@@ -185,6 +178,19 @@ func TestOpenProcess(t *testing.T) {
 	if inst.Info.PluginName != "Gain" {
 		t.Errorf("PluginName = %q", inst.Info.PluginName)
 	}
+	if inst.Info.UniqueID == "" {
+		t.Error("UniqueID is empty")
+	}
+	if inst.Info.Parameters != nil || inst.Info.ProgramLists != nil || inst.Info.Programs != nil {
+		t.Errorf("Open collected parameter/program lists: %+v", inst.Info)
+	}
+	if inst.Info.NumParams != nil || inst.Info.NumPrograms != nil {
+		t.Errorf("Open set parameter/program counts: params=%v programs=%v",
+			inst.Info.NumParams, inst.Info.NumPrograms)
+	}
+	if !inst.Info.HasEditor || !inst.HasEditor() {
+		t.Error("HasEditor = false")
+	}
 	if !inst.SupportsFloat() || !inst.SupportsDouble() {
 		t.Errorf("precision = float:%v double:%v", inst.SupportsFloat(), inst.SupportsDouble())
 	}
@@ -194,8 +200,17 @@ func TestOpenProcess(t *testing.T) {
 	if !inst.HasMIDIInput() || !inst.HasMIDIOutput() {
 		t.Errorf("MIDI I/O = %v/%v", inst.HasMIDIInput(), inst.HasMIDIOutput())
 	}
+	if inst.IsActive() {
+		t.Error("IsActive = true before Activate")
+	}
+	if flags := inst.TakeRestartFlags(); flags != 0 {
+		t.Errorf("TakeRestartFlags = %d, want 0", flags)
+	}
 	if err := inst.Activate(48000, 256, false); err != nil {
 		t.Fatalf("Activate float: %v", err)
+	}
+	if !inst.IsActive() {
+		t.Error("IsActive = false after Activate")
 	}
 
 	in := [][]float32{
@@ -226,6 +241,9 @@ func TestOpenProcess(t *testing.T) {
 	}
 
 	inst.Deactivate()
+	if inst.IsActive() {
+		t.Error("IsActive = true after Deactivate")
+	}
 	if err := inst.Activate(44100, 128, true); err != nil {
 		t.Fatalf("Activate double: %v", err)
 	}
@@ -332,7 +350,7 @@ func TestActivateToleratesNotImplementedSetProcessing(t *testing.T) {
 }
 
 func TestProbeModuleFile(t *testing.T) {
-	module := buildModule(t)
+	module := fixtureModule(t, "minimal")
 
 	infos, err := Probe(module)
 	if err != nil {
@@ -351,6 +369,156 @@ func TestProbeModuleFile(t *testing.T) {
 	if info.PluginName != "Gain" {
 		t.Errorf("PluginName = %q", info.PluginName)
 	}
+	if info.HasEditor {
+		t.Error("Probe reported an editor")
+	}
+}
+
+func TestProbeMultiClass(t *testing.T) {
+	module := fixtureModule(t, "multi")
+
+	infos, err := Probe(module)
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if len(infos) != 2 {
+		t.Fatalf("Probe returned %d plugins, want 2", len(infos))
+	}
+	if infos[0].UniqueID == infos[1].UniqueID {
+		t.Errorf("classes share the unique ID %q", infos[0].UniqueID)
+	}
+	if infos[0].PluginName != "Gain" || infos[1].PluginName != "Gain Clone" {
+		t.Errorf("class names = %q, %q", infos[0].PluginName, infos[1].PluginName)
+	}
+	if infos[1].Version != "2.0.0" {
+		t.Errorf("second class version = %q", infos[1].Version)
+	}
+	if got := strings.Join(infos[1].Details.ClassFlagNames, ","); got != "simpleModeSupported" {
+		t.Errorf("second class flags = %q", got)
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	for _, info := range infos {
+		inst, err := Open(module, OpenOptions{PluginID: strings.ToLower(info.UniqueID)})
+		if err != nil {
+			t.Errorf("Open(%s): %v", info.UniqueID, err)
+			continue
+		}
+		if inst.Info.PluginName != info.PluginName {
+			t.Errorf("Open(%s).PluginName = %q, want %q",
+				info.UniqueID, inst.Info.PluginName, info.PluginName)
+		}
+		if err := inst.Close(); err != nil {
+			t.Errorf("Close(%s): %v", info.UniqueID, err)
+		}
+	}
+
+	kept, err := ProbeWith(module, Options{KeepProbeAlive: true})
+	if err != nil {
+		t.Fatalf("ProbeWith(KeepProbeAlive): %v", err)
+	}
+	if len(kept) != 2 {
+		t.Fatalf("ProbeWith(KeepProbeAlive) returned %d classes, want 2", len(kept))
+	}
+}
+
+func TestProbeAndOpenWithoutController(t *testing.T) {
+	module := fixtureModule(t, "nocontroller")
+
+	infos, err := Probe(module)
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if len(infos) != 1 {
+		t.Fatalf("Probe returned %d plugins, want 1", len(infos))
+	}
+	info := infos[0]
+	if info.HasEditor {
+		t.Error("Probe reported an editor for a component without a controller")
+	}
+	if info.NumParams != nil {
+		t.Errorf("NumParams = %v, want nil", info.NumParams)
+	}
+	if info.NumPrograms != nil {
+		t.Errorf("NumPrograms = %v, want nil", info.NumPrograms)
+	}
+	if info.Parameters != nil || info.ProgramLists != nil || info.Programs != nil {
+		t.Errorf("no-controller probe carries lists: %+v", info)
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	inst, err := Open(module, OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if inst.Info.HasEditor || inst.HasEditor() {
+		t.Error("Open reported an editor for a component without a controller")
+	}
+	if inst.ParameterCount() != 0 {
+		t.Errorf("ParameterCount = %d, want 0", inst.ParameterCount())
+	}
+	if _, ok := inst.Parameter(0); ok {
+		t.Error("Parameter(0) succeeded without a controller")
+	}
+	if err := inst.Activate(48000, 16, false); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	in := [][]float32{{1, 2, 3, 4}, {5, 6, 7, 8}}
+	out := [][]float32{make([]float32, 4), make([]float32, 4)}
+	if _, err := inst.ProcessFloat(4, in, out, nil); err != nil {
+		t.Fatalf("ProcessFloat: %v", err)
+	}
+}
+
+func TestOpenRequiresPluginIDForMultiClassModule(t *testing.T) {
+	module := fixtureModule(t, "multi")
+	if _, err := Open(module, OpenOptions{}); err == nil {
+		t.Fatal("Open selected a class from a multi-class module without a plugin ID")
+	}
+	if _, err := Open(module, OpenOptions{PluginID: "00000000000000000000000000000000"}); err == nil {
+		t.Fatal("Open accepted an unknown plugin ID")
+	}
+}
+
+func TestProbeMultiClassPartialFailure(t *testing.T) {
+	module := fixtureModule(t, "multi-fail")
+
+	infos, err := Probe(module)
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if len(infos) != 1 {
+		t.Fatalf("Probe returned %d plugins, want only the first class", len(infos))
+	}
+	if infos[0].PluginName != "Gain" {
+		t.Errorf("PluginName = %q", infos[0].PluginName)
+	}
+
+	// KeepProbeAlive must retain the successfully opened class even when a
+	// sibling class failed.
+	kept, err := ProbeWith(module, Options{KeepProbeAlive: true})
+	if err != nil {
+		t.Fatalf("ProbeWith(KeepProbeAlive): %v", err)
+	}
+	if len(kept) != 1 || kept[0].PluginName != "Gain" {
+		t.Fatalf("ProbeWith(KeepProbeAlive) = %+v", kept)
+	}
+}
+
+func TestProbeControllerOnlyModule(t *testing.T) {
+	module := fixtureModule(t, "controlleronly")
+
+	if _, err := Probe(module); err == nil {
+		t.Fatal("Probe accepted a module without an audio module class")
+	} else if !strings.Contains(err.Error(), "no usable audio module classes") {
+		t.Fatalf("Probe error = %v", err)
+	}
+	if _, err := Open(module, OpenOptions{}); err == nil {
+		t.Fatal("Open accepted a module without an audio module class")
+	}
 }
 
 func TestPreflightRejectsNonPlugin(t *testing.T) {
@@ -363,6 +531,16 @@ func TestPreflightRejectsNonPlugin(t *testing.T) {
 	}
 	if LooksLikeVST3(path) {
 		t.Fatal("LooksLikeVST3 accepted a text file")
+	}
+}
+
+func TestPreflightRejectsModuleWithoutEntryPoint(t *testing.T) {
+	module := fixtureModule(t, "noentry")
+	if err := Preflight(module); err == nil {
+		t.Fatal("Preflight accepted a module without GetPluginFactory")
+	}
+	if LooksLikeVST3(module) {
+		t.Fatal("LooksLikeVST3 accepted a module without GetPluginFactory")
 	}
 }
 
@@ -399,29 +577,6 @@ func TestKindOf(t *testing.T) {
 	}
 }
 
-func TestSelectInfo(t *testing.T) {
-	infos := []Info{
-		{UniqueID: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
-		{UniqueID: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"},
-	}
-	if _, err := selectInfo(nil, ""); err == nil {
-		t.Fatal("selectInfo accepted an empty list")
-	}
-	if _, err := selectInfo(infos, ""); err == nil {
-		t.Fatal("selectInfo accepted an ambiguous list")
-	}
-	info, err := selectInfo(infos, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-	if err != nil {
-		t.Fatalf("selectInfo: %v", err)
-	}
-	if info.UniqueID != infos[1].UniqueID {
-		t.Errorf("selectInfo returned %q, want %q", info.UniqueID, infos[1].UniqueID)
-	}
-	if _, err := selectInfo(infos, "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"); err == nil {
-		t.Fatal("selectInfo accepted an unknown ID")
-	}
-}
-
 func TestKeepModuleLoaded(t *testing.T) {
 	bundle := buildBundle(t, buildModule(t))
 
@@ -452,5 +607,15 @@ func TestProbeKeepProbeAlive(t *testing.T) {
 	}
 	if len(infos) != 1 || infos[0].PluginName != "Gain" {
 		t.Fatalf("ProbeWith = %+v", infos)
+	}
+
+	// A second probe of the same bundle must still work while the first one
+	// is intentionally retained.
+	again, err := ProbeWith(bundle, Options{KeepProbeAlive: true})
+	if err != nil {
+		t.Fatalf("second ProbeWith: %v", err)
+	}
+	if len(again) != 1 {
+		t.Fatalf("second ProbeWith returned %d plugins", len(again))
 	}
 }

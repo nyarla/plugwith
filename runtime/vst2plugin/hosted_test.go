@@ -55,7 +55,7 @@ func buildCLAPFixture(t *testing.T) string {
 func buildVST3Fixture(t *testing.T) string {
 	return buildNative(t, "g++",
 		"-std=c++17",
-		"-I", filepath.Join("..", "..", "include", "vst3"),
+		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
 		filepath.Join("..", "..", "format", "vst3", "testdata", "minimal.cpp"))
 }
 
