@@ -365,6 +365,26 @@ func TestPluginProcessFloatAndDouble(t *testing.T) {
 		}
 	}
 
+	// Double processing must support in-place buffers as well as float does.
+	dInPlace := NewDoubleBuffer(2, 8)
+	defer dInPlace.Free()
+	for ch := 0; ch < 2; ch++ {
+		samples := dInPlace.Channel(ch)
+		for i := range samples {
+			samples[i] = float64(ch + i)
+		}
+	}
+	p.ProcessDouble(dInPlace, dInPlace)
+	for ch := 0; ch < 2; ch++ {
+		got := dInPlace.Channel(ch)
+		for i := range got {
+			want := float64((ch + i) * 3)
+			if got[i] != want {
+				t.Fatalf("double in-place output[%d][%d] = %v, want %v", ch, i, got[i], want)
+			}
+		}
+	}
+
 	// A zero-frame block is a no-op and must not touch the buffers.
 	zero := NewFloatBuffer(2, 0)
 	defer zero.Free()
