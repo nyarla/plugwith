@@ -23,6 +23,9 @@ CLAP ラッパーは現行ツリーにない。`lib/clap` のホストコール�
   export 名・panic 値・スタックトレースをレポートして `T` のゼロ値を返す。
 - `panicguard.Void` は戻り値のない export 用。
 - レポート関数自身が panic しても、それが cgo 境界へ抜けないようにした。
+- 通常の return と panic を `completed` フラグで区別する。`GODEBUG=panicnil=1`
+  では `recover()` が nil を返すが、その場合でもゼロ値へ変換し、
+  スタックトレース付きのレポートを残す。
 
 ### `runtime/vst2plugin`
 
@@ -59,13 +62,14 @@ CLAP ラッパーは現行ツリーにない。`lib/clap` のホストコール�
     レポータ自身の panic、deferred code の実行。
 - `runtime/vst2plugin/panic_test.go`
   - dispatch / set / get / process の panic 回復、ログ内容、mutex の解放、
-    logger 未設定時の stderr フォールバック。
+    nil プラグイン、logger 未設定時の stderr フォールバック。
 - `runtime/vst2plugin/export_guard_test.go`
   - `bridge.go` の全 `//export` が panic guard を呼ぶことを AST で検査する。
 - `runtime/vst3plugin/panic_test.go`
   - `bridgeValue` / `bridgeVoid` のゼロ値、全 `Hosted` メソッド由来の
-    panic 回復、`ProcessFloat` / `ProcessDouble` の mutex 解放、未知 ID の
-    扱い、ブリッジの create / retain / release。
+    panic 回復、`ProcessFloat` / `ProcessDouble` の mutex 解放、未知 ID・
+    nil logger の扱い、同一ブリッジでの連続 panic、ブリッジの
+    create / retain / release。
 - `runtime/vst3plugin/export_guard_test.go`
   - 40 個の `//export` が `bridgeValue` / `bridgeVoid` / `panicguard` を
     呼ぶことを AST で検査する。

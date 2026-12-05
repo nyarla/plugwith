@@ -1348,6 +1348,27 @@ func goVST3TakeEditorResize(id C.uint64_t, width, height *C.int32_t) C.int {
 	})
 }
 
+// processFloatWithRecovery is the testable core of goVST3ProcessFloat. It
+// takes the bridge lock with defer so a panic in processFloatLocked releases
+// the lock before panicguard converts the panic into a zero result.
+func processFloatWithRecovery(b *Bridge, frames int, inputs, outputs [][]float32, events []pluginhost.MIDIEvent) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.processFloatLocked(frames, inputs, outputs, events) {
+		return 0
+	}
+	return 1
+}
+
+func processDoubleWithRecovery(b *Bridge, frames int, inputs, outputs [][]float64, events []pluginhost.MIDIEvent) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.processDoubleLocked(frames, inputs, outputs, events) {
+		return 0
+	}
+	return 1
+}
+
 //export goVST3ProcessFloat
 func goVST3ProcessFloat(id C.uint64_t, frames C.int32_t, inputs **C.float, inputChannels C.int32_t,
 	outputs **C.float, outputChannels C.int32_t, events *C.pw_vst3_midi_event, eventCount C.int32_t) C.int {
@@ -1358,12 +1379,7 @@ func goVST3ProcessFloat(id C.uint64_t, frames C.int32_t, inputs **C.float, input
 		in := cFloatChannels(inputs, int(inputChannels), int(frames))
 		out := cFloatChannels(outputs, int(outputChannels), int(frames))
 		midi := midiEventsFromC(events, int(eventCount))
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if !b.processFloatLocked(int(frames), in, out, midi) {
-			return 0
-		}
-		return 1
+		return C.int(processFloatWithRecovery(b, int(frames), in, out, midi))
 	})
 }
 
@@ -1377,12 +1393,7 @@ func goVST3ProcessDouble(id C.uint64_t, frames C.int32_t, inputs **C.double, inp
 		in := cDoubleChannels(inputs, int(inputChannels), int(frames))
 		out := cDoubleChannels(outputs, int(outputChannels), int(frames))
 		midi := midiEventsFromC(events, int(eventCount))
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if !b.processDoubleLocked(int(frames), in, out, midi) {
-			return 0
-		}
-		return 1
+		return C.int(processDoubleWithRecovery(b, int(frames), in, out, midi))
 	})
 }
 

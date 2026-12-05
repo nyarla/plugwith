@@ -141,6 +141,36 @@ func TestRepeatedPanicDoesNotAbortWrapper(t *testing.T) {
 	}
 }
 
+func TestLookupPluginRejectsNil(t *testing.T) {
+	if plugin := lookupPlugin(nil); plugin != nil {
+		t.Fatalf("lookupPlugin(nil) = %v, want nil", plugin)
+	}
+}
+
+func TestDispatchExportRecoversNilPlugin(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStderr := os.Stderr
+	os.Stderr = writer
+	defer func() { os.Stderr = oldStderr }()
+
+	if got := dispatchWithRecovery(nil, opGetProgram, 0, 0, nil, 0); got != 0 {
+		t.Fatalf("dispatchWithRecovery(nil) = %d, want 0", got)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "panic in goVST2Dispatch:") {
+		t.Fatalf("stderr = %q, want the nil plugin panic report", data)
+	}
+}
+
 func TestPluginPanicReportFallsBackToStderr(t *testing.T) {
 	// A plugin whose logger was never initialized must still report instead
 	// of panicking inside the recovery path.

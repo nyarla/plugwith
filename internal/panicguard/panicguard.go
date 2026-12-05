@@ -23,25 +23,38 @@ type Report func(message string)
 // The zero value is the error result for a cgo export: 0 for numeric and
 // boolean results, nil for pointers and strings, and false for bool.
 func Value[T any](name string, report Report, fn func() T) (result T) {
+	// completed distinguishes a normal return from a recovered panic without
+	// relying on the value returned by recover. GODEBUG=panicnil=1 makes
+	// recover return nil for panic(nil), but the cgo boundary still must not
+	// see that panic and the event must still be reported.
+	completed := false
 	defer func() {
-		if recovered := recover(); recovered != nil {
-			notify(report, name, recovered)
-			var zero T
-			result = zero
+		if completed {
+			return
 		}
+		recovered := recover()
+		notify(report, name, recovered)
+		var zero T
+		result = zero
 	}()
-	return fn()
+	result = fn()
+	completed = true
+	return result
 }
 
 // Void runs fn and discards a panic after reporting it. It is used by cgo
 // exports that have no return value.
 func Void(name string, report Report, fn func()) {
+	completed := false
 	defer func() {
-		if recovered := recover(); recovered != nil {
-			notify(report, name, recovered)
+		if completed {
+			return
 		}
+		recovered := recover()
+		notify(report, name, recovered)
 	}()
 	fn()
+	completed = true
 }
 
 // notify formats and delivers the panic report. Reporting is best effort: a

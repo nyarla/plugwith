@@ -2,11 +2,14 @@ package vst3plugin
 
 import (
 	"bytes"
+	"io"
 	"log"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/nyarla/plugwith/internal/panicguard"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
@@ -514,10 +517,7 @@ func TestBridgeValueRecoversPanicsFromEveryHostedMethod(t *testing.T) {
 			prepare: func(b *Bridge) { b.active = true },
 			call: func(t *testing.T, b *Bridge, id uint64) {
 				if got := bridgeValue(id, "goVST3ProcessFloat", func(b *Bridge) int {
-					if b.processFloatLocked(16, nil, nil, nil) {
-						return 1
-					}
-					return 0
+					return processFloatWithRecovery(b, 16, nil, nil, nil)
 				}); got != 0 {
 					t.Errorf("goVST3ProcessFloat = %d, want 0", got)
 				}
@@ -528,10 +528,7 @@ func TestBridgeValueRecoversPanicsFromEveryHostedMethod(t *testing.T) {
 			prepare: func(b *Bridge) { b.active = true },
 			call: func(t *testing.T, b *Bridge, id uint64) {
 				if got := bridgeValue(id, "goVST3ProcessDouble", func(b *Bridge) int {
-					if b.processDoubleLocked(16, nil, nil, nil) {
-						return 1
-					}
-					return 0
+					return processDoubleWithRecovery(b, 16, nil, nil, nil)
 				}); got != 0 {
 					t.Errorf("goVST3ProcessDouble = %d, want 0", got)
 				}
@@ -631,6 +628,90 @@ func TestVST3ExportsWithoutANativePanicPath(t *testing.T) {
 			t.Fatalf("edit = %+v", event)
 		}
 	})
+}
+
+func TestProcessExportsReleaseBridgeLockOnPanic(t *testing.T) {
+	tests := []struct {
+		export string
+		call   func(b *Bridge, id uint64) int
+	}{
+		{
+			export: "goVST3ProcessFloat",
+			call: func(b *Bridge, id uint64) int {
+				return bridgeValue(id, "goVST3ProcessFloat", func(b *Bridge) int {
+					return processFloatWithRecovery(b, 16, nil, nil, nil)
+				})
+			},
+		},
+		{
+			export: "goVST3ProcessDouble",
+			call: func(b *Bridge, id uint64) int {
+				return bridgeValue(id, "goVST3ProcessDouble", func(b *Bridge) int {
+					return processDoubleWithRecovery(b, 16, nil, nil, nil)
+				})
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.export, func(t *testing.T) {
+			b, logs, id := newPanicBridge(t)
+			b.active = true
+			if got := test.call(b, id); got != 0 {
+				t.Fatalf("call = %d, want 0", got)
+			}
+			if !b.mu.TryLock() {
+				t.Fatal("bridge mutex is still locked after a recovered process panic")
+			}
+			b.mu.Unlock()
+			assertVST3PanicReport(t, logs, test.export)
+		})
+	}
+}
+
+func TestBridgePanicReportFallsBackToStderr(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStderr := os.Stderr
+	os.Stderr = writer
+	defer func() { os.Stderr = oldStderr }()
+
+	b := &Bridge{host: &panicHosted{message: "inner plugin exploded"}}
+	panicguard.Value("goVST3ParamCount", bridgePanicReport(b), func() int {
+		panic("logger is not configured")
+	})
+	panicguard.Value("goVST3ParamCount", bridgePanicReport(nil), func() int {
+		panic("bridge is not configured")
+	})
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if !strings.Contains(text, "logger is not configured") {
+		t.Fatalf("stderr = %q, want the bridge logger fallback", text)
+	}
+	if !strings.Contains(text, "bridge is not configured") {
+		t.Fatalf("stderr = %q, want the nil bridge fallback", text)
+	}
+}
+
+func TestBridgeValueReportsRepeatedPanics(t *testing.T) {
+	_, logs, id := newPanicBridge(t)
+	for i := 0; i < 3; i++ {
+		if got := bridgeValue(id, "goVST3ParamCount", func(b *Bridge) int32 {
+			return int32(b.ParamCount())
+		}); got != 0 {
+			t.Fatalf("call %d = %d, want 0", i, got)
+		}
+	}
+	if got := strings.Count(logs.String(), "panic in goVST3ParamCount:"); got != 3 {
+		t.Fatalf("panic reports = %d, want 3\n%s", got, logs.String())
+	}
 }
 
 func TestBridgeValueHandlesUnknownBridge(t *testing.T) {

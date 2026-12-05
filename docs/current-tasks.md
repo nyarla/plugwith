@@ -848,10 +848,10 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
   - `lib/vst2.plugwithHostCallbackBridge` も `panicguard` と `log.Print` を使い、スタックトレースを残すようにした。
   - CLAP ラッパーは現行ツリーに存在しない。`lib/clap` のホストコールバックは C 実装で Go export を持たないため、cgo 境界の recover 対象はない。将来 CLAP ラッパーを追加する場合は `internal/panicguard` を使う。
 - 回帰テスト:
-  - `internal/panicguard/panicguard_test.go` — 戻り値のゼロ値、スタックトレース、`panic(nil)`、nil レポータ、レポータ自身の panic。
-  - `runtime/vst2plugin/panic_test.go` — dispatch / set / get / process の panic 回復、ログ内容、mutex の解放、logger 未設定時の stderr フォールバック。
+  - `internal/panicguard/panicguard_test.go` — 戻り値のゼロ値、スタックトレース、`panic(nil)`（`GODEBUG=panicnil=1` を含む）、nil レポータ、レポータ自身の panic。
+  - `runtime/vst2plugin/panic_test.go` — dispatch / set / get / process の panic 回復、ログ内容、mutex の解放、nil プラグイン、logger 未設定時の stderr フォールバック。
   - `runtime/vst2plugin/export_guard_test.go` — `bridge.go` の全 `//export` が panic guard を呼ぶことを AST で検査する。
-  - `runtime/vst3plugin/panic_test.go` — `bridgeValue` / `bridgeVoid` のゼロ値と、全 `Hosted` メソッド由来の panic 回復、`ProcessFloat` / `ProcessDouble` の mutex 解放、未知 ID の扱い。
+  - `runtime/vst3plugin/panic_test.go` — `bridgeValue` / `bridgeVoid` のゼロ値と、全 `Hosted` メソッド由来の panic 回復、`ProcessFloat` / `ProcessDouble` の mutex 解放、未知 ID・nil logger の扱い、同一ブリッジでの連続 panic。
   - `runtime/vst3plugin/export_guard_test.go` — `bridge.go` の 40 個の `//export` が `bridgeValue` / `bridgeVoid` / `panicguard` を呼ぶことを AST で検査する。
   - `lib/vst2/export_guard_test.go` — `plugwithHostCallbackBridge` が `panicguard` を呼ぶことを AST で検査する。
 - 確認: `CGO_LDFLAGS=-L/lib go test ./... -count=1`、`go test -race ./internal/panicguard ./lib/vst2 ./runtime/vst2plugin ./runtime/vst3plugin`、`go build -buildmode=c-shared ./cmd/plugwith-vst2` / `./cmd/plugwith-vst3` が成功。
