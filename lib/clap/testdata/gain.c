@@ -79,6 +79,12 @@
 #ifndef PWCLAP_GUI_CLOSED_ON_HIDE
 #define PWCLAP_GUI_CLOSED_ON_HIDE 0
 #endif
+#ifndef PWCLAP_GUI_CLOSED_ON_SHOW
+#define PWCLAP_GUI_CLOSED_ON_SHOW 0
+#endif
+#ifndef PWCLAP_GUI_SHOW_FAIL_TIMES
+#define PWCLAP_GUI_SHOW_FAIL_TIMES 0
+#endif
 #ifndef PWCLAP_GUI_CLOSED_DESTROYED
 #define PWCLAP_GUI_CLOSED_DESTROYED 0
 #endif
@@ -166,6 +172,7 @@ typedef struct gain_plugin {
 	uint32_t last_transport_flags;
 
 	clap_id timer_id;
+	int     gui_show_failures;
 	bool    gui_created;
 	bool    gui_floating;
 	uint32_t gui_width;
@@ -826,6 +833,7 @@ static bool gain_gui_set_scale(const clap_plugin_t *plugin, double scale) {
 static bool gain_gui_get_size(const clap_plugin_t *plugin, uint32_t *width,
                               uint32_t *height) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("gui_get_size", p->host);
 	if (width == NULL || height == NULL) {
 		return false;
 	}
@@ -835,7 +843,8 @@ static bool gain_gui_get_size(const clap_plugin_t *plugin, uint32_t *width,
 }
 
 static bool gain_gui_can_resize(const clap_plugin_t *plugin) {
-	(void)plugin;
+	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("gui_can_resize", p->host);
 	return true;
 }
 
@@ -855,7 +864,8 @@ static bool gain_gui_get_resize_hints(const clap_plugin_t *plugin,
 
 static bool gain_gui_adjust_size(const clap_plugin_t *plugin, uint32_t *width,
                                  uint32_t *height) {
-	(void)plugin;
+	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("gui_adjust_size", p->host);
 	if (width == NULL || height == NULL) {
 		return false;
 	}
@@ -871,6 +881,7 @@ static bool gain_gui_adjust_size(const clap_plugin_t *plugin, uint32_t *width,
 static bool gain_gui_set_size(const clap_plugin_t *plugin, uint32_t width,
                               uint32_t height) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("gui_set_size", p->host);
 	if (width == 0 || height == 0) {
 		return false;
 	}
@@ -912,6 +923,12 @@ static void gain_gui_suggest_title(const clap_plugin_t *plugin, const char *titl
 static bool gain_gui_show(const clap_plugin_t *plugin) {
 	gain_plugin *p = gain_of(plugin);
 	GAIN_THREAD_TRACE("gui_show", p->host);
+#if PWCLAP_GUI_SHOW_FAIL_TIMES
+	if (p->gui_show_failures > 0) {
+		p->gui_show_failures--;
+		return false;
+	}
+#endif
 #if PWCLAP_GUI_SHOW_FAIL
 	(void)plugin;
 	return false;
@@ -931,6 +948,11 @@ static bool gain_gui_show(const clap_plugin_t *plugin) {
 		if (gui->request_show != NULL) {
 			gui->request_show(p->host);
 		}
+#if PWCLAP_GUI_CLOSED_ON_SHOW
+		if (gui->closed != NULL) {
+			gui->closed(p->host, PWCLAP_GUI_CLOSED_DESTROYED != 0);
+		}
+#endif
 	}
 	return true;
 #endif
@@ -1199,6 +1221,7 @@ static const clap_plugin_t *gain_create_plugin(const clap_plugin_factory_t *fact
 		return NULL;
 	}
 	gain_set_defaults(p);
+	p->gui_show_failures = PWCLAP_GUI_SHOW_FAIL_TIMES;
 	p->host = host;
 	GAIN_THREAD_TRACE("create", host);
 	p->plugin.desc = descriptor;

@@ -200,7 +200,7 @@
 
 ### 1.6 優先順位
 
-1. **High の安全性・ハング**: `CL-06`（CLAP GUI ライフサイクル）。`V2-11`（VST3 ラッパーの編集キュー）、`X-02`（probe timeout）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み。
+1. **High の安全性・ハング**: `CL-06`（CLAP GUI ライフサイクル）、`V2-11`（VST3 ラッパーの編集キュー）、`X-02`（probe timeout）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み。
 2. **形式パリティの中核**: `X-27`（`Hosted` の能力不足）、`V3-06`〜`V3-10`（VST3 の state / output changes / context / programs / bus）、`CL-11`〜`CL-16`（CLAP の state / latency / transport / double / requests / keep-loaded）、`V2-13`（VST2 の latency / tail）。
 3. **形式判定・scan・設定・state の整合性**: `X-01`、`X-03`〜`X-05`、`X-12`、`X-13`、`X-15`、`X-16`、`X-18`、`V3-02`、`V3-05`、`V3-12`、`CL-17`、`CL-18`。
 4. **リアルタイム性・トランスポート**: `X-06`、`X-07`、`V2-05`、`CL-13`、`V3-08`。
@@ -436,7 +436,7 @@
 #### 2.4.4 VST2 ラッパー（`plugwith-vst2`）
 
 - [ ] **CL-05** 内部 CLAP の `Suspend` で `stop_processing` を audio thread に実行させる。
-- [ ] **CL-06** 内部 CLAP GUI の create 前 / destroy 後 / `closed(was_destroyed)` を正しく扱う。`CheckEditorSize` は未作成でも `AdjustGUISize` を呼ぶ。
+- [x] **CL-06** 内部 CLAP GUI の create 前 / destroy 後 / `closed(was_destroyed)` を正しく扱う。`CheckEditorSize` は未作成ではキャッシュだけを返し、destroy 済み GUI への `hide` を抑止する。
 - [ ] **CL-07** CLAP の parameter module を Unit として扱わない。`ParamInfo.Unit` と `ParamLabel` が `info.Module` を返している。
 - [ ] **CL-10** 再 activate 失敗を致命的状態として扱う。
 - [ ] **CL-11 / CL-12 / CL-13 / CL-14 / CL-15** 内部 CLAP の state / latency / transport / double / requests を `Hosted` 経由で VST2 ラッパーへ接続する。
@@ -455,7 +455,7 @@
 
 #### 2.4.5 VST3 ラッパー（`plugwith-vst3`）
 
-- [ ] **CL-05 / CL-06 / CL-07** 内部 CLAP の停止処理、GUI ライフサイクル、parameter module を修正する。
+- [ ] **CL-05 / CL-07** 内部 CLAP の停止処理、parameter module を修正する。CL-06 の GUI ライフサイクルは対応済み。
 - [ ] **CL-10** 再 activate 失敗を致命的状態として扱う。
 - [ ] **CL-11 / CL-12 / CL-13 / CL-14 / CL-15** 内部 CLAP の state / latency / transport / double / requests を VST3 ホストへ接続する。
 - [ ] **CL-16** 内部 CLAP を `KeepModuleLoaded` できるようにする。
@@ -1060,7 +1060,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 - 影響: ラッパーが VST2/VST3 ホストの `setActive(false)` から停止した場合、CLAP プラグインは `stop_processing` を受け取らない。CLAP の仕様に反し、プラグインによっては次回 activate 時に状態が壊れる。
 - 対応案: JACK ランタイムの `stopAudioProcessing` と同様に、audio thread に stop を要求して完了を待つ。またはラッパー側の audio スレッドで停止処理を実行する。
 
-#### CL-06 CLAP GUI のホストコールバックが create 前・destroy 後を考慮していない（High）
+#### CL-06 CLAP GUI のホストコールバックが create 前・destroy 後を考慮していない（High・対応済み）
 
 - 根拠:
   - `runtime/pluginhost/inner_clap.go` の `CheckEditorSize` は `editorOpen` を見ずに `AdjustGUISize` を呼ぶ。
@@ -1069,7 +1069,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
   - その後 `Close` / `CloseEditor` が destroy 済み GUI に対して `HideGUI` を呼び得る。
 - 内容: CLAP の `can_resize` / `adjust_size` / `set_size` は `create()` 後だけ有効で、`closed(was_destroyed=true)` はホストが `destroy()` を呼ぶ必要がある。現在のラッパーは外側 VST3 ホストの `checkSizeConstraint` などから create 前に `adjust_size` を呼び得る。
 - 影響: `clap: host-misbehaving`、プラグインによっては assert / クラッシュ。GUI を閉じた後の再表示や destroy で不正な状態遷移になる。
-- 対応案: `editorOpen` を単一の状態機械にし、`create` 前のサイズ問い合わせはキャッシュ値だけ返す。`closed` の `was_destroyed` に応じて destroy / 非表示を正しく分岐する。`hide` / `show` 要求を外側ホストのウィンドウ操作へ反映する。
+- 対応案: `editorOpen` を単一の状態機械にし、`create` 前のサイズ問い合わせはキャッシュ値だけ返す。`closed` の `was_destroyed` に応じて destroy / 非表示を正しく分岐する。`hide` / `show` 要求を内側プラグインの GUI に反映する（外側 VST2 / VST3 ホストの可視性操作は両 ABI に該当 API がないため対象外）。
 
 #### CL-07 CLAP の `ParamInfo.Module` をパラメータの単位として扱っている（Low）
 
@@ -1109,11 +1109,11 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 - **V2-06**: `lib/vst2.Plugin` の `Dispatch` と `ProcessFloat` / `ProcessDouble` は同じ mutex で直列化される。
 - **V2-11**: `runtime/vst3plugin` は automation（output parameter changes 用）と control（`IComponentHandler` 用）の 2 本のリングバッファを持ち、`process` が `beginEdit` / `endEdit` / `updateDisplay` を消費しない。
 - **CL-04**: `format/clap.Open` は `infoFromInstance` で Inputs / Outputs / MIDI / NumParams / HasEditor を埋める。
+- **CL-06**: `runtime/pluginhost/inner_clap.go` は `editorOpen` / `editorShown` の状態機械を持ち、create 前のサイズ問い合わせをキャッシュで返す。`closed(was_destroyed=true)` では `hide` を呼ばず `destroy` で応答し、`false` では表示中なら `hide` してから `destroy` する（未表示なら `hide` を省略）。`request_hide` / `request_show` は `EditorIdle` で内側プラグインの GUI に反映し、`Close` / `CloseEditor` 後の保留要求は破棄する。外側 VST2 / VST3 ホストのウィンドウを直接操作する API は両 ABI にないため、外側ホストへの可視性通知は行わない。回帰テストは `runtime/pluginhost/clap_gui_test.go`。
 
 ### 3.5 実装順序の提案
 
-1. **安全性・ハングの解消**（`V2-11`（VST3 ラッパーの編集キュー）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み）
-   - `CL-06`（CLAP GUI ライフサイクル）
+1. **安全性・ハングの解消**（`CL-06`（CLAP GUI ライフサイクル）、`V2-11`（VST3 ラッパーの編集キュー）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み）
 2. **形式パリティの中核**
    - `X-27`（`Hosted` の拡張）
    - `V2-13`（VST2 latency / tail）

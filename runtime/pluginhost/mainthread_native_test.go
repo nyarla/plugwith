@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func buildTracedCLAPFixture(t *testing.T) string {
+func buildTracedCLAPFixture(t *testing.T, extraFlags ...string) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping native plugin build in short mode")
@@ -24,14 +24,18 @@ func buildTracedCLAPFixture(t *testing.T) string {
 		t.Skipf("C compiler not available: %v", err)
 	}
 	out := filepath.Join(t.TempDir(), "gain.clap")
-	cmd := exec.Command(cc,
+	args := []string{
 		"-std=c11", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror",
 		"-I", filepath.Join("..", "..", "lib", "clap", "include"),
 		"-DPWCLAP_THREAD_TRACE=1",
+	}
+	args = append(args, extraFlags...)
+	args = append(args,
 		"-o", out,
 		filepath.Join("..", "..", "lib", "clap", "testdata", "gain.c"),
 		"-lm",
 	)
+	cmd := exec.Command(cc, args...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("failed to build the traced CLAP fixture: %v\n%s", err, output)
 	}

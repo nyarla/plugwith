@@ -34,6 +34,9 @@ func TestGUIEmbedded(t *testing.T) {
 	if requests := inst.TakeGUIRequests(); requests != (GUIRequests{}) {
 		t.Errorf("requests before create = %+v", requests)
 	}
+	if inst.GUIIsCreated() {
+		t.Error("GUIIsCreated = true before CreateGUI")
+	}
 	if _, _, ok := inst.GUISize(); ok {
 		t.Error("GUISize succeeded before CreateGUI")
 	}
@@ -64,6 +67,9 @@ func TestGUIEmbedded(t *testing.T) {
 	}
 	if err := inst.CreateGUI(GUIApiX11, false); err != nil {
 		t.Fatalf("CreateGUI: %v", err)
+	}
+	if !inst.GUIIsCreated() {
+		t.Error("GUIIsCreated = false after CreateGUI")
 	}
 	if err := inst.CreateGUI(GUIApiX11, false); err == nil {
 		t.Error("second CreateGUI succeeded")
@@ -119,6 +125,9 @@ func TestGUIEmbedded(t *testing.T) {
 		t.Errorf("hide requests = %+v", requests)
 	}
 	inst.DestroyGUI()
+	if inst.GUIIsCreated() {
+		t.Error("GUIIsCreated = true after DestroyGUI")
+	}
 	inst.DestroyGUI()
 	if _, _, ok := inst.GUISize(); ok {
 		t.Error("GUISize succeeded after DestroyGUI")
