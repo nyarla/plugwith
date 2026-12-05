@@ -84,6 +84,7 @@ type moduleEntry struct {
 	closed      bool
 	keepLoaded  bool
 	debug       func(string)
+	refs        int
 	mu          sync.Mutex
 }
 
@@ -131,6 +132,7 @@ func openModuleEntry(path string, keepLoaded bool, debug func(string)) (*moduleE
 		version:    v,
 		keepLoaded: keepLoaded,
 		debug:      debug,
+		refs:       1,
 	}
 	if !v.IsCompatible() {
 		entry.close()
@@ -161,14 +163,71 @@ func (e *moduleEntry) factory() (*C.clap_plugin_factory_t, error) {
 	return factory, nil
 }
 
-// close deinitializes and unloads the library. It is safe to call more than
-// once. KeepModuleLoaded leaves both the initialization and the mapping alone.
+// retain takes one reference to the entry. It reports false when the entry has
+// already been released.
+func (e *moduleEntry) retain() bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || e.ptr == nil {
+		return false
+	}
+	e.refs++
+	return true
+}
+
+// markKeepLoaded makes the keep-loaded policy sticky. Callers use it only
+// after an operation that needs the mapping to survive has succeeded, so a
+// failed Open cannot leave the library initialized by accident.
+func (e *moduleEntry) markKeepLoaded() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.closed {
+		e.keepLoaded = true
+	}
+}
+
+// release drops one reference and closes the entry when the last one is gone.
+// It is safe to call more than once. The closing work runs under the same
+// mutex as retain, so a concurrent retain can never observe an entry that is
+// in the middle of being torn down.
+func (e *moduleEntry) release() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	if e.refs > 0 {
+		e.refs--
+	}
+	if e.refs > 0 {
+		return
+	}
+	e.closeLocked()
+}
+
+// close force-closes the entry. It is used for entries that never left the
+// open path, before any sharing is possible.
 func (e *moduleEntry) close() {
 	if e == nil {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.closeLocked()
+}
+
+// closeLocked deinitializes and unloads the library. KeepModuleLoaded leaves
+// both the initialization and the mapping alone.
+func (e *moduleEntry) closeLocked() {
 	if e.closed {
 		return
 	}
@@ -189,8 +248,10 @@ func (e *moduleEntry) close() {
 }
 
 // Module is a loaded .clap library and a snapshot of its plugin descriptors.
-// Close is idempotent. Instances opened through the module load their own copy
-// of the library, so they continue to work after the module is closed.
+// Close is idempotent. Instances opened through the module share the module's
+// initialized clap_entry: the library is deinitialized only after the module
+// and every instance created from it have been closed. An instance therefore
+// remains usable after Module.Close.
 type Module struct {
 	mu sync.Mutex
 
@@ -200,7 +261,11 @@ type Module struct {
 	opts       Options
 	version    Version
 	plugins    []Info
-	closed     bool
+	// descriptorErrors records descriptors that could not be decoded. They
+	// are reported separately so a bundled library with one broken plugin
+	// still exposes its usable plugins.
+	descriptorErrors []error
+	closed           bool
 }
 
 // Open loads the CLAP library at path and snapshots its descriptors. Preflight
@@ -258,6 +323,7 @@ func Open(path string, opts Options) (*Module, error) {
 		}
 		return nil, &Error{Path: abs, Op: "open", Message: "plugin factory exposes no usable plugins", Kind: ErrNotCLAP}
 	}
+	module.descriptorErrors = append([]error(nil), failures...)
 	if len(failures) > 0 {
 		debugf(opts.Debug, "clap factory: %d broken descriptor(s): %v", len(failures), errors.Join(failures...))
 	}
@@ -333,6 +399,22 @@ func (m *Module) Plugins() []Info {
 	return plugins
 }
 
+// DescriptorErrors returns the descriptors that Open skipped because they
+// were missing a mandatory id or name. The errors are informational: the
+// module is still usable when at least one descriptor was valid. A closed
+// module returns nil.
+func (m *Module) DescriptorErrors() []error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
+	return append([]error(nil), m.descriptorErrors...)
+}
+
 // PluginCount returns the number of usable plugins in the library.
 func (m *Module) PluginCount() int {
 	if m == nil {
@@ -389,15 +471,15 @@ func (m *Module) Close() error {
 	}
 	m.closed = true
 	if m.entry != nil {
-		m.entry.close()
+		m.entry.release()
 		m.entry = nil
 	}
 	return nil
 }
 
 // Open creates an instance of one plugin. An empty pluginID selects the only
-// plugin in the library. The instance loads its own reference to the library,
-// so it remains valid after the module is closed.
+// plugin in the library. The instance takes its own reference to the module's
+// shared clap_entry, so it remains valid after the module is closed.
 func (m *Module) Open(pluginID string, opts OpenOptions) (*Instance, error) {
 	if m == nil {
 		return nil, &Error{Op: "open instance", Message: "nil module", Kind: ErrClosed}
@@ -414,6 +496,7 @@ func (m *Module) Open(pluginID string, opts OpenOptions) (*Instance, error) {
 	}
 	path, modulePath := m.path, m.modulePath
 	moduleOpts := m.opts
+	entry := m.entry
 	m.mu.Unlock()
 
 	debug := opts.Debug
@@ -421,9 +504,15 @@ func (m *Module) Open(pluginID string, opts OpenOptions) (*Instance, error) {
 		debug = moduleOpts.Debug
 	}
 	keepLoaded := opts.KeepModuleLoaded || moduleOpts.KeepModuleLoaded
-	instance, err := openInstance(path, modulePath, selected, opts, keepLoaded, debug)
+	if !entry.retain() {
+		return nil, &Error{Path: m.path, Op: "open instance", Message: "closed", Kind: ErrClosed}
+	}
+	instance, err := openInstance(path, modulePath, selected, opts, entry, debug)
 	if err != nil {
 		return nil, err
+	}
+	if keepLoaded {
+		entry.markKeepLoaded()
 	}
 	debugf(debug, "opened CLAP instance %s (%s)", selected.Name, selected.ID)
 	return instance, nil
@@ -431,7 +520,10 @@ func (m *Module) Open(pluginID string, opts OpenOptions) (*Instance, error) {
 
 // OpenPlugin is a convenience that opens a plugin without retaining a Module.
 func OpenPlugin(path, pluginID string, opts OpenOptions) (*Instance, error) {
-	module, err := Open(path, Options{Debug: opts.Debug, KeepModuleLoaded: opts.KeepModuleLoaded})
+	// Module.Open marks the shared entry keep-loaded only after the instance
+	// is created successfully, so a failed OpenPlugin does not leave the
+	// library initialized.
+	module, err := Open(path, Options{Debug: opts.Debug})
 	if err != nil {
 		return nil, err
 	}
@@ -504,8 +596,10 @@ func debugf(debug func(string), format string, args ...any) {
 	}
 }
 
-// OpenIndex creates an instance selected by descriptor index. It is the
-// bundled-library counterpart of Open with an empty plugin ID.
+// OpenIndex creates an instance selected by descriptor index. It indexes the
+// usable descriptors returned by Plugins; descriptors rejected during Open do
+// not occupy an index. It is the bundled-library counterpart of Open with an
+// empty plugin ID.
 func (m *Module) OpenIndex(index int, opts OpenOptions) (*Instance, error) {
 	if m == nil {
 		return nil, &Error{Op: "open instance", Message: "nil module", Kind: ErrClosed}
@@ -522,6 +616,7 @@ func (m *Module) OpenIndex(index int, opts OpenOptions) (*Instance, error) {
 	selected := copyInfo(m.plugins[index])
 	path, modulePath := m.path, m.modulePath
 	moduleOpts := m.opts
+	entry := m.entry
 	m.mu.Unlock()
 
 	debug := opts.Debug
@@ -529,13 +624,23 @@ func (m *Module) OpenIndex(index int, opts OpenOptions) (*Instance, error) {
 		debug = moduleOpts.Debug
 	}
 	keepLoaded := opts.KeepModuleLoaded || moduleOpts.KeepModuleLoaded
-	return openInstance(path, modulePath, selected, opts, keepLoaded, debug)
+	if !entry.retain() {
+		return nil, &Error{Path: m.path, Op: "open instance", Message: "closed", Kind: ErrClosed}
+	}
+	instance, err := openInstance(path, modulePath, selected, opts, entry, debug)
+	if err != nil {
+		return nil, err
+	}
+	if keepLoaded {
+		entry.markKeepLoaded()
+	}
+	return instance, nil
 }
 
 // OpenPluginIndex is a convenience that opens a plugin by descriptor index
 // without retaining a Module.
 func OpenPluginIndex(path string, index int, opts OpenOptions) (*Instance, error) {
-	module, err := Open(path, Options{Debug: opts.Debug, KeepModuleLoaded: opts.KeepModuleLoaded})
+	module, err := Open(path, Options{Debug: opts.Debug})
 	if err != nil {
 		return nil, err
 	}

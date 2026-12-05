@@ -25,11 +25,11 @@
 
 共通部分:
 
-- `format/vst2`, `format/vst3`, `format/clap`: 各フォーマットのロード、情報収集、音声処理、GUI、state のホスト側実装。
+- `format/vst2`, `format/vst3`, `format/clap`: 各フォーマットのホスト側アダプタ。`format/clap` は `lib/clap` に委譲し、独自の cgo / C コードを持たない。
 - `runtime/pluginhost`: 両ラッパーが内部プラグインを扱うための `Hosted` 抽象。VST2 / VST3 / CLAP の内部アダプタを持つ。
 - `gui/x11`: X11 ウィンドウ、XEmbed、VST2 / VST3 / CLAP エディタ。
 - `host`: フォーマット非依存の `Kind` など最小の語彙。
-- `include/clap`, `lib/vst3/include`: 同梱ヘッダ（MIT）。
+- `lib/clap/include`, `lib/vst3/include`: 同梱ヘッダ（MIT）。
 
 ### 1.2 現状のサポート状況
 
@@ -64,7 +64,7 @@
 
 - 実機検証は Linux のみ。macOS の VST2 `.vst` バンドル、Windows の `.dll`、macOS / Windows の VST3 / CLAP は未検証または非対応。
 - Go 1.26 以降が必要（`go.mod` は `go 1.26.11`）。cgo が使える C / C++ コンパイラが必要。
-- VST2 は cgo、VST3 は C++ shim、CLAP は C シムを使う。VST3 の C++ オブジェクトのため外部リンカが必要。
+- VST2 は cgo、VST3 は C++ shim、CLAP は `lib/clap` の C シムを使う。VST3 の C++ オブジェクトのため外部リンカが必要。
 - `plugwith-jack-client` は JACK 2 の開発ファイルと `libjack` を必要とする。JACK サーバは自動起動せず（`NoStartServer`）、ポートも自動接続しない。
 - `-gui` は X11 の `DISPLAY` が必要。X11 接続は pure Go の `github.com/jezek/xgb` を使う。
 - CLAP / VST3 のヘッダは同梱済み。追加の SDL / JUCE 依存はない。
@@ -146,10 +146,10 @@
 | VST3 パラメータ / プログラム一覧 | 4096 件 | `lib/vst3/shim.cpp` |
 | VST3 probe の 1 ブロック出力イベント | 256 件 | `lib/vst3/shim.cpp` |
 | VST3 ラッパーの 1 ブロック出力イベント | 4096 件 | `runtime/vst3plugin/shim.cpp` |
-| CLAP 1 ファイル内プラグイン数 | 4096 件 | `format/clap/info.go` |
-| CLAP features | 256 件 | `format/clap/plugin.go` |
-| CLAP 音声ポート | 256 件 | `format/clap/instance.go` |
-| CLAP 1 ブロックのイベント | 1024 件 | `format/clap/instance.go` |
+| CLAP 1 ファイル内プラグイン数 | 4096 件 | `lib/clap/module.go` |
+| CLAP features | 256 件 | `lib/clap/module.go` |
+| CLAP 音声ポート | 256 件 | `lib/clap/instance.go` |
+| CLAP 1 ブロックのイベント | 4096 件 | `lib/clap/events.go` |
 | VST3 / CLAP の activate 最大ブロックの下限 | 8192 フレーム | `runtime/jack/vst3.go`, `runtime/jack/clap.go` |
 | CLAP 停止待ち | 500ms | `runtime/jack/clap.go` |
 | GUI / idle の Pump 間隔 | 16ms | `runtime/jack/clap.go`, `runtime/jack/vst3.go` |
@@ -164,12 +164,12 @@
 
 ### 1.5 CLAP の実装状況と残課題
 
-- CLAP の C ヘッダは `include/clap` に同梱している（MIT）。C ABI、header-only、エントリ名 `clap_entry` は vendor ヘッダと実装で確認済み。
-- `format/clap` には descriptor / bundled probe、entry / factory、`Open` / `Process`、audio-ports / note-ports、params、GUI、timer、thread-check がある。
+- CLAP の C ヘッダは `lib/clap/include/clap` に同梱している（MIT）。C ABI、header-only、エントリ名 `clap_entry` は vendor ヘッダと実装で確認済み。
+- `lib/clap` には descriptor / bundled probe、entry / factory、`Open` / `Process`、audio-ports / note-ports、params / state、GUI、timer、thread-check がある。`format/clap` は既存の公開 API と JSON 形状を保つアダプタで、C を直接呼ばない。
 - `plugwith info` は `Probe` がプラグインインスタンスを作らないため、descriptor のみを表示する。audio-ports / params / latency / state は `unknown` になる。
 - `plugwith scan` の `.clap` 探索は未実装。明示 `.clap` はエラーになる。
 - JACK は CLAP の音声処理と GUI に対応する。CLI / JACK の state 永続化、プリセット、レイテンシ補償は未実装。
-- `format/clap.Instance` には audio-ports / note-ports / params の読み取りがあるが、CLI の probe 経路には配線されていない。
+- `format/clap.Instance` は `lib/clap.Instance` の audio-ports / note-ports / params を公開する。`Open` 後の `Info` は Inputs / Outputs / MIDI チャンネル数 / NumParams を埋める。CLI の `Probe` 経路は従来どおり descriptor のみで、インスタンスを作らない。
 - macOS の `.clap` バンドルは `Preflight` で拒否する。Linux の `.clap` 共有ライブラリのみ対象。Windows は未検証。
 - 残課題: `scan`、`info` の拡張、note dialect 変換、state / latency のホスト機能、macOS / Windows 対応。
 
@@ -189,7 +189,7 @@
 ### 2.1 ドキュメント
 
 - [ ] **DOC-01** `README.md` の「既知の制限」を runtime 別に整理し、`plugwith` / `plugwith-jack-client` / `plugwith-vst2` / `plugwith-vst3` のどこを指すか明記する。
-- [ ] **DOC-02** `README.md` の VST3 / CLAP の state・パラメータ・レイテンシ記述を実装と一致させる。特に「CLAP の state、パラメータ、レイテンシには未対応」と「`format/clap` にパラメータ API がある」の矛盾を解消する。
+- [x] **DOC-02** `README.md` の VST3 / CLAP の state・パラメータ・レイテンシ記述を実装と一致させる。CLAP は「CLI / JACK の UI、state 永続化、レイテンシ補償が未対応」であり、パラメータ参照 API 自体は `lib/clap` / `format/clap` にある。
 - [ ] **DOC-03** `README.md` の「今後の予定」から実装済み項目（VST3 のパラメータ収集など）を外し、未実装項目だけにする。
 - [ ] **DOC-04** `README.md` の scan 制限に、VST3 の明示パスが「結果もエラーも出さず捨てられる」こと、CLAP の明示 `.clap` がエラーになることを追記する。
 - [ ] **DOC-05** `README.md` の「1 つの共有ライブラリにつき 1 つの内部プラグイン」を「1 つの `.so` は 1 つの内部プラグイン設定を持つ。同じ設定で複数インスタンスは作れる」と正確に書く。
@@ -348,14 +348,14 @@
 
 #### 2.2.4 CLAP
 
-##### 共通（`format/clap`）
+##### 共通（`lib/clap` / `format/clap`）
 
 - [ ] **CL-01** descriptor / port_type の NULL チェックを追加する。
 - [ ] **CL-02** `OpenOptions` の SampleRate / MinFrames / MaxFrames を実際に使うか、フィールドを削除する。
 - [ ] **CL-03** process status、イベント数上限、note dialect の扱いを修正する。
-- [ ] **CL-04** `Open` 後に `Info` の MIDI / パラメータ / プログラム情報を埋める。
-- [ ] **X-12** `Probe` / `Open` のパス正規化を統一する。
-- [ ] **X-22** CLAP の `KeepAlive` / アンロード方針を VST3 と共通化する。
+- [x] **CL-04** `Open` 後に `Info` の MIDI / パラメータ情報を埋める（`NumPrograms` は CLAP に対応概念がないため nil）。
+- [ ] **X-12** `Probe` / `Open` のパス正規化を統一する（`Open` は絶対パス、`Probe` は入力パスを保持）。
+- [ ] **X-22** CLAP の `KeepAlive` / アンロード方針を VST3 と共通化する（`lib/clap.Instance` は自身のモジュール参照を所有する）。
 
 ##### スタンドアロン CLI
 
@@ -487,7 +487,7 @@
   - `runtime/jack/clap.go` の `clapInputs` / `clapOutputs` は毎ブロック `[][]float32` を割り当てる。
   - `runtime/jack/vst3.go` の `processBlock` は毎ブロック `[][]float32/64` を割り当てる。
   - `lib/vst3/instance.go` の `ProcessFloat` / `ProcessDouble` は毎ブロック `C.malloc` でポインタ配列を確保する。
-  - `format/clap/instance.go` の `Process` は出力イベントのスライスを毎ブロック割り当てる。
+  - `lib/clap/instance.go` の `ProcessFloat` / `ProcessDouble` は出力イベントのスライスを毎ブロック割り当てる。
   - `runtime/jack/clap.go` / `runtime/jack/vst3.go` / `runtime/jack/vst2.go` は audio thread からログ出力する。
 - 影響: GC スパイク、ロック競合、ページフォールトによる xrun。README でも「厳密なリアルタイム性は保証しない」とされているが、現状は「通常サイズで動く」レベル。
 - 対応案: バッファ・イベント領域を activate 時に事前確保し、audio thread では再利用する。ログは lock-free なリングバッファに積み、メインスレッドで出力する。JACK の buffer size callback で再確保する経路も、事前の最大サイズ確保に寄せる。
@@ -497,7 +497,7 @@
 - 根拠:
   - `runtime/jack/vst2.go` は `Host.TimeInfo` を設定しない。
   - `lib/vst3/shim.cpp` の `updateContext` はテンポ 120、4/4、再生位置を固定値にしている。
-  - `format/clap` には transport 拡張の公開がない。
+  - `format/clap` は `lib/clap` の `ProcessContext` を公開していない。
   - `format/vst3.Info.LatencySamples` / `TailSamples` はあるが、`runtime/jack` から参照されない。
 - 影響: テンポ同期、トランスポート停止、レイテンシ補償、テール処理ができない。DAW 的な利用には不足する。
 - 対応案: JACK transport を `Host.TimeInfo` / VST3 `ProcessContext` / CLAP transport に変換する。レイテンシを JACK のポート遅延としてホストへ報告する。
@@ -543,7 +543,7 @@
 
 - 根拠:
   - `format/vst2/instance.go` の `Open` は `filepath.Abs` する。
-  - `format/clap/instance.go` の `Open` は Abs するが、`format/clap/info.go` の `Probe` は渡されたパスのまま。
+  - `format/clap.Open` は絶対パスを `lib/clap` に渡す。`format/clap.Probe` は渡されたパスを `Info.Path` に保持する。
   - `format/vst3/instance.go` の `Open` は `lib/vst3.Open` へ委譲し、モジュール解決は絶対パスで行う。
   - `format/vst3/preflight.go` の `ModulePath` は `lib/vst3` の絶対パス解決へ委譲する（移行で VST3 側は修正済み）。
   - `lib/vst3/shim.cpp` は絶対パスをキーにモジュールキャッシュを持つ。
@@ -587,7 +587,7 @@
 #### X-17 ラッパーの VST3 / CLAP メインスレッド契約が守られていない（High）
 
 - 根拠:
-  - `format/clap/instance.go` は `Open` などの呼び出し側に `runtime.LockOSThread` を要求している。
+  - `format/clap` / `lib/clap` は `Open` などの呼び出し側に `runtime.LockOSThread` を要求している。`Probe` は内部で probe 全体を固定する。
   - `format/vst3/instance.go` は `Instance` の作成・破棄をメインスレッドに固定するよう要求している（内部は `lib/vst3.Instance`）。
   - `runtime/pluginhost/inner_clap.go` は `clap.Open` を呼ぶが `LockOSThread` しない。
   - `runtime/pluginhost/inner_vst3.go` は `vst3host.Open` を呼ぶが `LockOSThread` しない。
@@ -635,7 +635,7 @@
 
 - 根拠:
   - VST3: `lib/vst3/shim.cpp` のモジュールキャッシュはプロセス終了まで保持。`runtime/pluginhost/inner_vst3.go` は `KeepModuleLoaded: true`。
-  - CLAP: `format/clap/info.go` の `Probe` は `dlclose`。`runtime/pluginhost/inner_clap.go` は `Open` 後に `entry.close` でアンロード。
+  - CLAP: `lib/clap.Module.Close` / `Instance.Close` が `deinit` と `dlclose` を行う。インスタンスはモジュールとは別にライブラリ参照を所有するため、`format/clap.Open` はモジュールをすぐ閉じても安全。
   - VST2: `format/vst2/instance.go` は `Close` で `vst.Close`、`runtime/pluginhost/inner_vst2.go` も同様。
 - 影響: VST3 は「終了まで保持」、CLAP/VST2 は「Close でアンロード」という非対称な運用になり、プラグインの補助スレッドによるクラッシュリスクが形式ごとに異なる。CLAP には `KeepAlive` 相当のオプションがない。
 - 対応案: `Probe` / `Open` に共通の `KeepLoaded` / `KeepAlive` オプションを設け、形式ごとのデフォルトとリスクをドキュメント化する。
@@ -675,7 +675,7 @@
 
 - 根拠:
   - VST3 は `lib/vst3/shim.cpp` の `hasEditor()` が `controller_ != nullptr` を返す。`format/vst3.Instance.HasEditor` は `lib/vst3.Instance.HasEditor` へ委譲する。
-  - CLAP は `format/clap.Instance` の `Info.HasEditor = HasGUI()`（拡張の有無）で、X11 対応は見ていない。ラッパーの `clapHosted.HasEditor` は `HasGUI() && GUISupported(X11, false)` で判定が異なる。
+  - CLAP は `lib/clap.Instance` の `Info.HasEditor`（`clap.gui` 拡張の有無）で、X11 対応は見ていない。ラッパーの `clapHosted.HasEditor` は `HasGUI() && GUISupported(X11, false)` で判定が異なる。
   - JACK の CLAP `-gui` 事前チェックは `inst.HasGUI()` のみ。
 - 影響: `-gui` を付けると起動後に「editor がない」エラーになる。VST2 ホストが `effEditOpen` を呼んで失敗する。`info` の `Editor:` と実際の起動可否が一致しない。
 - 対応案: 「edit controller がある」と「X11 view を作れる」を別のフィールドに分ける。`createView` / `isPlatformTypeSupported` を実際に試すか、結果をキャッシュして `HasEditor` に反映する。失敗時に `HasEditor` を false に戻す。
@@ -910,45 +910,44 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 
 ### 3.4 CLAP
 
-#### 3.4.1 共通（`format/clap`）
+#### 3.4.1 共通（`lib/clap` / `format/clap`）
 
 ##### CL-01 descriptor / port_type の NULL チェックがない（High）
 
 - 根拠:
-  - `format/clap/plugin.go` の `descriptor.strings()` は `id`、`name`、`vendor`、`url`、`manual_url`、`support_url`、`version`、`description` を無条件に `C.GoString` する。
-  - `format/clap/instance.go` の `readAudioPorts` は `info.port_type` を無条件に `C.GoString` する。
+  - `lib/clap/module.go` の `describeDescriptor` は `id`、`name`、`vendor`、`url`、`manual_url`、`support_url`、`version`、`description` を `C.GoString` で読む。必須の id / name が空の descriptor はスキップする。
+  - `lib/clap/instance.go` の `readAudioPortsLocked` は `info.port_type` を `C.GoString` で読む。
 - 内容: CLAP の descriptor は任意の文字列ポインタを返せる。NULL が返ると `C.GoString(nil)` で不正メモリアクセスになる。`describe` の必須フィールド検証は `C.GoString` の後なので遅い。
 - 影響: 不正な CLAP プラグインでラッパー / ホストがクラッシュする。standalone は子プロセスで隔離できるが、ラッパーは隔離されない。
 - 対応案: C シムまたは Go 側で NULL チェック付きの文字列変換ヘルパを使い、必須フィールドが NULL なら descriptor を無効として扱う。`port_type` も NULL を許容する。
 
-##### CL-02 `format/clap.OpenOptions` の SampleRate / MinFrames / MaxFrames が実質未使用（Low）
+##### CL-02 `format/clap.OpenOptions` の SampleRate / MinFrames / MaxFrames は Activate 引数で上書きされる（Low）
 
-- 根拠: `format/clap/instance.go` の `Open` は `opts.withDefaults()` を呼ぶが、`SampleRate` / `MinFrames` / `MaxFrames` を後続で使わない。`Activate` に別途渡す必要がある。
+- 根拠: `format/clap.Open` は値に既定値を入れて `lib/clap.OpenOptions` へ渡すが、実際の有効値は `Activate(sampleRate, minFrames, maxFrames)` の引数で決まる。`SampleRate()` は Open 直後だけ OpenOptions の値を返す。
 - 影響: API 利用者が `OpenOptions` で activate 設定を指定できると誤解する。`runtime/pluginhost/inner_clap.go` も `SampleRate` / `MaxFrames` を渡しているが、実際は `Activate` で別の値を使う。
 - 対応案: フィールドを削除するか、`Open` 内で activate まで行う設計に統一する。少なくともドキュメントを修正する。
 
 ##### CL-03 process status / イベント数 / note dialect の扱いが不完全（Medium）
 
 - 根拠:
-  - `format/clap/instance.go` の `Process` は `CLAP_PROCESS_ERROR` 以外の status を区別せず、`CONTINUE_IF_NOT_QUIET` / `SLEEP` でも残りブロックを処理する。
-  - 入出力イベントリストは 1024 件固定。`pushMIDI` の失敗を無視する。
+  - `lib/clap/instance.go` の `processLocked` は `CLAP_PROCESS_ERROR` 以外の status を区別せず、`CONTINUE_IF_NOT_QUIET` / `SLEEP` でも残りブロックを処理する。`format/clap.Process` は status を int32 で返すだけ。
+  - 入出力イベントリストは `lib/clap.MaxEventsPerBlock`（4096 件）固定。`pushAll` は表現できないイベントをスキップし、最初のエラーを返す。
   - 入力は `clap_event_midi` 固定。
   - `runtime/pluginhost/inner_clap.go` と `runtime/jack/clap.go` は note-ports の dialect を見ずに MIDI を送る。
 - 影響: `CLAP_NOTE_DIALECT_CLAP` しか受け付けないプラグインにノートが届かない。イベントが多いと無言で欠落する。tail / sleep 系の status を無視して余分な processing を行う。
 - 対応案: note port の `supported_dialects` を見て `clap_event_note` に変換する経路を追加する。status ごとの処理を実装し、イベント上限を超えた場合はログまたはエラーにする。
 
-##### CL-04 `format/clap.Info` が Open 後もポート/パラメータ/MIDI 情報を埋めない（Low / Medium）
+##### CL-04 `format/clap.Info` の Open 後の能力情報（解決済み）
 
-- 根拠: `format/clap/instance.go` の `Open` は `Info.Inputs` / `Info.Outputs` と `HasEditor` だけを設定し、`MIDIInputChannels` / `MIDIOutputChannels` / `NumParams` / `NumPrograms` は nil のまま。`Info` のコメントは「Open で埋まる」と読める。
-- 影響: ラッパーや将来の API 利用者が `Instance.Info` だけを見て MIDI / パラメータ数を判断できない。実際の値は `NoteInputs` / `ParameterCount` を別途呼ぶ必要がある。
-- 対応案: `Open` の `scanPorts` 後に MIDI チャネル数・パラメータ数・プログラム数を `Info` へ反映する。
+- `format/clap.Open` は `lib/clap.Instance.Info()` と `ParameterCount()` から `Inputs` / `Outputs` / `MIDIInputChannels` / `MIDIOutputChannels` / `NumParams` / `HasEditor` を埋める。`NumPrograms` は CLAP に対応概念がないため nil のまま。
+- 影響: なし。`format/clap.Open` の `Info` だけで MIDI / パラメータ数を判断できる。`NumPrograms` は CLAP に対応概念がないため nil のまま。
 
 #### 3.4.2 スタンドアロン CLI
 
 ##### CL-09 CLAP の `info` が descriptor のみで、拡張情報を表示しない（Medium）
 
-- 根拠: `runtime/standalone/clap.go` の `probeCLAPInProcess` は `clap.ProbeWith` を呼ぶ。`format/clap/info.go` の `ProbeWith` はプラグインインスタンスを作らず、descriptor の文字列と features だけを返す。
-- 内容: `format/clap.Instance` の `Open` には audio-ports / note-ports / params の収集があるが、CLI の probe 経路には配線されていない。そのため `Inputs` / `Outputs` / `MIDIInputChannels` / `NumParams` / `NumPrograms` / `HasEditor` は `unknown` または false になる。
+- 根拠: `runtime/standalone/clap.go` の `probeCLAPInProcess` は `clap.ProbeWith` を呼ぶ。`format/clap.ProbeWith` は `lib/clap.Module` の descriptor だけを列挙し、プラグインインスタンスを作らない。
+- 内容: そのため `Probe` の `Inputs` / `Outputs` / `MIDIInputChannels` / `NumParams` / `NumPrograms` は nil、`HasEditor` は false になる。`Open` 経路では `format/clap.Open` が能力情報を埋める。
 - 影響: CLAP の `plugwith info` だけでは、音声ポート数・パラメータ数・MIDI・レイテンシ・state 対応を判断できない。
 - 対応案: 子プロセス内で安全にインスタンスを作る opt-in の `ProbeInstance` を追加する、または `info` の出力に「descriptor のみ」と明示する。`scan` 対応（X-03）と合わせて設計する。
 
@@ -963,13 +962,13 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 
 ##### CL-08 `-gui` の事前チェックが `HasGUI` だけで、X11 対応を確認しない（Low / Medium）
 
-- 根拠: `runtime/jack/clap.go` の `runCLAPClient` は `cfg.gui && !inst.HasGUI()` だけを確認する。`format/clap.Instance.HasGUI` は `clap.gui` 拡張の有無を返し、X11 API の対応は見ない。実際の `gui/x11/clap.go` の `CLAPEditor.start` は `GUISupported(clap.GUIApiX11, ...)` を確認し、非対応ならエラーを返す。
+- 根拠: `runtime/jack/clap.go` の `runCLAPClient` は `cfg.gui && !inst.HasGUI()` だけを確認する。`format/clap.Instance.HasGUI` は `lib/clap.Instance.HasGUI`（`clap.gui` 拡張の有無）を返し、X11 API の対応は見ない。実際の `gui/x11/clap.go` の `CLAPEditor.start` は `GUISupported(clap.GUIApiX11, ...)` を確認し、非対応ならエラーを返す。
 - 影響: `-gui` を付けた起動が、プラグインのロード・JACK 接続の後に「X11 GUI 非対応」で失敗する。事前に分かる失敗を遅らせている。
 - 対応案: `-gui` の事前チェックで `GUISupported(clap.GUIApiX11, false)` または floating を確認する。`Info.HasEditor` の意味（X-26）も合わせて整理する。
 
 ##### CL-10 CLAP の再 activate 失敗後に処理を続ける（Medium）
 
-- 根拠: `runtime/jack/clap.go` の `reactivate` は、`Activate` に失敗すると `paused=false` に戻して処理を続ける。`format/clap.Instance` は `Deactivate` 後に `activated=false` のまま。`runtime/pluginhost/inner_clap.go` の `reconfigureLocked` / `EditorIdle` も、再 activate 失敗をログするだけで `active=false` のままになる。
+- 根拠: `runtime/jack/clap.go` の `reactivate` は、`Activate` に失敗すると `paused=false` に戻して処理を続ける。`lib/clap.Instance` は `Deactivate` 後に `active=false` のまま。`runtime/pluginhost/inner_clap.go` の `reconfigureLocked` / `EditorIdle` も、再 activate 失敗をログするだけで `active=false` のままになる。
 - 影響: JACK / ラッパーは process callback を呼び続けるが、プラグインは inactive のため `Process` がエラーを返すか無音になる。ログは `sizeWarning` で一度しか出ないため、原因が分かりにくい。
 - 対応案: 再 activate 失敗を致命的状態として扱い、JACK クライアントを停止するか、UI / ログで明示する。変更前のレート復帰に失敗した場合は処理を再開しない。ラッパーでは外側ホストへ inactive を通知する方法も検討する。
 
@@ -977,8 +976,8 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 - **X-06**: `clapInputs` / `clapOutputs` のスライス割り当て、イベント変換、ログ。
 - **X-07**: transport / time info / レイテンシ補償がない。
 - **X-08**: CLAP エディタの `PollForEvent` 無限ループ。
-- **X-12**: `Open` は Abs するが、`Probe` はしない。
-- **X-22**: `Open` は `Close` で `entry.close` してアンロードする。
+- **X-12**: `Open` は Abs するが、`Probe` は入力パスをそのまま保持する。
+- **X-22**: `lib/clap.Instance` は `Close` で `deinit` / `dlclose` する。`format/clap.Open` はモジュールを先に閉じてもインスタンスを維持できる。
 
 #### 3.4.4 VST2 ラッパー（`plugwith-vst2`）
 
@@ -986,7 +985,7 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 
 - 根拠:
   - `runtime/pluginhost/inner_clap.go` の `Suspend` は `inst.Deactivate()` を呼ぶだけ。
-  - `format/clap/instance.go` の `deactivateLocked` は `pw_audio_thread_is_active()` が false のとき `stop_processing` を呼ばない。
+  - `lib/clap/instance.go` の `deactivateLocked` は `pwclap_audio_thread_is_active()` が false のとき `stop_processing` を呼ばない。
 - 影響: ラッパーが VST2/VST3 ホストの `setActive(false)` から停止した場合、CLAP プラグインは `stop_processing` を受け取らない。CLAP の仕様に反し、プラグインによっては次回 activate 時に状態が壊れる。
 - 対応案: JACK ランタイムの `stopAudioProcessing` と同様に、audio thread に stop を要求して完了を待つ。またはラッパー側の audio スレッドで停止処理を実行する。
 
@@ -994,7 +993,7 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 
 - 根拠:
   - `runtime/pluginhost/inner_clap.go` の `CheckEditorSize` は `editorOpen` を見ずに `AdjustGUISize` を呼ぶ。
-  - `format/clap/gui.go` の `AdjustGUISize` は `clap_plugin_gui.adjust_size` を直接呼ぶ。
+  - `lib/clap/gui.go` の `AdjustGUISize` は `clap_plugin_gui.adjust_size` を直接呼ぶ。GUI 未作成または floating では呼ばない。
   - `runtime/pluginhost/inner_clap.go` の `EditorIdle` は `closed` の `WasDestroyed=true` を `editorOpen=false` にせず、`hide` / `show` 要求も一部しか処理しない。
   - その後 `Close` / `CloseEditor` が destroy 済み GUI に対して `HideGUI` を呼び得る。
 - 内容: CLAP の `can_resize` / `adjust_size` / `set_size` は `create()` 後だけ有効で、`closed(was_destroyed=true)` はホストが `destroy()` を呼ぶ必要がある。現在のラッパーは外側 VST3 ホストの `checkSizeConstraint` などから create 前に `adjust_size` を呼び得る。
@@ -1057,7 +1056,7 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
 
 - README と利用者向け文書に、CLAP の `info` が descriptor のみであること、`scan` が未対応であること、state / latency / プリセットが未実装であることを明記する。
 - JACK の CLAP 音声処理と GUI は対応済みであること、macOS バンドルは非対応で Windows は未検証であることも書く。
-- `format/clap.Instance` の audio-ports / params 収集は CLI に配線されていないため、`info` の `unknown` は実装漏れではなく現在のスコープであることを説明する。
+- `format/clap.Open` は audio-ports / params を収集するが、CLI の `info` は `Probe`（descriptor のみ）を使うため `unknown` になる。実装漏れではなく現在のスコープであることを説明する。
 
 #### DOC-07 ライセンス
 
@@ -1115,10 +1114,10 @@ VST2 の `info` と `scan` は 3 形式の中で最も成熟している。VST2 
   - `runtime/vst2plugin/*`, `runtime/vst3plugin/*`
   - `gui/x11/*.go`
 - フォーマット:
-  - `format/clap/*.go`, `format/clap/shim.c`
+  - `format/clap/*.go`, `lib/clap/*.go`, `lib/clap/shim.c`
   - `format/vst2/*.go`
   - `format/vst3/*.go`, `lib/vst3/*.go`, `lib/vst3/shim.cpp`
-  - `include/clap`, `lib/vst3/include`
+  - `lib/clap/include`, `lib/vst3/include`
 - ビルド・CI:
   - `default.nix`, `flake.nix`, `.github/workflows/test.yml`, `.gitignore`, `go.mod`
 - ドキュメント:

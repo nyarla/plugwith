@@ -1,353 +1,592 @@
 package clap
 
 import (
-	"math"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nyarla/plugwith/host"
+	core "github.com/nyarla/plugwith/lib/clap"
 )
 
-func TestOpenScansPorts(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"))
-
+func TestOpenInfo(t *testing.T) {
+	path := fixtureModule(t, "gain")
 	inst, err := Open(path, OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer inst.Close()
 
-	if inst.Info.PluginName != "Gain" {
-		t.Errorf("PluginName = %q", inst.Info.PluginName)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if inst.Info.Details.ID != "jp.nyarla.plugwith.gain" {
-		t.Errorf("ID = %q", inst.Info.Details.ID)
+	info := inst.Info
+	if info.Path != abs {
+		t.Errorf("Path = %q, want %q", info.Path, abs)
 	}
-	inputs := inst.AudioInputs()
-	outputs := inst.AudioOutputs()
+	if info.FileName != "gain.clap" {
+		t.Errorf("FileName = %q", info.FileName)
+	}
+	if info.Format != Format {
+		t.Errorf("Format = %q", info.Format)
+	}
+	if info.PluginName != "Gain" || info.Vendor != "nyarla" || info.Version != "1.2.3" {
+		t.Errorf("identity = %+v", info)
+	}
+	if info.ProductName != "" {
+		t.Errorf("ProductName = %q, want empty", info.ProductName)
+	}
+	if info.Kind != host.KindEffect {
+		t.Errorf("Kind = %q", info.Kind)
+	}
+	if info.Inputs == nil || *info.Inputs != 2 {
+		t.Errorf("Inputs = %v", info.Inputs)
+	}
+	if info.Outputs == nil || *info.Outputs != 2 {
+		t.Errorf("Outputs = %v", info.Outputs)
+	}
+	if info.MIDIInputChannels == nil || *info.MIDIInputChannels != 1 {
+		t.Errorf("MIDIInputChannels = %v", info.MIDIInputChannels)
+	}
+	if info.MIDIOutputChannels == nil || *info.MIDIOutputChannels != 1 {
+		t.Errorf("MIDIOutputChannels = %v", info.MIDIOutputChannels)
+	}
+	if info.NumParams == nil || *info.NumParams != 10 {
+		t.Errorf("NumParams = %v", info.NumParams)
+	}
+	if info.NumPrograms != nil {
+		t.Errorf("NumPrograms = %v, want nil", *info.NumPrograms)
+	}
+	if !info.HasEditor {
+		t.Error("HasEditor = false")
+	}
+	if info.Details.ID != "jp.nyarla.plugwith.gain" || info.Details.CLAPVersion != "1.2.10" {
+		t.Errorf("Details = %+v", info.Details)
+	}
+}
+
+func TestOpenAudioAndNotePorts(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+
+	inputs, outputs := inst.AudioInputs(), inst.AudioOutputs()
 	if len(inputs) != 1 || len(outputs) != 1 {
-		t.Fatalf("ports = %d in / %d out, want 1 / 1", len(inputs), len(outputs))
+		t.Fatalf("audio ports = %d/%d", len(inputs), len(outputs))
 	}
-	if inputs[0].ChannelCount != 2 || outputs[0].ChannelCount != 2 {
-		t.Errorf("channel counts = %d / %d", inputs[0].ChannelCount, outputs[0].ChannelCount)
+	if inputs[0].ID != 1 || inputs[0].Name != "Input" || inputs[0].ChannelCount != 2 {
+		t.Errorf("input port = %+v", inputs[0])
 	}
-	if inputs[0].Name != "Input" || outputs[0].PortType != "stereo" {
-		t.Errorf("port info = %+v / %+v", inputs[0], outputs[0])
+	if inputs[0].PortType != core.PortStereo || !inputs[0].IsMain() || !inputs[0].Supports64Bit() {
+		t.Errorf("input flags/type = %+v", inputs[0])
 	}
-	if inst.Info.Inputs == nil || *inst.Info.Inputs != 2 {
+	if outputs[0].ID != 100 || outputs[0].Name != "Output" || outputs[0].ChannelCount != 2 {
+		t.Errorf("output port = %+v", outputs[0])
+	}
+	if inputs[0].CanProcessInPlace() || outputs[0].CanProcessInPlace() {
+		t.Error("fixture unexpectedly advertises in-place processing")
+	}
+
+	noteIn, noteOut := inst.NoteInputs(), inst.NoteOutputs()
+	if len(noteIn) != 1 || len(noteOut) != 1 {
+		t.Fatalf("note ports = %d/%d", len(noteIn), len(noteOut))
+	}
+	if noteIn[0].ID != 10 || noteIn[0].Name != "Note In" {
+		t.Errorf("note input = %+v", noteIn[0])
+	}
+	if noteOut[0].ID != 11 || noteOut[0].Name != "Note Out" {
+		t.Errorf("note output = %+v", noteOut[0])
+	}
+	if !noteIn[0].SupportsDialect(NoteDialectCLAP) ||
+		!noteIn[0].SupportsDialect(NoteDialectMIDI) ||
+		!noteIn[0].SupportsDialect(NoteDialectMIDIMPE) ||
+		!noteIn[0].SupportsDialect(NoteDialectMIDI2) {
+		t.Errorf("dialects = %#x", noteIn[0].SupportedDialects)
+	}
+	if noteIn[0].PreferredDialect != NoteDialectMIDI {
+		t.Errorf("preferred dialect = %#x", noteIn[0].PreferredDialect)
+	}
+}
+
+func TestOpenMultiPort(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-multi"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+
+	inputs, outputs := inst.AudioInputs(), inst.AudioOutputs()
+	if len(inputs) != 2 || len(outputs) != 2 {
+		t.Fatalf("audio ports = %d/%d", len(inputs), len(outputs))
+	}
+	if inputs[0].ChannelCount != 2 || inputs[1].ChannelCount != 1 {
+		t.Errorf("input channels = %d/%d", inputs[0].ChannelCount, inputs[1].ChannelCount)
+	}
+	if outputs[0].ChannelCount != 2 || outputs[1].ChannelCount != 1 {
+		t.Errorf("output channels = %d/%d", outputs[0].ChannelCount, outputs[1].ChannelCount)
+	}
+	if inst.Info.Inputs == nil || *inst.Info.Inputs != 3 {
 		t.Errorf("Info.Inputs = %v", inst.Info.Inputs)
 	}
-	if len(inst.NoteInputs()) != 0 || len(inst.NoteOutputs()) != 0 {
-		t.Errorf("note ports = %d / %d", len(inst.NoteInputs()), len(inst.NoteOutputs()))
+	if inst.Info.Outputs == nil || *inst.Info.Outputs != 3 {
+		t.Errorf("Info.Outputs = %v", inst.Info.Outputs)
 	}
 }
 
-func TestOpenRejectsUnknownID(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"))
-	if _, err := Open(path, OpenOptions{PluginID: "not.there"}); err == nil {
-		t.Fatal("Open accepted an unknown plugin id")
-	}
-}
-
-func TestProcessCopiesAudio(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"))
-
-	inst, err := Open(path, OpenOptions{SampleRate: 48000, MinFrames: 1, MaxFrames: 512})
+func TestOpenRelativePath(t *testing.T) {
+	path := fixtureModule(t, "gain")
+	cwd, err := filepath.Abs(".")
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(cwd, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := Open(rel, OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open(%q): %v", rel, err)
 	}
 	defer inst.Close()
-
-	if err := inst.Activate(48000, 1, 512); err != nil {
-		t.Fatalf("Activate: %v", err)
+	abs, err := filepath.Abs(rel)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := inst.StartProcessing(); err != nil {
-		t.Fatalf("StartProcessing: %v", err)
+	if inst.Info.Path != abs {
+		t.Errorf("Path = %q, want %q", inst.Info.Path, abs)
 	}
-
-	const frames = 128
-	inL := make([]float32, frames)
-	inR := make([]float32, frames)
-	outL := make([]float32, frames)
-	outR := make([]float32, frames)
-	for i := 0; i < frames; i++ {
-		inL[i] = float32(i) / frames
-		inR[i] = -float32(i) / frames
+	if inst.Info.FileName != "gain.clap" {
+		t.Errorf("FileName = %q", inst.Info.FileName)
 	}
+}
 
-	result, err := inst.Process(ProcessFrame{
-		Frames:  frames,
-		Inputs:  [][]float32{inL, inR},
-		Outputs: [][]float32{outL, outR},
-		Events: []MIDIEvent{
-			{Frame: 10, Data: []byte{0x90, 60, 100}},
-			{Frame: 20, Data: []byte{0x80, 60, 0}},
-			{Frame: 30, Data: []byte{0xF0, 0x7D, 0x01, 0xF7}},
-		},
+func TestOpenBundledSelection(t *testing.T) {
+	path := fixtureModule(t, "gain-bundled")
+
+	byIndex, err := Open(path, OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open default: %v", err)
+	}
+	if byIndex.Info.PluginName != "Gain" {
+		t.Errorf("default plugin = %q, want Gain (index 0)", byIndex.Info.PluginName)
+	}
+	_ = byIndex.Close()
+
+	second, err := Open(path, OpenOptions{PluginIndex: 1})
+	if err != nil {
+		t.Fatalf("Open index 1: %v", err)
+	}
+	if second.Info.PluginName != "Synth" || second.Info.Kind != host.KindInstrument {
+		t.Errorf("index 1 = %q (%q)", second.Info.PluginName, second.Info.Kind)
+	}
+	_ = second.Close()
+
+	byID, err := Open(path, OpenOptions{PluginID: "jp.nyarla.plugwith.synth"})
+	if err != nil {
+		t.Fatalf("Open by ID: %v", err)
+	}
+	if byID.Info.PluginName != "Synth" {
+		t.Errorf("plugin = %q", byID.Info.PluginName)
+	}
+	_ = byID.Close()
+
+	// PluginID wins over PluginIndex, as it did before the migration.
+	preferredID, err := Open(path, OpenOptions{
+		PluginID:    "jp.nyarla.plugwith.synth",
+		PluginIndex: 99,
 	})
 	if err != nil {
-		t.Fatalf("Process: %v", err)
+		t.Fatalf("Open by ID with index: %v", err)
 	}
-	if result.Status != 1 {
-		t.Errorf("Status = %d, want CLAP_PROCESS_CONTINUE", result.Status)
+	if preferredID.Info.PluginName != "Synth" {
+		t.Errorf("plugin = %q", preferredID.Info.PluginName)
 	}
-	for i := 0; i < frames; i++ {
-		if math.Abs(float64(outL[i]-inL[i])) > 1e-6 {
-			t.Fatalf("outL[%d] = %v, want %v", i, outL[i], inL[i])
-		}
-		if math.Abs(float64(outR[i]-inR[i])) > 1e-6 {
-			t.Fatalf("outR[%d] = %v, want %v", i, outR[i], inR[i])
-		}
-	}
-	if len(result.Events) != 3 {
-		t.Fatalf("events = %v, want 3", result.Events)
-	}
-	if result.Events[0].Frame != 10 || result.Events[1].Frame != 20 || result.Events[2].Frame != 30 {
-		t.Errorf("event frames = %d / %d / %d",
-			result.Events[0].Frame, result.Events[1].Frame, result.Events[2].Frame)
-	}
-	if string(result.Events[0].Data) != string([]byte{0x90, 60, 100}) {
-		t.Errorf("event data = %v", result.Events[0].Data)
-	}
-	if string(result.Events[2].Data) != string([]byte{0xF0, 0x7D, 0x01, 0xF7}) {
-		t.Errorf("sysex data = %v", result.Events[2].Data)
-	}
-}
+	_ = preferredID.Close()
 
-func TestProcessStartsProcessing(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"))
-
-	inst, err := Open(path, OpenOptions{})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
+	if _, err := Open(path, OpenOptions{PluginIndex: 2}); err == nil {
+		t.Error("Open accepted an out-of-range plugin index")
 	}
-	defer inst.Close()
-
-	if err := inst.Activate(48000, 1, 8); err != nil {
-		t.Fatalf("Activate: %v", err)
+	if _, err := Open(path, OpenOptions{PluginIndex: -1}); err == nil {
+		t.Error("Open accepted a negative plugin index")
 	}
-	// Do not call StartProcessing: the first audio-thread process cycle must
-	// do it, matching the CLAP start_processing thread requirement.
-	in := make([]float32, 1)
-	out := make([][]float32, 2)
-	out[0] = make([]float32, 1)
-	out[1] = make([]float32, 1)
-	if _, err := inst.Process(ProcessFrame{
-		Frames:  1,
-		Inputs:  [][]float32{in, in},
-		Outputs: out,
-	}); err != nil {
-		t.Fatalf("Process: %v", err)
-	}
-	if !inst.IsProcessing() {
-		t.Fatal("Process did not start plugin processing")
-	}
-}
-
-func TestProcessSplitsLargeBlocks(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"))
-
-	inst, err := Open(path, OpenOptions{})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer inst.Close()
-
-	// Activate with a small maximum so the process call has to be split.
-	if err := inst.Activate(44100, 1, 64); err != nil {
-		t.Fatalf("Activate: %v", err)
-	}
-	if err := inst.StartProcessing(); err != nil {
-		t.Fatalf("StartProcessing: %v", err)
-	}
-
-	const frames = 200
-	makeChannels := func(value float32) [][]float32 {
-		channels := make([][]float32, 2)
-		for ch := range channels {
-			channels[ch] = make([]float32, frames)
-			for i := range channels[ch] {
-				channels[ch][i] = value
-			}
-		}
-		return channels
-	}
-	in := makeChannels(0.25)
-	out := makeChannels(0)
-
-	result, err := inst.Process(ProcessFrame{
-		Frames:  frames,
-		Inputs:  in,
-		Outputs: out,
-		Events:  []MIDIEvent{{Frame: 100, Data: []byte{0xB0, 7, 64}}},
-	})
-	if err != nil {
-		t.Fatalf("Process: %v", err)
-	}
-	for ch := 0; ch < 2; ch++ {
-		for i, sample := range out[ch] {
-			if sample != 0.25 {
-				t.Fatalf("out[%d][%d] = %v", ch, i, sample)
-			}
-		}
-	}
-	if result.Status != 1 {
-		t.Errorf("Status = %d", result.Status)
-	}
-	if len(result.Events) != 1 || result.Events[0].Frame != 100 {
-		t.Errorf("events = %+v", result.Events)
-	}
-	if inst.steadyTime != frames {
-		t.Errorf("steadyTime = %d, want %d", inst.steadyTime, frames)
-	}
-}
-
-func TestProcessRequiresProcessingState(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"))
-
-	inst, err := Open(path, OpenOptions{})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer inst.Close()
-
-	out := make([]float32, 8)
-	_, err = inst.Process(ProcessFrame{
-		Frames:  8,
-		Inputs:  [][]float32{out, out},
-		Outputs: [][]float32{out, out},
-	})
+	_, err = Open(path, OpenOptions{PluginID: "not.there"})
 	if err == nil {
-		t.Fatal("Process succeeded before Activate")
+		t.Fatal("Open accepted an unknown plugin ID")
+	}
+	if !errors.Is(err, core.ErrPluginNotFound) {
+		t.Errorf("unknown ID error = %v, want ErrPluginNotFound", err)
 	}
 }
 
-func TestHostCallbackRequest(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"))
+func TestOpenIndexUsesUsableDescriptors(t *testing.T) {
+	path := fixtureModule(t, "gain-bundled-broken")
+	// Index 0 is the only usable descriptor. The broken raw factory entry
+	// does not occupy an index.
+	first, err := Open(path, OpenOptions{PluginIndex: 0})
+	if err != nil {
+		t.Fatalf("Open index 0: %v", err)
+	}
+	if first.Info.PluginName != "Gain" {
+		t.Errorf("plugin = %q", first.Info.PluginName)
+	}
+	_ = first.Close()
+	if _, err := Open(path, OpenOptions{PluginIndex: 1}); err == nil {
+		t.Fatal("Open accepted the broken second descriptor")
+	}
+	if _, err := Open(path, OpenOptions{PluginID: "jp.nyarla.plugwith.broken"}); err == nil {
+		t.Fatal("Open accepted the broken plugin ID")
+	}
+}
 
-	inst, err := Open(path, OpenOptions{})
+func TestOpenErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		kind error
+	}{
+		{name: "missing", path: filepath.Join(t.TempDir(), "missing.clap")},
+		{name: "text", path: writeTextFile(t, "not a plugin"), kind: core.ErrNotCLAP},
+		{name: "directory", path: t.TempDir(), kind: core.ErrNotCLAP},
+		{name: "no entry", path: fixtureModule(t, "noentry"), kind: core.ErrNotCLAP},
+		{name: "no factory", path: fixtureModule(t, "badfactory"), kind: core.ErrNotCLAP},
+		{name: "bad entry init", path: fixtureModule(t, "gain-badentry")},
+		{name: "bad plugin init", path: fixtureModule(t, "gain-badinit")},
+		{name: "null create", path: fixtureModule(t, "nullcreate"), kind: core.ErrPluginNotFound},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			inst, err := Open(test.path, OpenOptions{})
+			if err == nil {
+				_ = inst.Close()
+				t.Fatal("Open succeeded")
+			}
+			if test.kind != nil && !errors.Is(err, test.kind) {
+				t.Errorf("error = %v, want %v", err, test.kind)
+			}
+		})
+	}
+}
+
+func TestOpenDebug(t *testing.T) {
+	var lines []string
+	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{Debug: func(line string) {
+		lines = append(lines, line)
+	}})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer inst.Close()
-
-	if requests := inst.TakeRequests(); requests != (Requests{}) {
-		t.Errorf("requests = %+v, want none", requests)
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"loaded CLAP library", "clap factory", "clap ports"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("debug output does not contain %q:\n%s", want, joined)
+		}
 	}
 }
 
-func TestOpenScansNotePorts(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"), "-DPLUGWITH_NOTE_PORTS")
-
-	inst, err := Open(path, OpenOptions{})
+func TestOpenDefaultsAndActivate(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer inst.Close()
-
-	inputs := inst.NoteInputs()
-	outputs := inst.NoteOutputs()
-	if len(inputs) != 1 || len(outputs) != 1 {
-		t.Fatalf("note ports = %d in / %d out, want 1 / 1", len(inputs), len(outputs))
+	if got := inst.SampleRate(); got != defaultOpenSampleRate {
+		t.Errorf("SampleRate after Open = %v, want %v", got, defaultOpenSampleRate)
 	}
-	if inputs[0].SupportedDialects&NoteDialectMIDI == 0 {
-		t.Errorf("SupportedDialects = %#x", inputs[0].SupportedDialects)
+	if err := inst.Activate(0, 0, 0); err != nil {
+		t.Fatalf("Activate with defaults: %v", err)
 	}
-	if inputs[0].PreferredDialect != NoteDialectMIDI {
-		t.Errorf("PreferredDialect = %#x", inputs[0].PreferredDialect)
+	if got := inst.SampleRate(); got != defaultOpenSampleRate {
+		t.Errorf("SampleRate = %v", got)
 	}
-	if inputs[0].Name != "Note In" || outputs[0].Name != "Note Out" {
-		t.Errorf("names = %q / %q", inputs[0].Name, outputs[0].Name)
+	if err := inst.Activate(48000, 1, 64); err == nil {
+		t.Fatal("Activate succeeded while already active")
+	}
+	inst.Deactivate()
+	if err := inst.Activate(48000, 1, 64); err != nil {
+		t.Fatalf("reactivate: %v", err)
+	}
+	if got := inst.SampleRate(); got != 48000 {
+		t.Errorf("SampleRate = %v", got)
 	}
 }
 
-func TestGUIHostRequests(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"), "-DPLUGWITH_GUI")
-
-	inst, err := Open(path, OpenOptions{})
+func TestOpenNoParams(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-noparams"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer inst.Close()
-
-	if !inst.HasGUI() || !inst.Info.HasEditor {
-		t.Fatal("plugin GUI was not detected")
+	if inst.Info.NumParams == nil || *inst.Info.NumParams != 0 {
+		t.Errorf("NumParams = %v", inst.Info.NumParams)
 	}
-	if !inst.GUISupported(GUIApiX11, false) {
-		t.Fatal("plugin does not support the embedded X11 GUI")
+	if count := inst.ParameterCount(); count != 0 {
+		t.Errorf("ParameterCount = %d", count)
 	}
-	if inst.GUISupported("wayland", false) {
-		t.Fatal("plugin unexpectedly supports Wayland")
+	if _, ok := inst.ParameterInfo(0); ok {
+		t.Error("ParameterInfo succeeded without clap.params")
 	}
-	if err := inst.CreateGUI(GUIApiX11, false); err != nil {
-		t.Fatalf("CreateGUI: %v", err)
+	if value, ok := inst.ParameterValue(1); ok || value != 0 {
+		t.Errorf("ParameterValue = %v (%v)", value, ok)
 	}
-	defer inst.DestroyGUI()
-
-	if width, height, ok := inst.GUISize(); !ok || width != 320 || height != 240 {
-		t.Errorf("GUISize = %d x %d, %v", width, height, ok)
-	}
-	if !inst.CanResizeGUI() {
-		t.Error("CanResizeGUI = false")
-	}
-	if width, height, ok := inst.AdjustGUISize(50, 50); !ok || width != 100 || height != 80 {
-		t.Errorf("AdjustGUISize = %d x %d, %v", width, height, ok)
-	}
-	if err := inst.SetGUIParent(GUIApiX11, 0x1234); err != nil {
-		t.Errorf("SetGUIParent: %v", err)
-	}
-	if err := inst.SetGUISize(640, 480); err != nil {
-		t.Errorf("SetGUISize: %v", err)
-	}
-	if err := inst.ShowGUI(); err != nil {
-		t.Fatalf("ShowGUI: %v", err)
-	}
-
-	requests := inst.TakeGUIRequests()
-	if !requests.Resize || requests.Width != 640 || requests.Height != 480 {
-		t.Errorf("GUI requests = %+v, want resize to 640x480", requests)
-	}
-	if requests = inst.TakeGUIRequests(); requests != (GUIRequests{}) {
-		t.Errorf("requests were not cleared: %+v", requests)
-	}
-	if err := inst.HideGUI(); err != nil {
-		t.Errorf("HideGUI: %v", err)
+	if text := inst.ParameterText(1, 0); text != "" {
+		t.Errorf("ParameterText = %q", text)
 	}
 }
 
-func TestHostTimerSupport(t *testing.T) {
-	path := buildSource(t, filepath.Join("testdata", "gain.c"), "-DPLUGWITH_TIMER")
-
-	inst, err := Open(path, OpenOptions{})
+func TestOpenNoGUI(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-nogui"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer inst.Close()
+	if inst.Info.HasEditor {
+		t.Error("Info.HasEditor = true")
+	}
+	if inst.HasGUI() {
+		t.Error("HasGUI = true")
+	}
+	if err := inst.CreateGUI(GUIApiX11, false); err == nil {
+		t.Error("CreateGUI succeeded without clap.gui")
+	}
+}
 
-	// The fixture registers a timer in init and writes the number of
-	// on_timer calls into the first output sample.
-	time.Sleep(20 * time.Millisecond)
-	inst.FireTimers()
-	inst.FireTimers()
-
-	if err := inst.Activate(48000, 1, 8); err != nil {
+func TestOpenNoAudio(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-noaudio"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if inst.Info.Inputs == nil || *inst.Info.Inputs != 0 {
+		t.Errorf("Inputs = %v", inst.Info.Inputs)
+	}
+	if len(inst.AudioInputs()) != 0 || len(inst.AudioOutputs()) != 0 {
+		t.Errorf("audio ports = %d/%d", len(inst.AudioInputs()), len(inst.AudioOutputs()))
+	}
+	if err := inst.Activate(48000, 1, 64); err != nil {
 		t.Fatalf("Activate: %v", err)
 	}
-	if err := inst.StartProcessing(); err != nil {
-		t.Fatalf("StartProcessing: %v", err)
+	if _, err := inst.Process(ProcessFrame{Frames: 16}); err != nil {
+		t.Fatalf("Process without audio: %v", err)
+	}
+}
+
+func TestCloseIsIdempotent(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := inst.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := inst.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if err := inst.Activate(48000, 1, 64); err == nil {
+		t.Error("Activate succeeded after Close")
+	}
+	if err := inst.StartProcessing(); err == nil {
+		t.Error("StartProcessing succeeded after Close")
+	}
+	if inst.IsProcessing() {
+		t.Error("IsProcessing = true after Close")
+	}
+	if inst.ParameterCount() != 0 {
+		t.Error("ParameterCount != 0 after Close")
+	}
+	if _, ok := inst.ParameterInfo(0); ok {
+		t.Error("ParameterInfo succeeded after Close")
+	}
+	if _, ok := inst.ParameterValue(1); ok {
+		t.Error("ParameterValue succeeded after Close")
+	}
+	if inst.ParameterText(1, 0) != "" {
+		t.Error("ParameterText succeeded after Close")
+	}
+	if inst.HasGUI() {
+		t.Error("HasGUI = true after Close")
+	}
+	if _, _, ok := inst.GUISize(); ok {
+		t.Error("GUISize succeeded after Close")
+	}
+	if requests := inst.TakeRequests(); requests != (Requests{}) {
+		t.Errorf("TakeRequests = %+v after Close", requests)
+	}
+	if requests := inst.TakeGUIRequests(); requests != (GUIRequests{}) {
+		t.Errorf("TakeGUIRequests = %+v after Close", requests)
+	}
+	if inst.AudioInputs() != nil || inst.AudioOutputs() != nil {
+		t.Error("AudioInputs/AudioOutputs returned data after Close")
+	}
+	inst.Deactivate()
+	inst.StopProcessing()
+	inst.Reset()
+	inst.OnMainThread()
+	inst.FireTimers()
+	inst.DestroyGUI()
+	inst.QueueParameter(1, 1)
+	if inst.Info == nil || inst.Info.PluginName != "Gain" {
+		t.Error("Info was discarded by Close")
+	}
+}
+
+func TestNilInstance(t *testing.T) {
+	var inst *Instance
+	if err := inst.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	if inst.AudioInputs() != nil || inst.AudioOutputs() != nil ||
+		inst.NoteInputs() != nil || inst.NoteOutputs() != nil {
+		t.Error("port method returned data on a nil receiver")
+	}
+	if inst.SampleRate() != 0 {
+		t.Error("SampleRate != 0")
+	}
+	if err := inst.Activate(48000, 1, 64); err == nil {
+		t.Error("Activate succeeded")
+	}
+	inst.Deactivate()
+	if inst.IsProcessing() {
+		t.Error("IsProcessing = true")
+	}
+	if err := inst.StartProcessing(); err == nil {
+		t.Error("StartProcessing succeeded")
+	}
+	inst.StopProcessing()
+	inst.Reset()
+	if _, err := inst.Process(ProcessFrame{}); err == nil {
+		t.Error("Process succeeded")
+	}
+	inst.OnMainThread()
+	inst.FireTimers()
+	if requests := inst.TakeRequests(); requests != (Requests{}) {
+		t.Errorf("TakeRequests = %+v", requests)
+	}
+	inst.QueueParameter(1, 1)
+	leave := inst.EnterAudioThread()
+	leave()
+	if inst.ParameterCount() != 0 {
+		t.Error("ParameterCount != 0")
+	}
+	if _, ok := inst.ParameterInfo(0); ok {
+		t.Error("ParameterInfo succeeded")
+	}
+	if _, ok := inst.ParameterValue(1); ok {
+		t.Error("ParameterValue succeeded")
+	}
+	if inst.ParameterText(1, 0) != "" {
+		t.Error("ParameterText != empty")
+	}
+	if inst.HasGUI() {
+		t.Error("HasGUI = true")
+	}
+	if _, _, ok := inst.GUIPreferredAPI(); ok {
+		t.Error("GUIPreferredAPI succeeded")
+	}
+	if inst.GUISupported(GUIApiX11, false) {
+		t.Error("GUISupported = true")
+	}
+	if err := inst.CreateGUI(GUIApiX11, false); err == nil {
+		t.Error("CreateGUI succeeded")
+	}
+	inst.DestroyGUI()
+	if inst.SetGUIScale(1) {
+		t.Error("SetGUIScale = true")
+	}
+	if _, _, ok := inst.GUISize(); ok {
+		t.Error("GUISize succeeded")
+	}
+	if inst.CanResizeGUI() {
+		t.Error("CanResizeGUI = true")
+	}
+	if _, _, ok := inst.AdjustGUISize(10, 10); ok {
+		t.Error("AdjustGUISize succeeded")
+	}
+	if err := inst.SetGUISize(10, 10); err == nil {
+		t.Error("SetGUISize succeeded")
+	}
+	if err := inst.SetGUIParent(GUIApiX11, 1); err == nil {
+		t.Error("SetGUIParent succeeded")
+	}
+	if err := inst.SetGUITransient(GUIApiX11, 1); err == nil {
+		t.Error("SetGUITransient succeeded")
+	}
+	inst.SuggestGUITitle("title")
+	if err := inst.ShowGUI(); err == nil {
+		t.Error("ShowGUI succeeded")
+	}
+	if err := inst.HideGUI(); err == nil {
+		t.Error("HideGUI succeeded")
+	}
+	if requests := inst.TakeGUIRequests(); requests != (GUIRequests{}) {
+		t.Errorf("TakeGUIRequests = %+v", requests)
+	}
+}
+
+func TestTimersAndMainThread(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	inst.TakeRequests()
+
+	inst.OnMainThread()
+	if value, ok := inst.ParameterValue(10); !ok || value != 1 {
+		t.Errorf("main thread calls = %v (%v)", value, ok)
 	}
 
-	in := make([]float32, 1)
-	out := make([][]float32, 2)
-	out[0] = make([]float32, 1)
-	out[1] = make([]float32, 1)
-	if _, err := inst.Process(ProcessFrame{
-		Frames:  1,
-		Inputs:  [][]float32{in, in},
-		Outputs: out,
-	}); err != nil {
+	time.Sleep(25 * time.Millisecond)
+	inst.FireTimers()
+	if value, ok := inst.ParameterValue(5); !ok || value <= 0 {
+		t.Errorf("timer ticks = %v (%v)", value, ok)
+	}
+	requests := inst.TakeRequests()
+	if !requests.Callback {
+		t.Errorf("timer did not request a host callback: %+v", requests)
+	}
+}
+
+func TestEnterAudioThread(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.Activate(48000, 1, 64); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	inst.TakeRequests()
+
+	leave := inst.EnterAudioThread()
+	_, err = inst.Process(ProcessFrame{
+		Frames:  16,
+		Inputs:  makeChannels(2, 16),
+		Outputs: makeChannels(2, 16),
+	})
+	leave()
+	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
-	if out[0][0] <= 0 {
-		t.Fatal("plugin timer callback was not delivered")
+	flags, ok := inst.ParameterValue(6)
+	if !ok {
+		t.Fatal("cannot read host flags")
 	}
+	const audioThreadBit = 1 << 2
+	if int(flags)&audioThreadBit == 0 {
+		t.Errorf("clap.thread-check did not see the audio thread: %#x", int(flags))
+	}
+}
+
+func makeChannels(channels, frames int) [][]float32 {
+	out := make([][]float32, channels)
+	for channel := range out {
+		out[channel] = make([]float32, frames)
+	}
+	return out
 }

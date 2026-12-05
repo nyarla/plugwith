@@ -88,6 +88,12 @@
 #ifndef PWCLAP_LONG_NAMES
 #define PWCLAP_LONG_NAMES 0
 #endif
+#ifndef PWCLAP_ENTRY_TRACE
+#define PWCLAP_ENTRY_TRACE 0
+#endif
+#ifndef PWCLAP_PROCESS_ERROR_AFTER
+#define PWCLAP_PROCESS_ERROR_AFTER 0
+#endif
 
 static const char *const gain_features[] = {
 	"audio-effect",
@@ -973,6 +979,11 @@ static clap_process_status gain_process(const clap_plugin_t *plugin,
 		return CLAP_PROCESS_ERROR;
 	}
 	p->process_count++;
+#if PWCLAP_PROCESS_ERROR_AFTER
+	if (p->process_count > PWCLAP_PROCESS_ERROR_AFTER) {
+		return CLAP_PROCESS_ERROR;
+	}
+#endif
 	if (p->process_count == 1) {
 		const clap_host_tail_t *tail =
 			(const clap_host_tail_t *)p->host->get_extension(p->host, CLAP_EXT_TAIL);
@@ -1183,8 +1194,26 @@ static const clap_plugin_factory_t gain_factory = {
 	.create_plugin = gain_create_plugin,
 };
 
+#if PWCLAP_ENTRY_TRACE
+static void gain_entry_trace(char marker) {
+	const char *path = getenv("PWCLAP_ENTRY_TRACE");
+	if (path == NULL || path[0] == '\0') {
+		return;
+	}
+	FILE *file = fopen(path, "a");
+	if (file == NULL) {
+		return;
+	}
+	fputc(marker, file);
+	fclose(file);
+}
+#endif
+
 static bool gain_entry_init(const char *plugin_path) {
 	(void)plugin_path;
+#if PWCLAP_ENTRY_TRACE
+	gain_entry_trace('I');
+#endif
 #if PWCLAP_BAD_ENTRY
 	return false;
 #else
@@ -1192,7 +1221,11 @@ static bool gain_entry_init(const char *plugin_path) {
 #endif
 }
 
-static void gain_entry_deinit(void) {}
+static void gain_entry_deinit(void) {
+#if PWCLAP_ENTRY_TRACE
+	gain_entry_trace('D');
+#endif
+}
 
 static const void *gain_entry_get_factory(const char *factory_id) {
 	return strcmp(factory_id, CLAP_PLUGIN_FACTORY_ID) == 0 ? &gain_factory : NULL;

@@ -47,9 +47,10 @@ func buildVST2Fixture(t *testing.T) string {
 
 func buildCLAPFixture(t *testing.T) string {
 	return buildNative(t, "cc",
-		"-I", filepath.Join("..", "..", "include"),
-		"-DPLUGWITH_PARAMS", "-DPLUGWITH_NOTE_PORTS",
-		filepath.Join("..", "..", "format", "clap", "testdata", "gain.c"))
+		"-I", filepath.Join("..", "..", "lib", "clap", "include"),
+		"-DPWCLAP_NO_STATE=1", "-DPWCLAP_NO_GUI=1", "-DPWCLAP_NO_TIMER=1",
+		filepath.Join("..", "..", "lib", "clap", "testdata", "gain.c"),
+		"-lm")
 }
 
 func buildVST3Fixture(t *testing.T) string {
@@ -182,8 +183,8 @@ func TestCLAPHostedProcessAndParameters(t *testing.T) {
 	if desc.Name != "Gain" || desc.Inputs != 2 || desc.Outputs != 2 {
 		t.Fatalf("description = %+v", desc)
 	}
-	if host.NumParams() != 2 {
-		t.Fatalf("NumParams = %d, want 2", host.NumParams())
+	if host.NumParams() != 10 {
+		t.Fatalf("NumParams = %d, want 10", host.NumParams())
 	}
 	if got := host.ParamInfo(0); got.Name != "Gain" || got.Value != 0.5 {
 		t.Fatalf("ParamInfo(0) = %+v", got)
@@ -213,14 +214,19 @@ func TestCLAPHostedProcessAndParameters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProcessFloat: %v", err)
 	}
-	if out[0][0] != 0 || out[1][63] != 163 {
-		t.Fatalf("output = %v/%v", out[0][0], out[1][63])
+	// Normalized 0.25 is -10 dB, which the fixture applies as a linear gain.
+	const linear = float32(0.31622776601683794)
+	if diff := out[0][0] - 0; diff < -1e-6 || diff > 1e-6 {
+		t.Fatalf("output[0][0] = %v, want 0", out[0][0])
+	}
+	if diff := out[1][63] - 163*linear; diff < -1e-4 || diff > 1e-4 {
+		t.Fatalf("output[1][63] = %v, want %v", out[1][63], 163*linear)
 	}
 	if got := host.ParamValue(0); got != 0.25 {
 		t.Errorf("processed ParamValue = %v, want 0.25", got)
 	}
-	if got := host.ParamDisplay(0); got != "-10.00" {
-		t.Errorf("ParamDisplay = %q, want -10.00", got)
+	if got := host.ParamDisplay(0); got != "-10.00 dB" {
+		t.Errorf("ParamDisplay = %q, want -10.00 dB", got)
 	}
 	if len(events) != 1 || events[0].Frame != 2 {
 		t.Errorf("events = %+v, want one MIDI event at frame 2", events)
