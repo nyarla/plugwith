@@ -45,6 +45,7 @@ Options for info and scan:
   -short             omit the parameter, program and capability lists
   -debug             print plugin dispatches and host callbacks
   -timeout <dur>     give up on a plugin after this duration (default 30s)
+                     0 disables the timeout
 
 CLAP plugins are recognized by their .clap extension and VST3 plugins by
 their .vst3 bundle or GetPluginFactory entry point. Scanning directories for

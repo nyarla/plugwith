@@ -197,7 +197,7 @@
 
 ### 1.6 優先順位
 
-1. **High の安全性・ハング**: `X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）、`X-14`（state の任意パス）、`X-02`（probe timeout）、`V2-11`（VST3 ラッパーの編集キュー）、`CL-06`（CLAP GUI ライフサイクル）。
+1. **High の安全性・ハング**: `X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）、`X-14`（state の任意パス）、`V2-11`（VST3 ラッパーの編集キュー）、`CL-06`（CLAP GUI ライフサイクル）。`X-02`（probe timeout）は対応済み。
 2. **形式パリティの中核**: `X-27`（`Hosted` の能力不足）、`V3-06`〜`V3-10`（VST3 の state / output changes / context / programs / bus）、`CL-11`〜`CL-16`（CLAP の state / latency / transport / double / requests / keep-loaded）、`V2-13`（VST2 の latency / tail）。
 3. **形式判定・scan・設定・state の整合性**: `X-01`、`X-03`〜`X-05`、`X-12`、`X-13`、`X-15`、`X-16`、`X-18`、`V3-02`、`V3-05`、`V3-12`、`CL-17`、`CL-18`。
 4. **リアルタイム性・トランスポート**: `X-06`、`X-07`、`V2-05`、`CL-13`、`V3-08`。
@@ -214,7 +214,7 @@
 - [x] **X-00** VST2 の `dlerror` 解放バグを `lib/vst2` の自前ローダで回避する（旧 `V2-01`）。
 - [x] **X-00b** VST2 の `Plugin.Close` リークと `effEditTop` の数値依存を解消する（旧 `V2-04`）。
 - [ ] **X-01** 形式判定を 1 箇所に集約する。現状も standalone / JACK / pluginhost の 3 実装があり、standalone は `.so` を VST3 優先、JACK / pluginhost は VST2 優先で判定する。
-- [ ] **X-02** probe のタイムアウトを子プロセス・孫プロセス・fd 3 まで含めて確実にする。
+- [x] **X-02** probe のタイムアウトを子プロセス・孫プロセス・fd 3 まで含めて確実にする。
 - [ ] **X-03** `scan` を VST3 / CLAP に拡張するか、少なくとも「探索対象外」を結果に明示する。
 - [ ] **X-04** `runInfo` / `runScan` のエラー件数、空行、`-short`、JSON 形状、不明 format を修正する。
 - [ ] **X-05** 存在しないディレクトリを渡しても、他のディレクトリの走査を継続できるようにする。
@@ -262,7 +262,7 @@
 #### 2.2.2 スタンドアロン CLI
 
 - [ ] **X-01** 拡張子のない `.so` を standalone では VST3、JACK / pluginhost では VST2 と判定する差を解消する。
-- [ ] **X-02** probe のハングを修正する。
+- [x] **X-02** probe のハングを修正する。
 - [ ] **X-03** VST2 以外の `scan` を実装するか、対象外を明示する。
 - [ ] **X-04** JSON / エラー表示を修正する。
 - [ ] **X-05** `scan` の存在しないディレクトリ処理を修正する。
@@ -408,7 +408,7 @@
 - [ ] **CL-09** CLAP の `info` を descriptor のみから拡張するか、その制限を明示する。`lib/clap.Module.Probe` はインスタンスを作って能力情報を返せるが、`format/clap.Probe` は `module.Plugins()` だけを使う。
 - [ ] **CL-01** NULL descriptor でクラッシュしないようにする。
 - [ ] **CL-12** latency / tail を `info` に表示する。
-- [ ] **X-02** probe のハングを修正する。
+- [x] **X-02** probe のハングを修正する。
 - [ ] **X-03** CLAP の `scan` を実装する、または「未対応」を明示する。
 - [ ] **X-04** JSON / エラー表示を修正する。
 - [ ] **X-12** `Probe` のパスを正規化する。
@@ -636,7 +636,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 - 影響: `plugwith info` と `plugwith-jack-client` で同じパスの扱いが変わる。誤ったローダで `dlopen` する可能性がある。
 - 対応案: `format.Detect` を 1 箇所に集約し、拡張子・バンドル構造・ELF シンボル・優先順位を共通化する。
 
-#### X-02 probe のタイムアウトが子プロセス・孫プロセス・fd 3 で破れる（High）
+#### X-02 probe のタイムアウトが子プロセス・孫プロセス・fd 3 で破れる（High・対応済み）
 
 - 根拠: `runtime/standalone/sandbox.go` の `probePlugin`。`exec.CommandContext` は子プロセスを kill するが、`cmd.WaitDelay` を設定していない。`cmd.Stdout` / `cmd.Stderr` は `os/exec` のパイプコピーを伴い、結果用 fd 3 は `io.Copy` で読んでいる。`runErr := cmd.Run()` の後に `<-readDone` で待つ。
 - 内容:
@@ -645,6 +645,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
   - `probeResultWriter` は fd 3 が使えない場合に stdout へフォールバックする。隠しコマンド `__probe` を直接実行した場合、プラグイン出力が JSON を壊し得る。
 - 影響: 壊れたプラグインの隔離という設計目的を満たせない。CI やユーザーのシェルがハングする。
 - 対応案: `Cmd.WaitDelay` を設定する。`SysProcAttr.Setpgid` とプロセスグループ kill を使う。fd 3 の読み取りに期限を付ける。隠しコマンドの stdout フォールバックを廃止するか、結果を一時ファイルに書く。
+- 対応: `probePlugin` は `Cmd.WaitDelay`、`Setpgid` による専用プロセスグループ、`killProbeProcess` によるグループ kill、fd 3 の読み取り期限を実装した。隠しコマンドは `PLUGWITH_PROBE_CHILD` がない場合にエラーとし、stdout へのフォールバックを廃止した。プロセス起動すらできない場合は in-process probe に戻さず失敗する。`-timeout 0` は無制限（usage / README に明記）。回帰テストは `runtime/standalone/sandbox_test.go`、`runtime/standalone/sandbox_script_test.go`、`runtime/standalone/probe_process_unix_test.go` と `runtime/standalone/testdata/hang.c`。
 
 #### X-03 `scan` が VST3 を黙って捨て、CLAP を実質走査しない（Medium）
 
@@ -1049,6 +1050,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 
 ### 3.4 完了済み（現行コードで確認）
 
+- **X-02**: `probePlugin` は専用プロセスグループの kill、`Cmd.WaitDelay`、fd 3 の読み取り期限、隠しコマンドの stdout フォールバック廃止を実装している。
 - **V2-01**: `lib/vst2/vst_linux.go` の `lastDLError` は `dlerror()` の戻り値を `free` しない。
 - **V2-02**: `format/vst2/preflight.go` は Linux でディレクトリを VST2 として許可しない。
 - **V2-03**: `lib/vst2/effect.go` は C 側のサイズ / オフセットを起動時に照合し、不一致なら `EffectHeader` を無効にする。32 ビット実機は未検証。
@@ -1059,7 +1061,6 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 ### 3.5 実装順序の提案
 
 1. **安全性・ハングの解消**
-   - `X-02`（probe timeout）
    - `X-14`（state の任意パス）
    - `X-17`（ラッパーのメインスレッド固定）
    - `X-21`（cgo export の panic）
