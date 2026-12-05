@@ -144,6 +144,7 @@
 - ラッパーの state は内部プラグインのパス・ID を含む。復元時はこのパス・ID を設定済みの値と照合し、一致しない state はパラメータも内部 chunk も適用せず拒否する。state からの内部プラグイン切り替えはできない。
 - VST3 / CLAP のプログラム一覧・切り替えは、ラッパーでは未対応。VST2 ホストにはプログラム数 0 として見える。
 - VST3 / CLAP のエディタで変更したパラメータは、VST2 / VST3 ホストへのオートメーション通知に反映されない。VST2 内部プラグインの変更は転送する。ホストからのパラメータ変更は内部プラグインへ渡る。
+- VST3 ラッパーは内部 VST2 の `Automate` を output parameter changes 用キューへ、`BeginEdit` / `EndEdit` / `UpdateDisplay` を controller の `IComponentHandler` 用キューへ分けて渡す。両キューは 4096 件のリングバッファで、あふれた新規イベントだけを捨てる（V2-11 対応）。
 - VST3 の MIDI CC は `IMidiMapping` が返すパラメータに変換し、マップされていない CC は破棄する。note expression / chord / scale など MIDI 1.0 に変換できないイベントは破棄する。
 - CLAP の入力は `clap_event_midi`（SysEx は `clap_event_midi_sysex`）固定。`clap_event_note` への変換は行わない。`CLAP_NOTE_DIALECT_CLAP` しか受け付けないプラグインにはノートが届かない。
 - CLAP の `clap.params` / `clap.state` / `clap.latency` / `clap.tail` は `lib/clap` に実装があるが、`format/clap` は state / latency / tail / double / transport を公開していない。CLI / JACK の state 永続化・レイテンシ補償も未実装。
@@ -193,12 +194,13 @@
 | ラッパーの state パラメータ数 | 65536 件 | 同上 |
 | ラッパーの state 文字列 | 1 MiB | 同上 |
 | ラッパーの MIDI イベント | 4096 件 | `runtime/vst2plugin/plugin.go`, `runtime/vst3plugin/bridge.go` |
-| VST3 ラッパーのパラメータ / プログラム / 保留編集 | 4096 件 | `runtime/vst3plugin/shim.cpp`, `runtime/vst3plugin/bridge.go` |
+| VST3 ラッパーのパラメータ / プログラム | 4096 件 | `runtime/vst3plugin/bridge.go` |
+| VST3 ラッパーの編集キュー（automation / control 各） | 4096 件 | `runtime/vst3plugin/edits.go` |
 | VST2 ラッパーの `effGetParamName` / `Display` / `Label` | 8 バイトで切り詰め | `runtime/vst2plugin/vst2defs.go` |
 
 ### 1.6 優先順位
 
-1. **High の安全性・ハング**: `V2-11`（VST3 ラッパーの編集キュー）、`CL-06`（CLAP GUI ライフサイクル）。`X-02`（probe timeout）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み。
+1. **High の安全性・ハング**: `CL-06`（CLAP GUI ライフサイクル）。`V2-11`（VST3 ラッパーの編集キュー）、`X-02`（probe timeout）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み。
 2. **形式パリティの中核**: `X-27`（`Hosted` の能力不足）、`V3-06`〜`V3-10`（VST3 の state / output changes / context / programs / bus）、`CL-11`〜`CL-16`（CLAP の state / latency / transport / double / requests / keep-loaded）、`V2-13`（VST2 の latency / tail）。
 3. **形式判定・scan・設定・state の整合性**: `X-01`、`X-03`〜`X-05`、`X-12`、`X-13`、`X-15`、`X-16`、`X-18`、`V3-02`、`V3-05`、`V3-12`、`CL-17`、`CL-18`。
 4. **リアルタイム性・トランスポート**: `X-06`、`X-07`、`V2-05`、`CL-13`、`V3-08`。
@@ -299,7 +301,7 @@
 
 #### 2.2.5 VST3 ラッパー（`plugwith-vst3`）
 
-- [ ] **V2-11** VST3 ラッパーの編集キューを発生源・用途別に分け、`beginEdit` / `endEdit` を捨てないようにする。
+- [x] **V2-11** VST3 ラッパーの編集キューを発生源・用途別に分け、`beginEdit` / `endEdit` を捨てないようにする。
 - [x] **X-14** state からの任意プラグイン再ロードを禁止する。一致しない state は丸ごと拒否する。
 - [ ] **X-15** state のパラメータ復元を ID 優先にする。
 - [ ] **X-16** state 形式の前方互換性と `HasInner` を修正する。
@@ -383,7 +385,7 @@
 - [x] **X-21** VST3 export の panic を recover する。
 - [ ] **X-25** 不明カテゴリを Effect にしない。
 - [ ] **X-26** `HasEditor` の意味を統一する。
-- [ ] **V2-11** 編集キューを用途別に分ける。
+- [x] **V2-11** 編集キューを用途別に分ける。
 - [ ] **V3-11** 内部 VST3 の restart flag をホストへ反映する。
 
 ### 2.4 CLAP
@@ -844,7 +846,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 - 対応:
   - `internal/panicguard` を追加した。`Value[T]` / `Void` が export 名・panic 値・スタックトレースを含むレポートを作り、`T` のゼロ値または void を返す。レポート自身の panic は握りつぶし、回復処理が再び cgo 境界を越えないようにした。
   - VST2 ラッパー: `plugwithVST2Main`、`goVST2Dispatch`、`goVST2ProcessFloat` / `ProcessDouble`、`goVST2SetParameter` / `GetParameter` をすべて `panicguard` 経由にした。回復ロジックは `dispatchWithRecovery` などの純 Go 関数に切り出し、テストから cgo なしで呼べるようにした。レポートは既存の `Plugin.reportError`（logger がなければ stderr）へ送る。
-  - VST3 ラッパー: 40 個の `goVST3*` export を `bridgeValue` / `bridgeVoid` / `panicguard.Value` で包んだ。レポータはブリッジの logger を捕捉し、panic 中にレジストリのロックを取り直さない。`goVST3ProcessFloat` / `ProcessDouble` は `defer b.mu.Unlock()` にして、panic 時にブリッジの mutex が残らないようにした。
+  - VST3 ラッパー: 41 個の `goVST3*` export を `bridgeValue` / `bridgeVoid` / `panicguard.Value` で包んだ。レポータはブリッジの logger を捕捉し、panic 中にレジストリのロックを取り直さない。`goVST3ProcessFloat` / `ProcessDouble` は `defer b.mu.Unlock()` にして、panic 時にブリッジの mutex が残らないようにした。
   - `lib/vst2.plugwithHostCallbackBridge` も `panicguard` と `log.Print` を使い、スタックトレースを残すようにした。
   - CLAP ラッパーは現行ツリーに存在しない。`lib/clap` のホストコールバックは C 実装で Go export を持たないため、cgo 境界の recover 対象はない。将来 CLAP ラッパーを追加する場合は `internal/panicguard` を使う。
 - 回帰テスト:
@@ -852,7 +854,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
   - `runtime/vst2plugin/panic_test.go` — dispatch / set / get / process の panic 回復、ログ内容、mutex の解放、nil プラグイン、logger 未設定時の stderr フォールバック。
   - `runtime/vst2plugin/export_guard_test.go` — `bridge.go` の全 `//export` が panic guard を呼ぶことを AST で検査する。
   - `runtime/vst3plugin/panic_test.go` — `bridgeValue` / `bridgeVoid` のゼロ値と、全 `Hosted` メソッド由来の panic 回復、`ProcessFloat` / `ProcessDouble` の mutex 解放、未知 ID・nil logger の扱い、同一ブリッジでの連続 panic。
-  - `runtime/vst3plugin/export_guard_test.go` — `bridge.go` の 40 個の `//export` が `bridgeValue` / `bridgeVoid` / `panicguard` を呼ぶことを AST で検査する。
+  - `runtime/vst3plugin/export_guard_test.go` — `bridge.go` の 41 個の `//export` が `bridgeValue` / `bridgeVoid` / `panicguard` を呼ぶことを AST で検査する。
   - `lib/vst2/export_guard_test.go` — `plugwithHostCallbackBridge` が `panicguard` を呼ぶことを AST で検査する。
 - 確認: `CGO_LDFLAGS=-L/lib go test ./... -count=1`、`go test -race ./internal/panicguard ./lib/vst2 ./runtime/vst2plugin ./runtime/vst3plugin`、`go build -buildmode=c-shared ./cmd/plugwith-vst2` / `./cmd/plugwith-vst3` が成功。
 
@@ -957,7 +959,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 - 影響: 内部プラグインは time info が利用可能と判断するが、外側ホストが提供しない場合は常に NULL を受け取る。テンポ同期やトランスポート表示が壊れる。
 - 対応案: 外側ホストの time info 対応を確認してから `TimeInfoFunc` を設定する。`receiveVstTimeInfo` も実際の提供状況に合わせる。
 
-#### V2-11 VST3 ラッパーのパラメータ編集キューを audio と UI が奪い合う（High）
+#### V2-11 VST3 ラッパーのパラメータ編集キューを audio と UI が奪い合う（High / 対応済み）
 
 - 根拠:
   - `runtime/vst3plugin/bridge.go` の `callbacks` は内部プラグインの `Automate` / `BeginEdit` / `EndEdit` / `UpdateDisplay` を 1 本の `edits` キューへ入れる。
@@ -967,6 +969,17 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 - 内容: component と controller が `IConnectionPoint` で接続されている場合、audio スレッドの `process` と GUI スレッドの `flushEdits` が同じキューを競合して取り出す。`process` 側が先に取ると `beginEdit` / `endEdit` / `updateDisplay` が捨てられ、`performEdit` が output parameter changes として出るか、GUI 側の `performEdit` として出るかがタイミング次第になる。
 - 影響: オートメーションのジェスチャー境界が失われる。ホストに通知されるパラメータ変更の経路が不安定になる。パラメータ変更の順序が保証されない。`takeEdit` の O(n²) コピーも編集が多い場合に audio スレッドを圧迫する。
 - 対応案: 編集イベントを発生源（component 用 / controller 用）と用途別に分ける。少なくとも `beginEdit` / `endEdit` は捨てず、どちらか一方の消費者に固定する。リングバッファで O(1) 取り出しにする。
+- 対応:
+  - `runtime/vst3plugin/edits.go` に、容量 4096 件の固定長リングバッファ `editQueue` を追加した。`push` / `pop` は O(1)、あふれた場合は既存のイベントを残して新規だけを捨て、破棄数を数える。取り出しは先頭のスロットをクリアして head を進めるだけで、旧実装の `copy` による O(n²) 消費をなくした。
+  - `Bridge` のキューを 2 本に分けた。`automationEdits` は `Automate` だけを受け取り、`Component::process` が `goVST3TakeAutomateEvent` で消費して `outputParameterChanges` へ積む。`controlEdits` は `BeginEdit` / `EndEdit` / `UpdateDisplay` だけを受け取り、`Controller::flushEdits` が `goVST3TakeControlEvent` で消費して `IComponentHandler` へ渡す。consumer は互いのキューを触らないため、process が gesture を奪って捨てる経路がなくなった。
+  - `Component::flushParameterEdits` は `outputParameterChanges == nullptr` のときキューを消費しない。旧実装はこの場合も全イベントを取り出して捨てていた。
+  - `Bridge.Close` と `SetState` は保留中の編集を破棄する。state 復元では照合に通った後、適用前に破棄するため、拒否された state は既存の保留イベントを変更しない。
+  - あふれはキューごとに最初の 1 回だけログへ出す。オーディオスレッドの通常経路ではロック 1 回とスロット書き込みだけで、ログ出力は行わない。
+- 回帰テスト:
+  - `runtime/vst3plugin/edits_test.go` — リングバッファの FIFO（wrap / 部分 wrap）、容量超過時の既存イベント保持と破棄数、reset、複数 producer と consumer の並行実行、Bridge の用途別ルーティング、automation と control が互いを消費しないこと、process を繰り返しても beginEdit / endEdit が残ること、キューごとの overflow ログが 1 回だけであること、Close / SetState の後始末、拒否された SetState が保留イベントを保持すること。
+  - `runtime/vst3plugin/edits_integration_test.go` — c-shared の `plugwith-vst3.so` を `lib/vst3` で実際にロードし、process ごとに beginEdit / automate / endEdit / updateDisplay を出す VST2 フィクスチャで、`OutputParameterChanges` が automate 1 件だけを含み、`TakeParameterChanges`（controller の performEdit）が空であることを 5 ブロックおよび 128 ブロックで確認する。
+  - `runtime/vst3plugin/panic_test.go` / `export_guard_test.go` — 新しい 2 つの export も panic guard を通り、export 数が 41 であることを確認する。
+- 確認: `CGO_LDFLAGS=-L/lib go test ./runtime/vst3plugin -count=1`、`go test -race ./runtime/vst3plugin -short -count=1`、`go test ./... -short -count=1` が成功。
 
 #### V2-12 VST2 ラッパーの `Resume` 失敗が外側ホストへ伝わらない（Medium）
 
@@ -1088,18 +1101,18 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 - **X-02**: `probePlugin` は専用プロセスグループの kill、`Cmd.WaitDelay`、fd 3 の読み取り期限、隠しコマンドの stdout フォールバック廃止を実装している。
 - **X-14**: `pluginhost.SelectionMatches` が state のプラグイン選択と設定を照合し、両ラッパーは一致しない state を丸ごと拒否する。state からの再ロード経路は削除した。
 - **X-17**: `runtime/pluginhost/mainthread.go` のプロセス共有メインスレッドが、内部 VST3 / CLAP の生成から破棄までの非オーディオ呼び出しを 1 本の OS スレッドへディスパッチする。`pluginhost` のネイティブテストと両ラッパーの c-shared 結合テストで、thread trace が全ライフサイクルで同じスレッドを示すことを確認した。
-- **X-21**: `internal/panicguard` が全 cgo export の panic をゼロ値へ変換し、export 名・panic 値・スタックトレースをログに残す。VST2 は main / dispatch / process / parameter、VST3 は全 40 export、`lib/vst2` は host callback を保護する。AST テストが export の取りこぼしを検出する。
+- **X-21**: `internal/panicguard` が全 cgo export の panic をゼロ値へ変換し、export 名・panic 値・スタックトレースをログに残す。VST2 は main / dispatch / process / parameter、VST3 は全 41 export、`lib/vst2` は host callback を保護する。AST テストが export の取りこぼしを検出する。
 - **V2-01**: `lib/vst2/vst_linux.go` の `lastDLError` は `dlerror()` の戻り値を `free` しない。
 - **V2-02**: `format/vst2/preflight.go` は Linux でディレクトリを VST2 として許可しない。
 - **V2-03**: `lib/vst2/effect.go` は C 側のサイズ / オフセットを起動時に照合し、不一致なら `EffectHeader` を無効にする。32 ビット実機は未検証。
 - **V2-04**: `lib/vst2.Plugin.Close` は `unregisterCallback(unsafe.Pointer(p.p))` で正しいキーを削除し、`PlugEditTop` を公開している。
 - **V2-06**: `lib/vst2.Plugin` の `Dispatch` と `ProcessFloat` / `ProcessDouble` は同じ mutex で直列化される。
+- **V2-11**: `runtime/vst3plugin` は automation（output parameter changes 用）と control（`IComponentHandler` 用）の 2 本のリングバッファを持ち、`process` が `beginEdit` / `endEdit` / `updateDisplay` を消費しない。
 - **CL-04**: `format/clap.Open` は `infoFromInstance` で Inputs / Outputs / MIDI / NumParams / HasEditor を埋める。
 
 ### 3.5 実装順序の提案
 
-1. **安全性・ハングの解消**（`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み）
-   - `V2-11`（VST3 ラッパーの編集キュー）
+1. **安全性・ハングの解消**（`V2-11`（VST3 ラッパーの編集キュー）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み）
    - `CL-06`（CLAP GUI ライフサイクル）
 2. **形式パリティの中核**
    - `X-27`（`Hosted` の拡張）

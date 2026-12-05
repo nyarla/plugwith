@@ -67,19 +67,6 @@ var bridgeRegistry = struct {
 	items: make(map[uint64]*Bridge),
 }
 
-type editEvent struct {
-	kind  int32
-	param int32
-	value float32
-}
-
-const (
-	editAutomate int32 = iota + 1
-	editBeginEdit
-	editEndEdit
-	editUpdateDisplay
-)
-
 // Bridge is one wrapped plugin instance. A VST3 component and its edit
 // controller share a Bridge after the host connects their IConnectionPoints.
 type Bridge struct {
@@ -88,7 +75,7 @@ type Bridge struct {
 	debug  bool
 
 	mu          sync.Mutex
-	editMu      sync.Mutex
+	resizeMu    sync.Mutex
 	cfg         config
 	host        pluginhost.Hosted
 	initialized bool
@@ -105,7 +92,14 @@ type Bridge struct {
 	pendingResize bool
 	resizeWidth   int
 	resizeHeight  int
-	edits         []editEvent
+
+	// The inner plugin raises automation and gesture notifications from
+	// both the audio thread and the editor thread. Keep them separate so a
+	// process call can not consume (and drop) a beginEdit/endEdit pair that
+	// belongs to the controller, and a controller flush can not consume the
+	// automation that has to be returned as output parameter changes.
+	automationEdits editQueue
+	controlEdits    editQueue
 }
 
 func newBridge() uint64 {
@@ -220,16 +214,16 @@ func (b *Bridge) debugf(format string, args ...any) {
 func (b *Bridge) callbacks() pluginhost.Callbacks {
 	return pluginhost.Callbacks{
 		Automate: func(index int32, value float32) {
-			b.queueEdit(editAutomate, index, value)
+			b.queueAutomationEdit(index, value)
 		},
 		BeginEdit: func(index int32) {
-			b.queueEdit(editBeginEdit, index, 0)
+			b.queueControlEdit(editBeginEdit, index, 0)
 		},
 		EndEdit: func(index int32) {
-			b.queueEdit(editEndEdit, index, 0)
+			b.queueControlEdit(editEndEdit, index, 0)
 		},
 		UpdateDisplay: func() {
-			b.queueEdit(editUpdateDisplay, 0, 0)
+			b.queueControlEdit(editUpdateDisplay, 0, 0)
 		},
 		SizeWindow: func(width, height int) {
 			b.queueResize(width, height)
@@ -273,41 +267,48 @@ func (b *Bridge) ensureHostLocked() {
 	}
 }
 
-func (b *Bridge) queueEdit(kind, param int32, value float32) {
-	b.editMu.Lock()
-	defer b.editMu.Unlock()
-	if len(b.edits) > 4096 {
-		return
+// queueAutomationEdit records a value change. Automations always take the
+// audio path so they reach the host as output parameter changes even when no
+// editor (and therefore no controller flush timer) is active.
+func (b *Bridge) queueAutomationEdit(param int32, value float32) {
+	_, firstDrop := b.automationEdits.push(editEvent{kind: editAutomate, param: param, value: value})
+	if firstDrop && b.logger != nil {
+		b.logger.Printf("parameter automation queue overflow; dropping new events")
 	}
-	b.edits = append(b.edits, editEvent{kind: kind, param: param, value: value})
+}
+
+// queueControlEdit records a gesture or display notification. These events
+// are only consumed by the controller and are never drained by the audio
+// thread.
+func (b *Bridge) queueControlEdit(kind, param int32, value float32) {
+	_, firstDrop := b.controlEdits.push(editEvent{kind: kind, param: param, value: value})
+	if firstDrop && b.logger != nil {
+		b.logger.Printf("parameter control queue overflow; dropping new events")
+	}
+}
+
+func (b *Bridge) takeAutomationEdit() (editEvent, bool) {
+	return b.automationEdits.pop()
+}
+
+func (b *Bridge) takeControlEdit() (editEvent, bool) {
+	return b.controlEdits.pop()
 }
 
 func (b *Bridge) queueResize(width, height int) {
 	if width <= 0 || height <= 0 {
 		return
 	}
-	b.editMu.Lock()
-	defer b.editMu.Unlock()
+	b.resizeMu.Lock()
+	defer b.resizeMu.Unlock()
 	b.pendingResize = true
 	b.resizeWidth = width
 	b.resizeHeight = height
 }
 
-func (b *Bridge) takeEdit() (editEvent, bool) {
-	b.editMu.Lock()
-	defer b.editMu.Unlock()
-	if len(b.edits) == 0 {
-		return editEvent{}, false
-	}
-	event := b.edits[0]
-	copy(b.edits, b.edits[1:])
-	b.edits = b.edits[:len(b.edits)-1]
-	return event, true
-}
-
 func (b *Bridge) takeResize() (int, int, bool) {
-	b.editMu.Lock()
-	defer b.editMu.Unlock()
+	b.resizeMu.Lock()
+	defer b.resizeMu.Unlock()
 	if !b.pendingResize {
 		return 0, 0, false
 	}
@@ -329,6 +330,8 @@ func (b *Bridge) Initialize() bool {
 func (b *Bridge) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.automationEdits.reset()
+	b.controlEdits.reset()
 	if b.host == nil {
 		return
 	}
@@ -641,6 +644,11 @@ func (b *Bridge) SetState(data []byte) bool {
 	if !b.acceptStateSelection(state.Config) {
 		return false
 	}
+	// Pending edits belong to the state that is being replaced. Clear them
+	// before applying the new one so the host does not receive a stale
+	// gesture or automation value afterwards.
+	b.automationEdits.reset()
+	b.controlEdits.reset()
 	// Only the display metadata follows the state: it is written back by a
 	// later GetState. The class information the host already queried stays as
 	// it is, and the plugin selection never changes.
@@ -1434,19 +1442,55 @@ func goVST3OutputEvent(id C.uint64_t, index C.int32_t, frame *C.uint32_t, buffer
 	})
 }
 
-//export goVST3TakeEditEvent
-func goVST3TakeEditEvent(id C.uint64_t, kind, param *C.int32_t, value *C.float) C.int {
-	return bridgeValue(uint64(id), "goVST3TakeEditEvent", func(b *Bridge) C.int {
-		if kind == nil || param == nil || value == nil {
+// takeAutomateEvent is the testable core of goVST3TakeAutomateEvent. It
+// returns the oldest automation edit, if any.
+func takeAutomateEvent(b *Bridge) (param int32, value float32, ok bool) {
+	event, ok := b.takeAutomationEdit()
+	if !ok {
+		return 0, 0, false
+	}
+	return event.param, event.value, true
+}
+
+// takeControlEvent is the testable core of goVST3TakeControlEvent. It returns
+// the oldest controller notification, if any.
+func takeControlEvent(b *Bridge) (kind, param int32, value float32, ok bool) {
+	event, ok := b.takeControlEdit()
+	if !ok {
+		return 0, 0, 0, false
+	}
+	return event.kind, event.param, event.value, true
+}
+
+//export goVST3TakeAutomateEvent
+func goVST3TakeAutomateEvent(id C.uint64_t, param *C.int32_t, value *C.float) C.int {
+	return bridgeValue(uint64(id), "goVST3TakeAutomateEvent", func(b *Bridge) C.int {
+		if param == nil || value == nil {
 			return 0
 		}
-		event, ok := b.takeEdit()
+		eventParam, eventValue, ok := takeAutomateEvent(b)
 		if !ok {
 			return 0
 		}
-		*kind = C.int32_t(event.kind)
-		*param = C.int32_t(event.param)
-		*value = C.float(event.value)
+		*param = C.int32_t(eventParam)
+		*value = C.float(eventValue)
+		return 1
+	})
+}
+
+//export goVST3TakeControlEvent
+func goVST3TakeControlEvent(id C.uint64_t, kind, param *C.int32_t, value *C.float) C.int {
+	return bridgeValue(uint64(id), "goVST3TakeControlEvent", func(b *Bridge) C.int {
+		if kind == nil || param == nil || value == nil {
+			return 0
+		}
+		eventKind, eventParam, eventValue, ok := takeControlEvent(b)
+		if !ok {
+			return 0
+		}
+		*kind = C.int32_t(eventKind)
+		*param = C.int32_t(eventParam)
+		*value = C.float(eventValue)
 		return 1
 	})
 }

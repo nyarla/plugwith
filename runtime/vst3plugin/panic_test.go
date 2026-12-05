@@ -617,14 +617,26 @@ func TestVST3ExportsWithoutANativePanicPath(t *testing.T) {
 		}
 	})
 
-	t.Run("TakeEditEvent", func(t *testing.T) {
+	t.Run("TakeAutomateEvent", func(t *testing.T) {
 		b, _, _ := newPanicBridge(t)
-		b.queueEdit(editAutomate, 2, 0.25)
-		event, ok := b.takeEdit()
+		b.queueAutomationEdit(2, 0.25)
+		event, ok := b.takeAutomationEdit()
 		if !ok {
-			t.Fatal("takeEdit returned no event")
+			t.Fatal("takeAutomationEdit returned no event")
 		}
 		if event.kind != editAutomate || event.param != 2 || event.value != 0.25 {
+			t.Fatalf("edit = %+v", event)
+		}
+	})
+
+	t.Run("TakeControlEvent", func(t *testing.T) {
+		b, _, _ := newPanicBridge(t)
+		b.queueControlEdit(editBeginEdit, 2, 0)
+		event, ok := b.takeControlEdit()
+		if !ok {
+			t.Fatal("takeControlEdit returned no event")
+		}
+		if event.kind != editBeginEdit || event.param != 2 {
 			t.Fatalf("edit = %+v", event)
 		}
 	})

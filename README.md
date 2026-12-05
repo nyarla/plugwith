@@ -453,6 +453,9 @@ bus として見えます。
 pressure / MIDI CC / SysEx は内部プラグインの MIDI 入力へ変換し、内部
 プラグインの MIDI 出力は VST3 の event に戻します。VST2 内部プラグインの
 オートメーションは VST3 のパラメータ変更としてホストへ通知します。
+`beginEdit` / `endEdit` / `updateDisplay` は `IComponentHandler` の gesture
+通知として別経路で渡し、オーディオスレッドの process が消費することは
+ありません。
 
 パラメータは VST3 の ParamID として 0 から始まるインデックスを公開し、
 `IEditController` の表示文字列・ステップ数・オートメーション可否を内部
