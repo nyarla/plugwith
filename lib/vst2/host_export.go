@@ -6,8 +6,11 @@ package vst2
 import "C"
 
 import (
+	"log"
 	"sync"
 	"unsafe"
+
+	"github.com/nyarla/plugwith/internal/panicguard"
 )
 
 const (
@@ -28,26 +31,24 @@ var callbacks = struct {
 }
 
 //export plugwithHostCallbackBridge
-func plugwithHostCallbackBridge(plugin *C.CPlugin, opcode int32, index int32, value int64, ptr unsafe.Pointer, opt float32) (result int64) {
+func plugwithHostCallbackBridge(plugin *C.CPlugin, opcode int32, index int32, value int64, ptr unsafe.Pointer, opt float32) int64 {
 	// A panic must never cross the cgo boundary. A misbehaving host callback
 	// is reported as "not supported" instead of aborting the process.
-	defer func() {
-		if recover() != nil {
-			result = 0
+	return panicguard.Value("plugwithHostCallbackBridge", func(message string) {
+		log.Print(message)
+	}, func() int64 {
+		key := unsafe.Pointer(plugin)
+		callbacks.RLock()
+		callback, ok := callbacks.mapping[key]
+		callbacks.RUnlock()
+		if !ok || callback == nil {
+			if HostOpcode(opcode) == HostVersion {
+				return hostVersion
+			}
+			return 0
 		}
-	}()
-
-	key := unsafe.Pointer(plugin)
-	callbacks.RLock()
-	callback, ok := callbacks.mapping[key]
-	callbacks.RUnlock()
-	if !ok || callback == nil {
-		if HostOpcode(opcode) == HostVersion {
-			return hostVersion
-		}
-		return 0
-	}
-	return callback(HostOpcode(opcode), index, value, ptr, opt)
+		return callback(HostOpcode(opcode), index, value, ptr, opt)
+	})
 }
 
 func registerCallback(plugin unsafe.Pointer, callback HostCallbackFunc) {

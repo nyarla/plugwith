@@ -12,6 +12,8 @@ import "C"
 import (
 	"sync"
 	"unsafe"
+
+	"github.com/nyarla/plugwith/internal/panicguard"
 )
 
 var pluginMap sync.Map
@@ -71,15 +73,66 @@ func goBytes(ptr unsafe.Pointer, size int) []byte {
 	return C.GoBytes(ptr, C.int(size))
 }
 
-//export plugwithVST2Main
-func plugwithVST2Main(audioMaster unsafe.Pointer) (effect unsafe.Pointer) {
-	defer func() {
-		if recover() != nil {
-			effect = nil
+// reportExportPanic writes a recovered panic to the wrapper log. It does not
+// call back into the plugin or take any plugin lock: the panic may have left
+// code holding one, and the report must still be delivered.
+func reportExportPanic() panicguard.Report {
+	return func(message string) {
+		newLogger().Printf("%s", message)
+	}
+}
+
+func pluginPanicReport(plugin *Plugin) panicguard.Report {
+	if plugin == nil {
+		return reportExportPanic()
+	}
+	return func(message string) {
+		if plugin.logger == nil {
+			newLogger().Printf("%s", message)
+			return
 		}
-	}()
-	pointer := createPlugin(uintptr(audioMaster))
-	return pointer
+		plugin.reportError("%s", message)
+	}
+}
+
+//export plugwithVST2Main
+func plugwithVST2Main(audioMaster unsafe.Pointer) unsafe.Pointer {
+	return panicguard.Value("plugwithVST2Main", reportExportPanic(), func() unsafe.Pointer {
+		return createPlugin(uintptr(audioMaster))
+	})
+}
+
+// dispatchWithRecovery is the testable core of goVST2Dispatch. Keeping the
+// panic guard here means the cgo export is only pointer bookkeeping and the
+// recovery path can be exercised without cgo in tests.
+func dispatchWithRecovery(plugin *Plugin, opcode, index int32, value int64, ptr unsafe.Pointer, opt float32) int64 {
+	return panicguard.Value("goVST2Dispatch", pluginPanicReport(plugin), func() int64 {
+		return plugin.dispatch(opcode, index, value, ptr, opt)
+	})
+}
+
+func processFloatWithRecovery(plugin *Plugin, inputs, outputs unsafe.Pointer, frames int) {
+	panicguard.Void("goVST2ProcessFloat", pluginPanicReport(plugin), func() {
+		plugin.processFloatRaw(inputs, outputs, frames)
+	})
+}
+
+func processDoubleWithRecovery(plugin *Plugin, inputs, outputs unsafe.Pointer, frames int) {
+	panicguard.Void("goVST2ProcessDouble", pluginPanicReport(plugin), func() {
+		plugin.processDoubleRaw(inputs, outputs, frames)
+	})
+}
+
+func setParameterWithRecovery(plugin *Plugin, index int32, value float32) {
+	panicguard.Void("goVST2SetParameter", pluginPanicReport(plugin), func() {
+		plugin.setParam(index, value)
+	})
+}
+
+func getParameterWithRecovery(plugin *Plugin, index int32) float32 {
+	return panicguard.Value("goVST2GetParameter", pluginPanicReport(plugin), func() float32 {
+		return plugin.getParam(index)
+	})
 }
 
 //export goVST2Dispatch
@@ -88,7 +141,7 @@ func goVST2Dispatch(effect *C.AEffect, opcode C.int32_t, index C.int32_t, value 
 	if plugin == nil {
 		return 0
 	}
-	return C.int64_t(plugin.dispatch(int32(opcode), int32(index), int64(value), ptr, float32(opt)))
+	return C.int64_t(dispatchWithRecovery(plugin, int32(opcode), int32(index), int64(value), ptr, float32(opt)))
 }
 
 //export goVST2ProcessFloat
@@ -97,12 +150,7 @@ func goVST2ProcessFloat(effect *C.AEffect, inputs **C.float, outputs **C.float, 
 	if plugin == nil {
 		return
 	}
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			plugin.reportError("panic in float processing: %v", recovered)
-		}
-	}()
-	plugin.processFloatPointers(inputs, outputs, int(frames))
+	processFloatWithRecovery(plugin, unsafe.Pointer(inputs), unsafe.Pointer(outputs), int(frames))
 }
 
 //export goVST2ProcessDouble
@@ -111,12 +159,7 @@ func goVST2ProcessDouble(effect *C.AEffect, inputs **C.double, outputs **C.doubl
 	if plugin == nil {
 		return
 	}
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			plugin.reportError("panic in double processing: %v", recovered)
-		}
-	}()
-	plugin.processDoublePointers(inputs, outputs, int(frames))
+	processDoubleWithRecovery(plugin, unsafe.Pointer(inputs), unsafe.Pointer(outputs), int(frames))
 }
 
 //export goVST2SetParameter
@@ -125,7 +168,7 @@ func goVST2SetParameter(effect *C.AEffect, index C.int32_t, parameter C.float) {
 	if plugin == nil {
 		return
 	}
-	plugin.setParam(int32(index), float32(parameter))
+	setParameterWithRecovery(plugin, int32(index), float32(parameter))
 }
 
 //export goVST2GetParameter
@@ -134,5 +177,5 @@ func goVST2GetParameter(effect *C.AEffect, index C.int32_t) C.float {
 	if plugin == nil {
 		return 0
 	}
-	return C.float(plugin.getParam(int32(index)))
+	return C.float(getParameterWithRecovery(plugin, int32(index)))
 }
