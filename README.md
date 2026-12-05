@@ -716,7 +716,9 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   `effMainsChanged` / `effEditOpen` / `effClose` をどの OS スレッドから
   呼んでも、内部プラグインの生成から破棄までは同じスレッドで実行されます。
   オーディオ処理だけは VST2 ホストのオーディオスレッドで行います。
-  この専用スレッドは DAW 自身の GUI スレッドとは別物です。
+  この専用スレッドは DAW 自身の GUI スレッドとは別物です。内部 VST3 /
+  CLAP から VST2 ホストへの `audioMaster` 相当のコールバックも、この
+  専用スレッドから発行されます。
 - `plugwith-vst3` の VST3 / CLAP state は完全には保存されません。VST2 内部
   プラグインの chunk は保存しますが、VST3 / CLAP は正規化パラメータ値だけ
   を復元します。

@@ -230,7 +230,7 @@
 - [x] **X-14** state chunk からの任意プラグイン・パスの再ロードを禁止し、設定済みパス / ID との照合を必須にする。state に記録された選択が設定と一致しない場合は、パラメータも内部 chunk も含めて state 全体を拒否する。
 - [ ] **X-15** state のパラメータ復元を index 優先から ID 優先（VST2 は index）に変更する。
 - [ ] **X-16** state 形式に前方互換性とチェックサムを追加し、`HasInner` の意味を実際の chunk の有無に合わせる。
-- [x] **X-17** ラッパーの内部 VST3 / CLAP のインスタンス生成から破棄までを 1 本の OS スレッドに固定する。`runtime/pluginhost` の共通メインスレッドが全 `Hosted` 呼び出しをディスパッチする。
+- [x] **X-17** ラッパーの内部 VST3 / CLAP のインスタンス生成から破棄までを 1 本の OS スレッドに固定する。`runtime/pluginhost` の共通メインスレッドがオーディオ処理以外の全 `Hosted` 呼び出しをディスパッチする。
 - [ ] **X-18** sidecar 設定を環境変数でプラグインを指定した場合にも読み、フィールド単位でマージする。
 - [ ] **X-19** ラッパー内の CLAP / VST3 エディタに XEmbed の `EMBEDDED_NOTIFY`、子ウィンドウ map、フォーカス処理を追加する。
 - [ ] **X-20** エディタの有無に関係なく、CLAP / VST3 の main-thread 要求と timer を処理するサービスを設ける。
@@ -802,6 +802,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
   - 実行器はプロセス共有なので、同じラッパー内の複数インスタンス、factory probe の template インスタンス、VST3 と CLAP の混在も同じメインスレッドを見る。タスクの panic は境界で捕捉してログに残し、実行器は継続する。
 - 回帰テスト:
   - `runtime/pluginhost/mainthread_test.go` — 同一 OS スレッド、直列化、panic 回復、再入 inline、停止後の拒否。
+  - `runtime/pluginhost/mainthread_dispatch_test.go` — `Hosted` の全メソッドがメインスレッドへディスパッチされ、`ProcessFloat` / `ProcessDouble` だけが呼び出し元のオーディオスレッドに残ること、inner の panic がエラーとして返り実行器が継続すること、nil 実行器では inline 実行されることを検証する。
   - `runtime/pluginhost/mainthread_native_test.go` — 実 CLAP / VST3 フィクスチャの thread trace で create / init / activate / deactivate / destroy が同一スレッド、process / start_processing がオーディオスレッドであることを確認する。VST3 と CLAP が同じメインスレッドを共有することも確認する。
   - `runtime/vst2plugin/mainthread_integration_test.go` — `plugwith-vst2` の c-shared を実際にロードし、内部 CLAP のライフサイクルが 1 本のスレッドに固定されることを確認する。
   - `runtime/vst3plugin/mainthread_integration_test.go` — `plugwith-vst3` の c-shared を実際にロードし、factory probe の template インスタンスを含めて内部 VST3 のライフサイクルが 1 本のスレッドに固定されることを確認する。
