@@ -1,32 +1,21 @@
 package clap
 
-import "github.com/nyarla/plugwith/host"
+import (
+	"github.com/nyarla/plugwith/host"
+	core "github.com/nyarla/plugwith/lib/clap"
+)
 
-// kindOf classifies a plugin from its descriptor features.
-//
-// CLAP has no direct equivalent of the VST2 plugin category. The standard
-// feature keywords are documented in clap/plugin-features.h; the first
-// matching rule wins, because descriptors often list a category and a
-// sub-category together.
-func kindOf(features []string) host.Kind {
-	has := func(name string) bool {
-		for _, feature := range features {
-			if feature == name {
-				return true
-			}
-		}
-		return false
-	}
-
-	switch {
-	case has("instrument"):
+// hostKindOf converts a lib/clap.Kind to the format-independent host.Kind.
+func hostKindOf(kind core.Kind) host.Kind {
+	switch kind {
+	case core.KindInstrument:
 		return host.KindInstrument
-	case has("note-detector"), has("analyzer"):
-		return host.KindAnalysis
-	case has("mastering"):
-		return host.KindMastering
-	case has("audio-effect"), has("note-effect"):
+	case core.KindEffect:
 		return host.KindEffect
+	case core.KindAnalysis:
+		return host.KindAnalysis
+	case core.KindMastering:
+		return host.KindMastering
 	default:
 		return host.KindUnknown
 	}

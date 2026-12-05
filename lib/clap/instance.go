@@ -107,22 +107,19 @@ type Instance struct {
 	context     ProcessContext
 }
 
-// openInstance loads one reference of the library and creates the selected
-// plugin.
-func openInstance(path, modulePath string, info Info, opts OpenOptions, keepLoaded bool, debug func(string)) (*Instance, error) {
+// openInstance creates the selected plugin using a retained module entry. The
+// caller owns one reference for the instance; openInstance releases it again
+// if creation fails.
+func openInstance(path, modulePath string, info Info, opts OpenOptions, entry *moduleEntry, debug func(string)) (*Instance, error) {
 	opts = opts.withDefaults()
-	entry, err := openModuleEntry(modulePath, keepLoaded, debug)
-	if err != nil {
-		return nil, withPath(err, path, "open instance")
-	}
 	factory, err := entry.factory()
 	if err != nil {
-		entry.close()
+		entry.release()
 		return nil, err
 	}
 	host := C.pwclap_host_new()
 	if host == nil {
-		entry.close()
+		entry.release()
 		return nil, &Error{Path: path, Op: "open instance", Message: "cannot allocate the CLAP host"}
 	}
 	cid := cString(info.ID)
@@ -130,13 +127,13 @@ func openInstance(path, modulePath string, info Info, opts OpenOptions, keepLoad
 	plugin := C.pwclap_factory_create_plugin(factory, C.pwclap_host_iface(host), cid)
 	if plugin == nil {
 		C.pwclap_host_free(host)
-		entry.close()
+		entry.release()
 		return nil, &Error{Path: path, Op: "create plugin", Message: fmt.Sprintf("plugin factory could not create %s", info.ID), Kind: ErrPluginNotFound}
 	}
 	if !cBool(C.pwclap_plugin_init(plugin)) {
 		C.pwclap_plugin_destroy(plugin)
 		C.pwclap_host_free(host)
-		entry.close()
+		entry.release()
 		return nil, &Error{Path: path, Op: "init plugin", Message: fmt.Sprintf("plugin %s failed to initialize", info.ID)}
 	}
 	inst := &Instance{
@@ -796,7 +793,7 @@ func (i *Instance) Close() error {
 		i.host = nil
 	}
 	if i.entry != nil {
-		i.entry.close()
+		i.entry.release()
 		i.entry = nil
 	}
 	return nil

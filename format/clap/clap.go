@@ -1,25 +1,25 @@
 // Package clap implements the host side of the CLAP (CLever Audio Plugin)
-// interface.
+// interface on top of the project-local github.com/nyarla/plugwith/lib/clap
+// library.
 //
 // The package loads .clap shared libraries, enumerates and inspects the
 // plugins they provide, and runs one plugin instance for audio processing.
 // The clap.gui extension is exposed through the GUI methods of Instance, but
 // the host does not create a window: gui/x11 does that. The host also provides
 // clap.timer-support, which JUCE and DPF use to drive their GUI event loops,
-// and clap.thread-check. Parameter/state/latency host callbacks are accepted
-// for compatibility, but their host-side features are intentionally out of
-// scope for now.
+// and clap.thread-check.
 //
-// The CLAP headers are vendored under include/clap at the repository root
-// (MIT, see include/clap/LICENSE) and reached through a small set of C shims
-// in shim.h and shim.c. CLAP has no linkable library, so the only runtime
-// dependency is libdl.
+// The package is a compatibility adapter. lib/clap owns the C bridge, the
+// vendored CLAP headers, module loading, instance lifetime, event conversion,
+// parameters and the GUI calls. This package keeps the public API and JSON
+// field names that runtime/jack, runtime/pluginhost, runtime/standalone,
+// gui/x11 and the CLI already use, and converts between that vocabulary and
+// lib/clap. It contains no cgo code and no C sources of its own.
 package clap
 
-/*
-#cgo CFLAGS: -I${SRCDIR}/../../include
-#cgo LDFLAGS: -ldl
+import (
+	core "github.com/nyarla/plugwith/lib/clap"
+)
 
-#include "shim.h"
-*/
-import "C"
+// Format is the name used for CLAP plugins in reports.
+const Format = core.Format

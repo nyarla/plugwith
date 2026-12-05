@@ -8,8 +8,8 @@
 // The package is deliberately independent of the rest of plugwith. It does not
 // import format/clap, runtime/pluginhost, host or any other project package,
 // and it vendors the CLAP headers it needs under include/ (MIT, see
-// include/clap/LICENSE). format/clap remains the older adapter and is not
-// changed by this package; a migration can replace it later.
+// include/clap/LICENSE). format/clap is a compatibility adapter over this
+// package: it owns no cgo code or CLAP C sources of its own.
 //
 // The host extensions implemented here are clap.audio-ports, clap.note-ports,
 // clap.params, clap.state, clap.gui, clap.latency, clap.tail,
@@ -31,11 +31,12 @@
 //
 // # Lifetime
 //
-// Module is a loaded .clap library and a snapshot of its descriptors. Each
-// Instance opened through a Module loads and initializes the library for its
-// own lifetime, so closing a Module never invalidates an Instance. Instance
-// and Module Close are idempotent, and methods after Close return ErrClosed or
-// zero values.
+// Module is a loaded .clap library and a snapshot of its descriptors. An
+// Instance opened through a Module shares the module's initialized clap_entry
+// and takes its own reference to it, so closing a Module never invalidates an
+// Instance; the entry is deinitialized only after the module and every
+// instance have been closed. Instance and Module Close are idempotent, and
+// methods after Close return ErrClosed or zero values.
 //
 // # Platform
 //

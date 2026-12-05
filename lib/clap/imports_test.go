@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// TestNoProjectImports keeps lib/clap independent of the rest of plugwith. A
-// future migration can import this package from format/clap, runtime/jack and
-// runtime/pluginhost without creating a cycle or pulling in project packages.
+// TestNoProjectImports keeps lib/clap independent of the rest of plugwith.
+// format/clap, runtime/jack and runtime/pluginhost import this package; an
+// import back into any project package would create a cycle.
 func TestNoProjectImports(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping go list in short mode")

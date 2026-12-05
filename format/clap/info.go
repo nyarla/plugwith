@@ -2,16 +2,11 @@ package clap
 
 import (
 	"errors"
-	"fmt"
-	"path/filepath"
 	"runtime"
 
 	"github.com/nyarla/plugwith/host"
+	core "github.com/nyarla/plugwith/lib/clap"
 )
-
-// maxPlugins bounds the enumeration of a bundled library. It protects the
-// host from a factory that reports a nonsensical plugin count.
-const maxPlugins = 4096
 
 // Options controls how a CLAP plugin is probed.
 type Options struct {
@@ -57,12 +52,17 @@ type Info struct {
 	// The fields below are only known after the plugin is opened with
 	// Open; Probe leaves them nil. A nil pointer means the host does not
 	// know the value.
-	Inputs             *int `json:"inputs,omitempty"`
-	Outputs            *int `json:"outputs,omitempty"`
+	Inputs  *int `json:"inputs,omitempty"`
+	Outputs *int `json:"outputs,omitempty"`
+	// MIDIInputChannels and MIDIOutputChannels are the number of CLAP note
+	// ports, not MIDI channels: CLAP note ports are not channelized. The
+	// names are kept for compatibility with the VST2/VST3 Info shape.
 	MIDIInputChannels  *int `json:"midiInputChannels,omitempty"`
 	MIDIOutputChannels *int `json:"midiOutputChannels,omitempty"`
-	NumParams          *int `json:"numParams,omitempty"`
-	NumPrograms        *int `json:"numPrograms,omitempty"`
+	// NumParams is the clap.params count. NumPrograms is always nil because
+	// CLAP has no program list concept.
+	NumParams   *int `json:"numParams,omitempty"`
+	NumPrograms *int `json:"numPrograms,omitempty"`
 	// HasEditor is filled by Open; Probe cannot know it without creating an
 	// instance.
 	HasEditor bool `json:"hasEditor"`
@@ -72,104 +72,82 @@ type Info struct {
 
 // Probe loads the CLAP plugin library at path and returns the plugins it
 // provides. The library is unloaded before Probe returns.
+//
+// Probe reads descriptors only and does not create plugin instances. The
+// capability fields of Info (channel counts, parameter count and editor
+// availability) are therefore nil or false. Use Open to fill them.
 func Probe(path string) ([]Info, error) {
 	return ProbeWith(path, Options{})
 }
 
 // ProbeWith is Probe with explicit options.
 func ProbeWith(path string, opts Options) ([]Info, error) {
-	if err := Preflight(path); err != nil {
-		return nil, err
-	}
-
 	// CLAP calls plugins from the main thread. Pinning the probe to one OS
 	// thread keeps plugins that assert on the calling thread happy.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	debug := func(format string, args ...any) {
-		if opts.Debug != nil {
-			opts.Debug(fmt.Sprintf(format, args...))
-		}
-	}
-
-	e, err := openEntry(path)
+	module, err := core.Open(path, core.Options{Debug: opts.Debug})
 	if err != nil {
 		return nil, err
 	}
-	defer e.close()
+	defer module.Close()
 
-	debug("clap entry: %s (CLAP %s)", path, e.version())
-	if !e.version().IsCompatible() {
-		return nil, fmt.Errorf("incompatible CLAP version %s (need major 1 or later)", e.version())
-	}
-	if err := e.init(); err != nil {
-		return nil, err
-	}
-
-	factory, err := e.factory()
-	if err != nil {
-		return nil, err
-	}
-	count := factory.pluginCount()
-	debug("clap factory: %d plugin(s)", count)
-	if count <= 0 {
-		return nil, errors.New("plugin factory exposes no plugins")
-	}
-	if count > maxPlugins {
-		return nil, fmt.Errorf("plugin factory reports %d plugins (limit %d)", count, maxPlugins)
-	}
-
-	infos := make([]Info, 0, count)
-	var errs []error
-	for index := 0; index < count; index++ {
-		d := factory.descriptor(index)
-		if d == nil {
-			errs = append(errs, fmt.Errorf("plugin %d: no descriptor", index))
-			continue
-		}
-		info, err := describe(path, d)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("plugin %d: %w", index, err))
-			continue
-		}
-		debug("clap descriptor: %s (%s)", info.Details.ID, info.PluginName)
-		infos = append(infos, info)
-	}
-
-	if len(infos) == 0 {
-		if err := errors.Join(errs...); err != nil {
-			return nil, err
-		}
+	plugins := module.Plugins()
+	// core.Open rejects a factory with no usable descriptors, but keep the
+	// guard so a future lib/clap change cannot turn this into an empty
+	// successful probe.
+	if len(plugins) == 0 {
 		return nil, errors.New("plugin factory exposes no usable plugins")
 	}
-	// A bundled library may have some broken entries; the rest is still
-	// useful, so return what was collected together with the errors.
-	return infos, errors.Join(errs...)
+	infos := make([]Info, 0, len(plugins))
+	for _, plugin := range plugins {
+		infos = append(infos, infoFromCore(plugin))
+	}
+	// A bundled library may contain a broken descriptor; the usable plugins
+	// are still returned together with the descriptor errors.
+	return infos, errors.Join(module.DescriptorErrors()...)
 }
 
-func describe(path string, d *descriptor) (Info, error) {
-	meta := d.strings()
-	if meta.ID == "" || meta.Name == "" {
-		return Info{}, errors.New("descriptor is missing the mandatory id or name")
-	}
-	features := d.features()
+// infoFromCore converts descriptor information from lib/clap. Capability
+// fields are copied when they are present; descriptor-only values keep nil
+// pointers.
+func infoFromCore(info core.Info) Info {
 	return Info{
-		Path:       path,
-		FileName:   filepath.Base(path),
-		Format:     Format,
-		PluginName: meta.Name,
-		Vendor:     meta.Vendor,
-		Version:    meta.Version,
-		Kind:       kindOf(features),
+		Path:        info.Path,
+		FileName:    info.FileName,
+		Format:      Format,
+		PluginName:  info.Name,
+		ProductName: "",
+		Vendor:      info.Vendor,
+		Version:     info.Version,
+		Kind:        hostKindOf(info.Kind),
+		Inputs:      nil,
+		Outputs:     nil,
+		HasEditor:   info.HasEditor,
 		Details: Details{
-			ID:          meta.ID,
-			Description: meta.Description,
-			URL:         meta.URL,
-			ManualURL:   meta.ManualURL,
-			SupportURL:  meta.SupportURL,
-			Features:    features,
-			CLAPVersion: d.version().String(),
+			ID:          info.ID,
+			Description: info.Description,
+			URL:         info.URL,
+			ManualURL:   info.ManualURL,
+			SupportURL:  info.SupportURL,
+			Features:    append([]string(nil), info.Features...),
+			CLAPVersion: info.CLAPVersion.String(),
 		},
-	}, nil
+	}
 }
+
+// infoFromInstance converts the capability information of an open instance.
+// Open fills every field the CLAP API makes known, including the parameter
+// count. CLAP has no programs, so NumPrograms remains nil.
+func infoFromInstance(info core.Info, numParams int) Info {
+	result := infoFromCore(info)
+	result.Inputs = intPointer(info.Inputs)
+	result.Outputs = intPointer(info.Outputs)
+	result.MIDIInputChannels = intPointer(info.MIDIInputChannels)
+	result.MIDIOutputChannels = intPointer(info.MIDIOutputChannels)
+	result.NumParams = intPointer(numParams)
+	return result
+}
+
+func intPointer(value int) *int { return &value }

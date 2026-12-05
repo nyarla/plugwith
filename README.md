@@ -11,7 +11,7 @@ VST2 / VST3 ホストから読み込めるラッパープラグイン `plugwith-
 - Go 1.26 以降
 - cgo が使える C / C++ コンパイラ（`lib/vst2` が cgo を、
   VST3 対応が C++ の shim を使います）
-- CLAP の C ヘッダ（`include/clap` に同梱、追加の依存は不要）
+- CLAP の C ヘッダ（`lib/clap/include` に同梱、追加の依存は不要）
 - VST3 の C++ ヘッダ（`lib/vst3/include` に同梱、追加の依存は不要。MIT、
   `lib/vst3/include/LICENSE` を参照）
 - JACK 2 の開発ファイル（`plugwith-jack-client` が `libjack` を使います）
@@ -493,14 +493,12 @@ lib/vst3/                VST3 ホスト側ライブラリ（C++ shim、ローダ
 lib/clap/                CLAP ホスト側ライブラリ（C shim、ローダ、インスタンス、params/state/gui）
 format/vst2/             lib/vst2 を使う VST2 ホスト側アダプタ
 format/vst3/             lib/vst3 を使う VST3 ホスト側アダプタ（CLI 用の Info / Parameter）
-format/clap/             CLAP ホスト側の実装（情報表示・音声処理・GUI ホスト）
+format/clap/             lib/clap を使う CLAP ホスト側アダプタ（情報表示・音声処理・GUI ホスト）
 host/                    プラグイン形式に依存しない共通語彙（`Kind`）
-include/clap/            同梱した CLAP ヘッダ（MIT）
 lib/vst3/include/       同梱した VST3 ヘッダ（MIT）
 lib/clap/include/       同梱した CLAP ヘッダ（MIT）
 format/vst2/testdata/    テスト用の最小ネイティブ VST2 プラグイン（C）
 format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイン（C++）
-format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C）
 ```
 
 `cmd` 以下の `main` は `runtime/standalone` / `runtime/jack` の
@@ -604,22 +602,21 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 
 `format/clap` パッケージ:
 
-- `Probe` / `ProbeWith` — `.clap` 共有ライブラリを `dlopen` し、エントリを
-  初期化して、ファクトリが公開するプラグインの descriptor を `Info` に
-  写像する。1 ファイルに複数プラグインが入る bundled ライブラリでは
-  `[]Info` を返す。
-- `Open` / `Instance` — プラグインを選択して create / init し、audio-ports・
-  note-ports 拡張を読み、activate / start_processing / process / destroy を
-  提供する。
+- `Probe` / `ProbeWith` — `lib/clap.Open` で `.clap` 共有ライブラリを開き、
+  ファクトリが公開するプラグインの descriptor を `Info` に写像する。
+  1 ファイルに複数プラグインが入る bundled ライブラリでは `[]Info` を返す。
+- `Open` / `Instance` — `lib/clap.Module.Open` / `OpenIndex` でプラグインを
+  選択し、audio-ports・note-ports、activate / start_processing / process /
+  destroy を `lib/clap.Instance` へ委譲する。
 - `ParameterCount` / `ParameterInfo` / `ParameterValue` / `ParameterText` /
-  `QueueParameter` — `clap.params` の参照と、process event としての
-  パラメータ変更の送信。
-- `Preflight` — ロード前に ELF 共有ライブラリと `clap_entry` シンボルを
-  検証する。
+  `QueueParameter` — `lib/clap` の `clap.params` 参照と、process event と
+  してのパラメータ変更の送信を公開する。
+- `Preflight` — `lib/clap.Preflight` へ委譲し、ELF 共有ライブラリと
+  `clap_entry` シンボルを検証する。
 - `Info` / `Details` — CLI 表示用の共通情報と、CLAP 固有の descriptor
-  （id、features、URL など）。
-- `Kind` への写像 — features の `instrument` / `audio-effect` / `analyzer`
-  などから `host.Kind` を決める。
+  （id、features、URL など）。`Open` 後は Inputs / Outputs / MIDI /
+  NumParams も埋まる。
+- `Kind` への写像 — `lib/clap.KindOf` の結果を `host.Kind` に変換する。
 
 ## 設計メモ
 
@@ -730,6 +727,6 @@ format/clap/testdata/    テスト用のネイティブ CLAP プラグイン（C
 
 ## ライセンス
 
-CLAP の C ヘッダは MIT ライセンスで `include/clap` に、VST3 の C++ ヘッダは
+CLAP の C ヘッダは MIT ライセンスで `lib/clap/include` に、VST3 の C++ ヘッダは
 MIT ライセンスで `lib/vst3/include` に同梱しています。全文と著作権表示は
-`include/clap/LICENSE` と `lib/vst3/include/LICENSE` にあります。
+`lib/clap/include/clap/LICENSE` と `lib/vst3/include/LICENSE` にあります。

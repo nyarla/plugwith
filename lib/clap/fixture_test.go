@@ -43,6 +43,9 @@ var fixtureModules = []struct {
 	{name: "gain-process-tail", flags: []string{"-DPWCLAP_RETURN_STATUS=3"}},
 	{name: "gain-process-sleep", flags: []string{"-DPWCLAP_RETURN_STATUS=4"}},
 	{name: "gain-longnames", flags: []string{"-DPWCLAP_LONG_NAMES=1"}},
+	{name: "gain-entrytrack", flags: []string{"-DPWCLAP_ENTRY_TRACE=1"}},
+	{name: "gain-entrytrack-badinit", flags: []string{"-DPWCLAP_ENTRY_TRACE=1", "-DPWCLAP_BAD_INIT=1"}},
+	{name: "gain-process-error-after", flags: []string{"-DPWCLAP_PROCESS_ERROR_AFTER=1"}},
 	{name: "badfactory"},
 	{name: "nullcreate"},
 	{name: "noentry"},
@@ -80,7 +83,8 @@ func TestMain(m *testing.M) {
 				"gain-badentry", "gain-statefail", "gain-guifail", "gain-guifloat",
 				"gain-guiclosed", "gain-guidestroyed", "gain-process-error",
 				"gain-process-notquiet", "gain-process-tail", "gain-process-sleep",
-				"gain-longnames":
+				"gain-longnames", "gain-entrytrack", "gain-entrytrack-badinit",
+				"gain-process-error-after":
 				source = "gain"
 			}
 			args := []string{

@@ -1,4 +1,4 @@
-CLAP (CLever Audio Plugin) headers, vendored under include/clap.
+CLAP (CLever Audio Plugin) headers, vendored under lib/clap/include/clap.
 
 Source: https://github.com/free-audio/clap
 Version: 1.2.10
