@@ -140,7 +140,7 @@
 
 - CLI / JACK には state の保存・復元、プリセット管理、セッション復元、パラメータ操作 UI がない。
 - ラッパーの state chunk は、ラッパー設定、VST2 内部プラグインの chunk、正規化パラメータ値を保存する。VST3 / CLAP 内部の完全な state（modulation、内蔵シーケンスなど）は保存せず、パラメータ値だけを復元する。
-- ラッパーの state は内部プラグインのパス・ID を含む。state からの内部プラグイン切り替えは、設定済みのパス / ID との照合やユーザー確認がない。
+- ラッパーの state は内部プラグインのパス・ID を含む。復元時はこのパス・ID を設定済みの値と照合し、一致しない state はパラメータも内部 chunk も適用せず拒否する。state からの内部プラグイン切り替えはできない。
 - VST3 / CLAP のプログラム一覧・切り替えは、ラッパーでは未対応。VST2 ホストにはプログラム数 0 として見える。
 - VST3 / CLAP のエディタで変更したパラメータは、VST2 / VST3 ホストへのオートメーション通知に反映されない。VST2 内部プラグインの変更は転送する。ホストからのパラメータ変更は内部プラグインへ渡る。
 - VST3 の MIDI CC は `IMidiMapping` が返すパラメータに変換し、マップされていない CC は破棄する。note expression / chord / scale など MIDI 1.0 に変換できないイベントは破棄する。
@@ -197,7 +197,7 @@
 
 ### 1.6 優先順位
 
-1. **High の安全性・ハング**: `X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）、`X-14`（state の任意パス）、`V2-11`（VST3 ラッパーの編集キュー）、`CL-06`（CLAP GUI ライフサイクル）。`X-02`（probe timeout）は対応済み。
+1. **High の安全性・ハング**: `X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）、`V2-11`（VST3 ラッパーの編集キュー）、`CL-06`（CLAP GUI ライフサイクル）。`X-02`（probe timeout）と `X-14`（state の任意パス）は対応済み。
 2. **形式パリティの中核**: `X-27`（`Hosted` の能力不足）、`V3-06`〜`V3-10`（VST3 の state / output changes / context / programs / bus）、`CL-11`〜`CL-16`（CLAP の state / latency / transport / double / requests / keep-loaded）、`V2-13`（VST2 の latency / tail）。
 3. **形式判定・scan・設定・state の整合性**: `X-01`、`X-03`〜`X-05`、`X-12`、`X-13`、`X-15`、`X-16`、`X-18`、`V3-02`、`V3-05`、`V3-12`、`CL-17`、`CL-18`。
 4. **リアルタイム性・トランスポート**: `X-06`、`X-07`、`V2-05`、`CL-13`、`V3-08`。
@@ -226,7 +226,7 @@
 - [ ] **X-11** デッドコードを削除し、`Bridge.Close` の `closed` など未使用・未設定のフラグを整理する。
 - [ ] **X-12** `Open` / `Probe` / `ModulePath` の入口でパスを絶対化・正規化し、キャッシュキーと state のパスを統一する。
 - [ ] **X-13** `VersionNumber` の位取りと `UniqueIDFor` の一意性を修正し、パス変更でホストの ID が変わらないようにする。
-- [ ] **X-14** state chunk からの任意プラグイン・パスの再ロードを禁止、または設定済みパス / ID との照合を必須にする。
+- [x] **X-14** state chunk からの任意プラグイン・パスの再ロードを禁止し、設定済みパス / ID との照合を必須にする。state に記録された選択が設定と一致しない場合は、パラメータも内部 chunk も含めて state 全体を拒否する。
 - [ ] **X-15** state のパラメータ復元を index 優先から ID 優先（VST2 は index）に変更する。
 - [ ] **X-16** state 形式に前方互換性とチェックサムを追加し、`HasInner` の意味を実際の chunk の有無に合わせる。
 - [ ] **X-17** ラッパーの内部 VST3 / CLAP のインスタンス生成から破棄までを 1 本の OS スレッドに固定する。
@@ -281,7 +281,7 @@
 
 #### 2.2.4 VST2 ラッパー（`plugwith-vst2`）
 
-- [ ] **X-14** state からの任意プラグイン再ロードを禁止する。
+- [x] **X-14** state からの任意プラグイン再ロードを禁止する。一致しない state は丸ごと拒否する。
 - [ ] **X-15** state のパラメータ復元を ID 優先にする（VST2 内部は index）。
 - [ ] **X-16** state 形式の前方互換性と `HasInner` を修正する。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
@@ -299,7 +299,7 @@
 #### 2.2.5 VST3 ラッパー（`plugwith-vst3`）
 
 - [ ] **V2-11** VST3 ラッパーの編集キューを発生源・用途別に分け、`beginEdit` / `endEdit` を捨てないようにする。
-- [ ] **X-14** state からの任意プラグイン再ロードを禁止する。
+- [x] **X-14** state からの任意プラグイン再ロードを禁止する。一致しない state は丸ごと拒否する。
 - [ ] **X-15** state のパラメータ復元を ID 優先にする。
 - [ ] **X-16** state 形式の前方互換性と `HasInner` を修正する。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
@@ -355,7 +355,8 @@
 - [ ] **V3-01** 内部 VST3 の `HasEditor` で VST2 ホストの editor フラグが誤らないようにする。
 - [ ] **V3-03** 内部 VST3 のレイテンシ・テールを VST2 ホストへ伝える（現状は `effGetTailSize` が 0）。
 - [ ] **V3-06 / V3-07 / V3-08 / V3-09** 内部 VST3 の state / output changes / process context / program list を `Hosted` 経由で VST2 ラッパーへ接続する。
-- [ ] **X-14 / X-15 / X-16** state の任意パス、ID/index、前方互換性を修正する。
+- [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
+- [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [ ] **X-17** 内部 VST3 のメインスレッド固定を修正する。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 VST3 エディタの XEmbed 処理を追加する。
@@ -372,7 +373,8 @@
 - [ ] **V3-05** `SetState` で内部プラグインのロード失敗をパススルーで隠さない。
 - [ ] **V3-06 / V3-07 / V3-08 / V3-09** 内部 VST3 の state / output changes / process context / program list を VST3 ホストへ伝える。
 - [ ] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う（新規）。
-- [ ] **X-14 / X-15 / X-16** state の任意パス、ID/index、前方互換性を修正する。
+- [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
+- [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [ ] **X-17** 内部 VST3 のメインスレッド固定を修正する。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 VST3 エディタの XEmbed 処理を追加する。
@@ -437,7 +439,8 @@
 - [ ] **CL-11 / CL-12 / CL-13 / CL-14 / CL-15** 内部 CLAP の state / latency / transport / double / requests を `Hosted` 経由で VST2 ラッパーへ接続する。
 - [ ] **CL-16** 内部 CLAP を `KeepModuleLoaded` できるようにする。
 - [ ] **CL-17** 同じ `.clap` の複数インスタンスを扱う場合の entry 共有を修正する。
-- [ ] **X-14 / X-15 / X-16** state の任意パス、ID/index、前方互換性を修正する。
+- [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
+- [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [ ] **X-17** 内部 CLAP のメインスレッド固定を修正する。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 CLAP エディタの XEmbed 処理を追加する。
@@ -456,7 +459,8 @@
 - [ ] **CL-17** 同じ `.clap` の複数インスタンスを扱う場合の entry 共有を修正する。
 - [ ] **CL-18** plugin ID の大文字小文字を統一する。
 - [ ] **CL-19** parameter rescan / clear / flush を `clapHosted` に反映する。
-- [ ] **X-14 / X-15 / X-16** state の任意パス、ID/index、前方互換性を修正する。
+- [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
+- [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [ ] **X-17** 内部 CLAP のメインスレッド固定を修正する。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 CLAP エディタの XEmbed 処理を追加する。
@@ -752,11 +756,16 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 #### X-14 state chunk が任意のプラグイン・パスをロードする（High）
 
 - 根拠:
-  - `runtime/vst2plugin/plugin.go` の `setChunk` は `decodeWrapperState` の `Config.Plugin` / `PluginID` をそのまま `openHosted` に渡す。
-  - `runtime/vst3plugin/bridge.go` の `SetState` は `state.Config.Plugin` をそのまま再ロードに使う。
+  - `runtime/vst2plugin/plugin.go` の `setChunk` は `decodeWrapperState` の `Config.Plugin` / `PluginID` をそのまま `openHosted` に渡していた。
+  - `runtime/vst3plugin/bridge.go` の `SetState` は `state.Config.Plugin` をそのまま再ロードに使っていた。
 - 内容: state chunk は VST2 ホストや DAW のプロジェクトファイルに保存される。信頼できない state を読み込むと、任意の共有ライブラリを `dlopen` させられる。パスや ID の許可リスト、sidecar 設定との照合、ユーザー確認がない。
 - 影響: state ファイルを介した任意コード実行経路になり得る。少なくとも「別のプラグインへ勝手に切り替わる」という予期しない動作になる。
-- 対応案: state からのプラグイン切り替えを禁止する、または設定済みのパス / ID と一致する場合だけ許可する。切り替えを許す場合も明示的なユーザー操作を要求する。
+- 対応: state からのプラグイン切り替えを禁止した。
+  - `runtime/pluginhost/identity.go` の `SelectionMatches` が照合の唯一の実装で、両ラッパーはこれだけを使う。比較では前後の空白、`.` / `..`、相対パスと絶対パスの違い、シンボリックリンク（`EvalSymlinks`、存在しないファイルは親ディレクトリで解決）を吸収する。ID は大文字小文字を区別しない。
+  - `runtime/vst2plugin` の `setChunk` は `acceptStateSelection` で照合し、一致しなければ `refusing to restore state for a different inner plugin` を stderr に出して state 全体を無視する。パラメータと内部 chunk は適用せず、表示名・ベンダー・プロダクトも更新しない。再ロード経路（`openHosted` の呼び出し、`IOChanged` 通知）は削除した。
+  - `runtime/vst3plugin` の `SetState` も同じ照合を行い、一致しなければ `false` を返す。`b.cfg` を書き換える前、`ensureHostLocked` を呼ぶ前に判定するため、state が `pluginhost.Open` を誘発することはない。
+  - 記録側にパスも ID もない state は、切り替えを要求していないので受け入れる。逆に、ラッパー側に設定パスがないときにパスを名指す state は照合できないため拒否する。
+  - 回帰テスト: `runtime/pluginhost/identity_test.go`（正規化・照合）、`runtime/vst2plugin/state_selection_test.go`（拒否・受理・実 VST2 ローダ）、`runtime/vst3plugin/state_selection_test.go` と `state_selection_native_test.go`（拒否・受理・実 VST3 ローダ）。
 
 #### X-15 state のパラメータ復元が ID を無視して index で行われる（Medium）
 
@@ -1051,6 +1060,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 ### 3.4 完了済み（現行コードで確認）
 
 - **X-02**: `probePlugin` は専用プロセスグループの kill、`Cmd.WaitDelay`、fd 3 の読み取り期限、隠しコマンドの stdout フォールバック廃止を実装している。
+- **X-14**: `pluginhost.SelectionMatches` が state のプラグイン選択と設定を照合し、両ラッパーは一致しない state を丸ごと拒否する。state からの再ロード経路は削除した。
 - **V2-01**: `lib/vst2/vst_linux.go` の `lastDLError` は `dlerror()` の戻り値を `free` しない。
 - **V2-02**: `format/vst2/preflight.go` は Linux でディレクトリを VST2 として許可しない。
 - **V2-03**: `lib/vst2/effect.go` は C 側のサイズ / オフセットを起動時に照合し、不一致なら `EffectHeader` を無効にする。32 ビット実機は未検証。
@@ -1060,8 +1070,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 
 ### 3.5 実装順序の提案
 
-1. **安全性・ハングの解消**
-   - `X-14`（state の任意パス）
+1. **安全性・ハングの解消**（`X-14`（state の任意パス）は対応済み）
    - `X-17`（ラッパーのメインスレッド固定）
    - `X-21`（cgo export の panic）
    - `V2-11`（VST3 ラッパーの編集キュー）

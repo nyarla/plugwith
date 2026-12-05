@@ -503,12 +503,40 @@ func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
 	return int64(len(data))
 }
 
+// stateSelection is the inner plugin selection this wrapper was configured
+// with. A state chunk is never allowed to change it (X-14).
+func (p *Plugin) stateSelection() pluginhost.PluginSelection {
+	return pluginhost.PluginSelection{Path: p.cfg.Plugin, ID: p.cfg.PluginID}
+}
+
+// acceptStateSelection reports whether a decoded wrapper state may be applied
+// to this wrapper. State chunks live in host project files, so loading the
+// plugin named by a state would let an untrusted state dlopen an arbitrary
+// shared library. A state recorded for another plugin, or for another class in
+// the same module, is rejected as a whole: neither parameters nor the inner
+// chunk are applied.
+func (p *Plugin) acceptStateSelection(stateCfg config) bool {
+	recorded := pluginhost.PluginSelection{Path: stateCfg.Plugin, ID: stateCfg.PluginID}
+	if pluginhost.SelectionMatches(recorded, p.stateSelection()) {
+		return true
+	}
+	p.reportError("refusing to restore state for a different inner plugin: state = %q (%q), configured = %q (%q)",
+		recorded.Path, recorded.ID, p.cfg.Plugin, p.cfg.PluginID)
+	return false
+}
+
 func (p *Plugin) setChunk(isProgram bool, data []byte) {
 	state, err := decodeWrapperState(data)
 	if err != nil {
 		p.reportError("cannot restore wrapper state: %v", err)
 		return
 	}
+	if !p.acceptStateSelection(state.Config) {
+		return
+	}
+	// Only the display metadata follows the state: it is written back by a
+	// later getChunk. The name, vendor and product the host already queried
+	// stay as they are, and the plugin selection never changes.
 	if state.Config.Name != "" {
 		p.cfg.Name = state.Config.Name
 	}
@@ -517,32 +545,6 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 	}
 	if state.Config.Product != "" {
 		p.cfg.Product = state.Config.Product
-	}
-	needReload := state.Config.Plugin != "" &&
-		(state.Config.Plugin != p.cfg.Plugin || state.Config.PluginID != p.cfg.PluginID)
-	if needReload {
-		if p.active {
-			p.reportError("cannot switch the inner plugin while it is running")
-			return
-		}
-		newCfg := p.cfg
-		newCfg.Plugin = state.Config.Plugin
-		newCfg.PluginID = state.Config.PluginID
-		plugin, err := openHosted(newCfg, openOptions{
-			sampleRate: p.sampleRate,
-			blockSize:  p.blockSize,
-		}, p)
-		if err != nil {
-			p.reportError("cannot reopen %s: %v", newCfg.Plugin, err)
-			return
-		}
-		p.closeEditorLocked()
-		_ = p.host.Close()
-		p.cfg = newCfg
-		p.host = plugin
-		p.refreshIdentity()
-		p.writeEffect()
-		p.audioMaster(hostIOChanged, 0, 0, nil, 0)
 	}
 	for _, param := range state.Params {
 		if int(param.Index) < p.host.NumParams() {

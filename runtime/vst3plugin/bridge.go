@@ -557,6 +557,27 @@ func (b *Bridge) GetState() []byte {
 	return encodeWrapperState(state)
 }
 
+// stateSelection is the inner plugin selection this bridge was configured
+// with. A state chunk is never allowed to change it (X-14).
+func (b *Bridge) stateSelection() pluginhost.PluginSelection {
+	return pluginhost.PluginSelection{Path: b.cfg.Plugin, ID: b.cfg.PluginID}
+}
+
+// acceptStateSelection reports whether a decoded wrapper state may be applied
+// to this bridge. The VST3 host passes the state from a project file, so
+// trusting the recorded path would let the file choose which shared library
+// is loaded. A state recorded for another plugin, or for another class in the
+// same module, is rejected as a whole.
+func (b *Bridge) acceptStateSelection(stateCfg config) bool {
+	recorded := pluginhost.PluginSelection{Path: stateCfg.Plugin, ID: stateCfg.PluginID}
+	if pluginhost.SelectionMatches(recorded, b.stateSelection()) {
+		return true
+	}
+	b.logger.Printf("refusing to restore state for a different inner plugin: state = %q (%q), configured = %q (%q)",
+		recorded.Path, recorded.ID, b.cfg.Plugin, b.cfg.PluginID)
+	return false
+}
+
 func (b *Bridge) SetState(data []byte) bool {
 	state, err := decodeWrapperState(data)
 	if err != nil {
@@ -568,6 +589,12 @@ func (b *Bridge) SetState(data []byte) bool {
 	if b.closed {
 		return false
 	}
+	if !b.acceptStateSelection(state.Config) {
+		return false
+	}
+	// Only the display metadata follows the state: it is written back by a
+	// later GetState. The class information the host already queried stays as
+	// it is, and the plugin selection never changes.
 	if state.Config.Name != "" {
 		b.cfg.Name = state.Config.Name
 	}
@@ -576,35 +603,6 @@ func (b *Bridge) SetState(data []byte) bool {
 	}
 	if state.Config.Product != "" {
 		b.cfg.Product = state.Config.Product
-	}
-	newCfg := b.cfg
-	if state.Config.Plugin != "" {
-		newCfg.Plugin = state.Config.Plugin
-		newCfg.PluginID = state.Config.PluginID
-	}
-	if b.host != nil && (newCfg.Plugin != b.cfg.Plugin || newCfg.PluginID != b.cfg.PluginID) {
-		wasActive := b.active
-		if b.editorOpen {
-			b.host.CloseEditor()
-			b.editorOpen = false
-		}
-		if b.active {
-			b.host.Suspend()
-			b.active = false
-		}
-		_ = b.host.Close()
-		b.host = nil
-		b.cfg = newCfg
-		b.ensureHostLocked()
-		if wasActive && b.host != nil {
-			if err := b.host.Resume(); err != nil {
-				b.logger.Printf("cannot reactivate plugin: %v", err)
-			} else {
-				b.active = true
-			}
-		}
-	} else {
-		b.cfg = newCfg
 	}
 	b.ensureHostLocked()
 	for _, param := range state.Params {
