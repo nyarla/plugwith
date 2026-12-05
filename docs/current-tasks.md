@@ -144,7 +144,7 @@
 - ラッパーの state は内部プラグインのパス・ID を含む。復元時はこのパス・ID を設定済みの値と照合し、一致しない state はパラメータも内部 chunk も適用せず拒否する。state からの内部プラグイン切り替えはできない。
 - VST3 / CLAP のプログラム一覧・切り替えは、ラッパーでは未対応。VST2 ホストにはプログラム数 0 として見える。
 - VST3 / CLAP のエディタで変更したパラメータは、VST2 / VST3 ホストへのオートメーション通知に反映されない。VST2 内部プラグインの変更は転送する。ホストからのパラメータ変更は内部プラグインへ渡る。
-- VST3 ラッパーは内部 VST2 の `Automate` を output parameter changes 用キューへ、`BeginEdit` / `EndEdit` / `UpdateDisplay` を controller の `IComponentHandler` 用キューへ分けて渡す。両キューは 4096 件のリングバッファで、あふれた新規イベントだけを捨てる（V2-11 対応）。
+- VST3 ラッパーは内部 VST2 の `Automate` を output parameter changes 用キューへ、`BeginEdit` / `EndEdit` / `UpdateDisplay` を controller の `IComponentHandler` 用キューへ分けて渡す。両キューは 4096 件のリングバッファで、あふれた新規イベントだけを捨てる（V2-11 対応）。control キューの配信は `Controller::flushEdits` が呼ばれるエディタ idle に依存するため、エディタを開かないホストでは配信されない（X-20）。
 - VST3 の MIDI CC は `IMidiMapping` が返すパラメータに変換し、マップされていない CC は破棄する。note expression / chord / scale など MIDI 1.0 に変換できないイベントは破棄する。
 - CLAP の入力は `clap_event_midi`（SysEx は `clap_event_midi_sysex`）固定。`clap_event_note` への変換は行わない。`CLAP_NOTE_DIALECT_CLAP` しか受け付けないプラグインにはノートが届かない。
 - CLAP の `clap.params` / `clap.state` / `clap.latency` / `clap.tail` は `lib/clap` に実装があるが、`format/clap` は state / latency / tail / double / transport を公開していない。CLI / JACK の state 永続化・レイテンシ補償も未実装。
@@ -973,11 +973,11 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
   - `runtime/vst3plugin/edits.go` に、容量 4096 件の固定長リングバッファ `editQueue` を追加した。`push` / `pop` は O(1)、あふれた場合は既存のイベントを残して新規だけを捨て、破棄数を数える。取り出しは先頭のスロットをクリアして head を進めるだけで、旧実装の `copy` による O(n²) 消費をなくした。
   - `Bridge` のキューを 2 本に分けた。`automationEdits` は `Automate` だけを受け取り、`Component::process` が `goVST3TakeAutomateEvent` で消費して `outputParameterChanges` へ積む。`controlEdits` は `BeginEdit` / `EndEdit` / `UpdateDisplay` だけを受け取り、`Controller::flushEdits` が `goVST3TakeControlEvent` で消費して `IComponentHandler` へ渡す。consumer は互いのキューを触らないため、process が gesture を奪って捨てる経路がなくなった。
   - `Component::flushParameterEdits` は `outputParameterChanges == nullptr` のときキューを消費しない。旧実装はこの場合も全イベントを取り出して捨てていた。
-  - `Bridge.Close` と `SetState` は保留中の編集を破棄する。state 復元では照合に通った後、適用前に破棄するため、拒否された state は既存の保留イベントを変更しない。
+  - `Bridge.Close` と `SetState` は保留中の編集を破棄する。state 復元では照合に通り、パラメータと内部 chunk の適用に成功した後に破棄するため、拒否された state や `SetChunk` が失敗した state は既存の保留イベントを変更しない。
   - あふれはキューごとに最初の 1 回だけログへ出す。オーディオスレッドの通常経路ではロック 1 回とスロット書き込みだけで、ログ出力は行わない。
 - 回帰テスト:
   - `runtime/vst3plugin/edits_test.go` — リングバッファの FIFO（wrap / 部分 wrap）、容量超過時の既存イベント保持と破棄数、reset、複数 producer と consumer の並行実行、Bridge の用途別ルーティング、automation と control が互いを消費しないこと、process を繰り返しても beginEdit / endEdit が残ること、キューごとの overflow ログが 1 回だけであること、Close / SetState の後始末、拒否された SetState が保留イベントを保持すること。
-  - `runtime/vst3plugin/edits_integration_test.go` — c-shared の `plugwith-vst3.so` を `lib/vst3` で実際にロードし、process ごとに beginEdit / automate / endEdit / updateDisplay を出す VST2 フィクスチャで、`OutputParameterChanges` が automate 1 件だけを含み、`TakeParameterChanges`（controller の performEdit）が空であることを 5 ブロックおよび 128 ブロックで確認する。
+  - `runtime/vst3plugin/edits_integration_test.go` — c-shared の `plugwith-vst3.so` を `lib/vst3` で実際にロードし、process ごとに beginEdit / automate / endEdit / updateDisplay を出す VST2 フィクスチャで、`OutputParameterChanges` が automate 1 件だけを含み、`TakeParameterChanges`（controller の performEdit）が空であることを 5 ブロックおよび 128 ブロックで確認する。このテストは component / process 経路のみを対象とし、gesture の controller 配信はエディタの attach が必要なため `edits_test.go` のキュー分離テストで担保する。
   - `runtime/vst3plugin/panic_test.go` / `export_guard_test.go` — 新しい 2 つの export も panic guard を通り、export 数が 41 であることを確認する。
 - 確認: `CGO_LDFLAGS=-L/lib go test ./runtime/vst3plugin -count=1`、`go test -race ./runtime/vst3plugin -short -count=1`、`go test ./... -short -count=1` が成功。
 

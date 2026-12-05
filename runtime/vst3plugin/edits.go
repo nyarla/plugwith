@@ -83,7 +83,8 @@ func (q *editQueue) reset() {
 }
 
 // stats reports the number of queued events and the number of events rejected
-// because the queue was full.
+// because the queue was full. It is used by tests and by diagnostics; the
+// audio path does not call it.
 func (q *editQueue) stats() (pending int, dropped uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()

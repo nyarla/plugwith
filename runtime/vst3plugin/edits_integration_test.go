@@ -9,12 +9,19 @@ import (
 	vst3 "github.com/nyarla/plugwith/lib/vst3"
 )
 
-// TestVST3WrapperSeparatesAutomationFromControlEdits loads the real c-shared
-// wrapper with a VST2 inner plugin that raises a complete edit gesture from
-// its process callback on every block. The component path must return only
-// audioMasterAutomate as output parameter changes; beginEdit, endEdit and
-// updateDisplay belong to the controller and must not be consumed by process.
-func TestVST3WrapperSeparatesAutomationFromControlEdits(t *testing.T) {
+// TestVST3WrapperReturnsInnerAutomationAsParameterChanges loads the real
+// c-shared wrapper with a VST2 inner plugin that raises a complete edit
+// gesture from its process callback on every block. The component path must
+// return only audioMasterAutomate as output parameter changes; beginEdit,
+// endEdit and updateDisplay stay in the controller queue.
+//
+// This test covers the component/process half of V2-11. The controller half
+// (delivering the retained gestures to IComponentHandler) needs an attached
+// editor and a test handler that records beginEdit/endEdit; it is covered by
+// the queue routing tests in edits_test.go. The old shared queue also passed
+// the output-changes assertions here, so do not treat this test alone as a
+// regression test for the consumed gestures.
+func TestVST3WrapperReturnsInnerAutomationAsParameterChanges(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping c-shared and native fixture builds in short mode")
 	}
@@ -138,7 +145,7 @@ func TestVST3WrapperSeparatesAutomationFromControlEdits(t *testing.T) {
 		}
 	})
 
-	t.Run("many blocks keep the queues independent", func(t *testing.T) {
+	t.Run("many blocks keep returning one automation", func(t *testing.T) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		inst, err := module.Open("", vst3.OpenOptions{})

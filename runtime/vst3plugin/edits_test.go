@@ -2,6 +2,7 @@ package vst3plugin
 
 import (
 	"bytes"
+	"errors"
 	"log"
 	"runtime"
 	"strings"
@@ -116,8 +117,20 @@ func TestEditQueueFIFOWithPartiallyWrappedRing(t *testing.T) {
 
 func TestEditQueueRejectsNewEventsWhenFull(t *testing.T) {
 	var queue editQueue
-	for index := 0; index < maxPendingEditEvents; index++ {
-		queue.push(editEvent{kind: editAutomate, param: int32(index), value: float32(index)})
+	for index := 0; index < maxPendingEditEvents-1; index++ {
+		if accepted, _ := queue.push(editEvent{kind: editAutomate, param: int32(index), value: float32(index)}); !accepted {
+			t.Fatalf("push(%d) rejected before the queue was full", index)
+		}
+	}
+	if pending, dropped := queue.stats(); pending != maxPendingEditEvents-1 || dropped != 0 {
+		t.Fatalf("stats at one below capacity = %d/%d, want %d/0", pending, dropped, maxPendingEditEvents-1)
+	}
+	// The capacity-th event is still accepted.
+	if accepted, firstDrop := queue.push(editEvent{kind: editAutomate, param: int32(maxPendingEditEvents - 1), value: float32(maxPendingEditEvents - 1)}); !accepted || firstDrop {
+		t.Fatalf("capacity push = %v/%v, want accepted", accepted, firstDrop)
+	}
+	if pending, dropped := queue.stats(); pending != maxPendingEditEvents || dropped != 0 {
+		t.Fatalf("stats at capacity = %d/%d, want %d/0", pending, dropped, maxPendingEditEvents)
 	}
 	if accepted, firstDrop := queue.push(editEvent{kind: editEndEdit, param: 9999}); accepted || !firstDrop {
 		t.Fatalf("first overflow push = %v/%v, want rejected/first", accepted, firstDrop)
@@ -144,6 +157,21 @@ func TestEditQueueRejectsNewEventsWhenFull(t *testing.T) {
 	}
 	if pending, dropped := queue.stats(); pending != 1 || dropped != 2 {
 		t.Fatalf("stats after refill = %d/%d, want 1/2", pending, dropped)
+	}
+}
+
+func TestEditQueueWithZeroCapacityDropsWithoutPanicking(t *testing.T) {
+	// maxPendingEditEvents is a constant, so a zero-length ring can only be
+	// constructed directly. push must reject instead of dividing by zero.
+	queue := editQueue{events: make([]editEvent, 0)}
+	if accepted, firstDrop := queue.push(editEvent{kind: editBeginEdit, param: 1}); accepted || !firstDrop {
+		t.Fatalf("push with zero capacity = %v/%v, want rejected/first", accepted, firstDrop)
+	}
+	if event, ok := queue.pop(); ok {
+		t.Fatalf("pop with zero capacity = %+v", event)
+	}
+	if pending, dropped := queue.stats(); pending != 0 || dropped != 1 {
+		t.Fatalf("stats = %d/%d, want 0/1", pending, dropped)
 	}
 }
 
@@ -477,6 +505,54 @@ func TestBridgeRejectedSetStateKeepsPendingEdits(t *testing.T) {
 	}
 	if pending, _ := bridge.controlEdits.stats(); pending != 1 {
 		t.Fatalf("control pending = %d, want 1", pending)
+	}
+}
+
+func TestBridgeFailedInnerChunkKeepsPendingEdits(t *testing.T) {
+	host := newStateTestHosted(1)
+	host.chunkErr = errors.New("inner chunk rejected")
+	bridge, logs := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
+	callbacks := bridge.callbacks()
+	callbacks.Automate(0, 0.5)
+	callbacks.BeginEdit(0)
+	callbacks.EndEdit(0)
+
+	state := vst3StateFor(t, bridge.cfg, []stateParam{{Index: 0, Value: 0.75}}, []byte{1, 2, 3})
+	if bridge.SetState(state) {
+		t.Fatal("SetState succeeded although the inner chunk was rejected")
+	}
+	if pending, _ := bridge.automationEdits.stats(); pending != 1 {
+		t.Fatalf("automation pending = %d, want 1", pending)
+	}
+	if pending, _ := bridge.controlEdits.stats(); pending != 2 {
+		t.Fatalf("control pending = %d, want 2", pending)
+	}
+	if !strings.Contains(logs.String(), "cannot restore inner plugin state") {
+		t.Fatalf("missing restore error in log: %s", logs.String())
+	}
+}
+
+func TestBridgeAutomationDoesNotRewriteParameterIDs(t *testing.T) {
+	// The inner plugin's index space is authoritative. The wrapper records
+	// the index verbatim so a host that understands out-of-range or negative
+	// IDs keeps seeing what the plugin asked for.
+	bridge, _ := newEditTestBridge(t)
+	callbacks := bridge.callbacks()
+	callbacks.Automate(-1, 0.1)
+	callbacks.Automate(0, 0.2)
+	callbacks.Automate(9999, 0.3)
+
+	want := []struct {
+		param int32
+		value float32
+	}{
+		{-1, 0.1}, {0, 0.2}, {9999, 0.3},
+	}
+	for index, expected := range want {
+		param, value, ok := takeAutomateEvent(bridge)
+		if !ok || param != expected.param || value != expected.value {
+			t.Fatalf("automation[%d] = %d/%v/%v, want %d/%v", index, param, value, ok, expected.param, expected.value)
+		}
 	}
 }
 

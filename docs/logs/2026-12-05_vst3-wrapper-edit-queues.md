@@ -35,8 +35,9 @@ gesture を捨てず、どちらか一方の consumer に固定すること。
   未読の `beginEdit` を上書きすると、controller がまだホストへ渡していない
   gesture が失われるため。破棄数は `stats()` で取得でき、Bridge はキュー
   ごとに最初の破棄だけをログへ出す。
-- `reset()` は保留イベントと破棄数を消す。`Bridge.Close` と、照合に通った
-  `SetState` の適用前に呼ぶ。
+- `reset()` は保留イベントと破棄数を消す。`Bridge.Close` と、照合に通り
+  パラメータと内部 chunk の適用に成功した `SetState` の末尾で呼ぶ。拒否
+  された state や `SetChunk` が失敗した state は保留イベントを保持する。
 
 ### `runtime/vst3plugin/edits.go` / `bridge.go`
 
@@ -85,6 +86,10 @@ gesture を捨てず、どちらか一方の consumer に固定すること。
   - `OutputParameterChanges` が automate 1 件だけを返し、
     `TakeParameterChanges`（controller の performEdit）が空であることを
     5 ブロックと 128 ブロックで確認する。
+  - このテストは component / process 経路のみを対象とする。gesture の
+    controller 配信はエディタ attach が必要なため、キュー分離を直接検証する
+    `edits_test.go` で担保する。旧実装でも output changes の観測値は同じに
+    なるので、このテスト単体を gesture 消費の回帰テストとはみなさない。
 - `runtime/vst3plugin/panic_test.go` / `export_guard_test.go`
   - 新しい export も panic guard を通ること、export 数が 41 であること。
 

@@ -22,6 +22,7 @@ type stateTestHosted struct {
 	infos      []pluginhost.ParamInfo
 	chunks     [][]byte
 	chunkFlags []bool
+	chunkErr   error
 	closes     int
 	resumes    int
 }
@@ -71,7 +72,7 @@ func (h *stateTestHosted) GetChunk(isProgram bool) []byte {
 func (h *stateTestHosted) SetChunk(data []byte, isProgram bool) error {
 	h.chunks = append(h.chunks, append([]byte(nil), data...))
 	h.chunkFlags = append(h.chunkFlags, isProgram)
-	return nil
+	return h.chunkErr
 }
 
 func (h *stateTestHosted) Close() error {

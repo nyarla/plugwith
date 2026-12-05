@@ -644,11 +644,6 @@ func (b *Bridge) SetState(data []byte) bool {
 	if !b.acceptStateSelection(state.Config) {
 		return false
 	}
-	// Pending edits belong to the state that is being replaced. Clear them
-	// before applying the new one so the host does not receive a stale
-	// gesture or automation value afterwards.
-	b.automationEdits.reset()
-	b.controlEdits.reset()
 	// Only the display metadata follows the state: it is written back by a
 	// later GetState. The class information the host already queried stays as
 	// it is, and the plugin selection never changes.
@@ -673,6 +668,12 @@ func (b *Bridge) SetState(data []byte) bool {
 			return false
 		}
 	}
+	// Pending edits belong to the state that was just replaced. Clear them
+	// only after the restore succeeded: a rejected state must not consume
+	// events that are still waiting for the host, and a partial failure must
+	// not silently discard them either.
+	b.automationEdits.reset()
+	b.controlEdits.reset()
 	return true
 }
 
