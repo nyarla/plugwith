@@ -26,6 +26,14 @@
 #include "pluginterfaces/vst/ivsthostapplication.h"
 #include "pluginterfaces/vst/ivstunits.h"
 
+#ifndef PW_VST3_THREAD_TRACE
+#define PW_VST3_THREAD_TRACE 0
+#endif
+
+#if PW_VST3_THREAD_TRACE
+#include <pthread.h>
+#endif
+
 namespace {
 
 using namespace Steinberg;
@@ -65,6 +73,26 @@ void setString(String128 target, const char* value)
 		target[i] = static_cast<char16>(value[i]);
 }
 
+#if PW_VST3_THREAD_TRACE
+// pwVST3ThreadTrace appends the OS thread that ran a lifecycle callback.
+// Tests use it to check that component, controller and view lifetimes stay on
+// the same thread.
+void pwVST3ThreadTrace(const char* event)
+{
+	const char* path = std::getenv("PW_VST3_THREAD_TRACE");
+	if (path == nullptr || *path == '\0')
+		return;
+	std::FILE* file = std::fopen(path, "a");
+	if (file == nullptr)
+		return;
+	std::fprintf(file, "%s %llu\n", event, static_cast<unsigned long long>(pthread_self()));
+	std::fclose(file);
+}
+#define PW_VST3_TRACE(event) pwVST3ThreadTrace(event)
+#else
+#define PW_VST3_TRACE(event) ((void)0)
+#endif
+
 class Component final : public IComponent, public IAudioProcessor, public RefCounted
 {
 public:
@@ -89,8 +117,16 @@ public:
 	uint32 PLUGIN_API addRef() override { return RefCounted::addRef(); }
 	uint32 PLUGIN_API release() override { return RefCounted::release(); }
 
-	tresult PLUGIN_API initialize(FUnknown*) override { return kResultOk; }
-	tresult PLUGIN_API terminate() override { return kResultOk; }
+	tresult PLUGIN_API initialize(FUnknown*) override
+	{
+		PW_VST3_TRACE("component_initialize");
+		return kResultOk;
+	}
+	tresult PLUGIN_API terminate() override
+	{
+		PW_VST3_TRACE("component_terminate");
+		return kResultOk;
+	}
 
 	tresult PLUGIN_API getControllerClassId(TUID classId) override
 	{
@@ -144,7 +180,11 @@ public:
 		return kResultOk;
 	}
 
-	tresult PLUGIN_API setActive(TBool) override { return kResultOk; }
+	tresult PLUGIN_API setActive(TBool state) override
+	{
+		PW_VST3_TRACE(state ? "component_set_active" : "component_set_inactive");
+		return kResultOk;
+	}
 	tresult PLUGIN_API setState(IBStream*) override { return kNotImplemented; }
 	tresult PLUGIN_API getState(IBStream*) override { return kNotImplemented; }
 
@@ -165,9 +205,14 @@ public:
 	}
 
 	uint32 PLUGIN_API getLatencySamples() override { return 7; }
-	tresult PLUGIN_API setupProcessing(ProcessSetup&) override { return kResultOk; }
+	tresult PLUGIN_API setupProcessing(ProcessSetup&) override
+	{
+		PW_VST3_TRACE("component_setup_processing");
+		return kResultOk;
+	}
 	tresult PLUGIN_API setProcessing(TBool state) override
 	{
+		PW_VST3_TRACE(state ? "component_set_processing" : "component_stop_processing");
 		if (state && std::getenv("PW_VST3_FIXTURE_SETPROCESSING_NOTIMPLEMENTED") != nullptr)
 			return kNotImplemented;
 		return kResultOk;
@@ -175,6 +220,7 @@ public:
 
 	tresult PLUGIN_API process(ProcessData& data) override
 	{
+		PW_VST3_TRACE("component_process");
 		if (data.numSamples <= 0)
 			return kResultOk;
 		// DPF-based plugins assert when the host omits this list.
@@ -300,6 +346,7 @@ public:
 
 	tresult PLUGIN_API attached(void*, FIDString type) override
 	{
+		PW_VST3_TRACE("view_attached");
 		if (isPlatformTypeSupported(type) != kResultOk)
 			return kResultFalse;
 		attached_ = true;
@@ -323,6 +370,7 @@ public:
 
 	tresult PLUGIN_API removed() override
 	{
+		PW_VST3_TRACE("view_removed");
 		attached_ = false;
 		if (runLoopRegistered_ && frame_ != nullptr)
 		{
@@ -426,8 +474,16 @@ public:
 	uint32 PLUGIN_API addRef() override { return RefCounted::addRef(); }
 	uint32 PLUGIN_API release() override { return RefCounted::release(); }
 
-	tresult PLUGIN_API initialize(FUnknown*) override { return kResultOk; }
-	tresult PLUGIN_API terminate() override { return kResultOk; }
+	tresult PLUGIN_API initialize(FUnknown*) override
+	{
+		PW_VST3_TRACE("controller_initialize");
+		return kResultOk;
+	}
+	tresult PLUGIN_API terminate() override
+	{
+		PW_VST3_TRACE("controller_terminate");
+		return kResultOk;
+	}
 
 	tresult PLUGIN_API setComponentState(IBStream*) override { return kResultOk; }
 	tresult PLUGIN_API setState(IBStream*) override { return kResultOk; }
@@ -496,7 +552,11 @@ public:
 	ParamValue PLUGIN_API getParamNormalized(ParamID id) override { return id == 0 ? 0.5 : 1.0; }
 	tresult PLUGIN_API setParamNormalized(ParamID, ParamValue) override { return kResultOk; }
 	tresult PLUGIN_API setComponentHandler(IComponentHandler*) override { return kResultOk; }
-	IPlugView* PLUGIN_API createView(FIDString) override { return new TestView; }
+	IPlugView* PLUGIN_API createView(FIDString) override
+	{
+		PW_VST3_TRACE("controller_create_view");
+		return new TestView;
+	}
 
 	int32 PLUGIN_API getUnitCount() override { return 1; }
 

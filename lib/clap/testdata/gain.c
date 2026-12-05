@@ -94,6 +94,9 @@
 #ifndef PWCLAP_PROCESS_ERROR_AFTER
 #define PWCLAP_PROCESS_ERROR_AFTER 0
 #endif
+#ifndef PWCLAP_THREAD_TRACE
+#define PWCLAP_THREAD_TRACE 0
+#endif
 
 static const char *const gain_features[] = {
 	"audio-effect",
@@ -175,6 +178,44 @@ static gain_plugin *gain_of(const clap_plugin_t *plugin) {
 	return (gain_plugin *)plugin->plugin_data;
 }
 
+#if PWCLAP_THREAD_TRACE
+#include <pthread.h>
+// gain_thread_trace appends the OS thread that ran a lifecycle callback and
+// what clap.thread-check reported at that moment. Tests use the trace to
+// verify that a host keeps every main-thread callback on one OS thread.
+static void gain_thread_trace(const char *event, const clap_host_t *host) {
+	const char *path = getenv("PWCLAP_THREAD_TRACE");
+	if (path == NULL || path[0] == '\0') {
+		return;
+	}
+	int main_ok = -1;
+	int audio_ok = -1;
+	if (host != NULL && host->get_extension != NULL) {
+		const clap_host_thread_check_t *check =
+			(const clap_host_thread_check_t *)host->get_extension(
+				host, CLAP_EXT_THREAD_CHECK);
+		if (check != NULL) {
+			if (check->is_main_thread != NULL) {
+				main_ok = check->is_main_thread(host) ? 1 : 0;
+			}
+			if (check->is_audio_thread != NULL) {
+				audio_ok = check->is_audio_thread(host) ? 1 : 0;
+			}
+		}
+	}
+	FILE *file = fopen(path, "a");
+	if (file == NULL) {
+		return;
+	}
+	fprintf(file, "%s %llu %d %d\n", event,
+	        (unsigned long long)pthread_self(), main_ok, audio_ok);
+	fclose(file);
+}
+#define GAIN_THREAD_TRACE(event, host) gain_thread_trace((event), (host))
+#else
+#define GAIN_THREAD_TRACE(event, host) ((void)(event), (void)(host))
+#endif
+
 #if !PWCLAP_BAD_INIT
 static uint32_t gain_host_flags(const clap_host_t *host) {
 	uint32_t flags = 0;
@@ -230,6 +271,7 @@ static bool gain_init(const clap_plugin_t *plugin) {
 	return false;
 #else
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("init", p->host);
 	p->host_flags = gain_host_flags(p->host);
 #if !PWCLAP_NO_TIMER
 	const clap_host_timer_support_t *timer =
@@ -247,6 +289,7 @@ static bool gain_init(const clap_plugin_t *plugin) {
 
 static void gain_destroy(const clap_plugin_t *plugin) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("destroy", p->host);
 #if !PWCLAP_NO_TIMER
 	const clap_host_timer_support_t *timer =
 		(const clap_host_timer_support_t *)p->host->get_extension(
@@ -262,6 +305,7 @@ static bool gain_activate(const clap_plugin_t *plugin, double sample_rate,
                           uint32_t min_frames, uint32_t max_frames) {
 	gain_plugin *p = gain_of(plugin);
 	const clap_host_t *host = p->host;
+	GAIN_THREAD_TRACE("activate", host);
 	if (host != NULL && host->get_extension != NULL) {
 		const clap_host_params_t *params =
 			(const clap_host_params_t *)host->get_extension(host, CLAP_EXT_PARAMS);
@@ -311,14 +355,21 @@ static bool gain_activate(const clap_plugin_t *plugin, double sample_rate,
 	return sample_rate > 0 && min_frames > 0 && max_frames >= min_frames;
 }
 
-static void gain_deactivate(const clap_plugin_t *plugin) { (void)plugin; }
+static void gain_deactivate(const clap_plugin_t *plugin) {
+	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("deactivate", p->host);
+}
 
 static bool gain_start_processing(const clap_plugin_t *plugin) {
-	(void)plugin;
+	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("start_processing", p->host);
 	return true;
 }
 
-static void gain_stop_processing(const clap_plugin_t *plugin) { (void)plugin; }
+static void gain_stop_processing(const clap_plugin_t *plugin) {
+	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("stop_processing", p->host);
+}
 
 static void gain_reset(const clap_plugin_t *plugin) {
 	gain_plugin *p = gain_of(plugin);
@@ -749,6 +800,7 @@ static bool gain_gui_get_preferred_api(const clap_plugin_t *plugin, const char *
 
 static bool gain_gui_create(const clap_plugin_t *plugin, const char *api, bool is_floating) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("gui_create", p->host);
 	if (api == NULL || strcmp(api, CLAP_WINDOW_API_X11) != 0) {
 		return false;
 	}
@@ -761,6 +813,7 @@ static bool gain_gui_create(const clap_plugin_t *plugin, const char *api, bool i
 
 static void gain_gui_destroy(const clap_plugin_t *plugin) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("gui_destroy", p->host);
 	p->gui_created = false;
 	p->gui_parent = 0;
 }
@@ -828,6 +881,7 @@ static bool gain_gui_set_size(const clap_plugin_t *plugin, uint32_t width,
 
 static bool gain_gui_set_parent(const clap_plugin_t *plugin, const clap_window_t *window) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("gui_set_parent", p->host);
 	if (window == NULL || window->api == NULL ||
 	    strcmp(window->api, CLAP_WINDOW_API_X11) != 0 || window->x11 == 0) {
 		return false;
@@ -856,11 +910,12 @@ static void gain_gui_suggest_title(const clap_plugin_t *plugin, const char *titl
 }
 
 static bool gain_gui_show(const clap_plugin_t *plugin) {
+	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("gui_show", p->host);
 #if PWCLAP_GUI_SHOW_FAIL
 	(void)plugin;
 	return false;
 #else
-	gain_plugin *p = gain_of(plugin);
 	if (!p->gui_created) {
 		return false;
 	}
@@ -883,6 +938,7 @@ static bool gain_gui_show(const clap_plugin_t *plugin) {
 
 static bool gain_gui_hide(const clap_plugin_t *plugin) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("gui_hide", p->host);
 	if (!p->gui_created) {
 		return false;
 	}
@@ -928,6 +984,7 @@ static const clap_plugin_gui_t gain_gui_ext = {
 static void gain_on_timer(const clap_plugin_t *plugin, clap_id timer_id) {
 	gain_plugin *p = gain_of(plugin);
 	(void)timer_id;
+	GAIN_THREAD_TRACE("timer", p->host);
 	p->timer_ticks++;
 	p->params[4] = (double)p->timer_ticks;
 	if (p->timer_ticks == 1 && p->host != NULL && p->host->request_callback != NULL) {
@@ -975,6 +1032,7 @@ static float gain_linear(gain_plugin *p) {
 static clap_process_status gain_process(const clap_plugin_t *plugin,
                                         const clap_process_t *process) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("process", p->host);
 	if (process == NULL) {
 		return CLAP_PROCESS_ERROR;
 	}
@@ -1104,6 +1162,7 @@ static const void *gain_get_extension(const clap_plugin_t *plugin, const char *i
 
 static void gain_on_main_thread(const clap_plugin_t *plugin) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("main_thread", p->host);
 	p->main_thread_calls++;
 	p->params[9] = (double)p->main_thread_calls;
 }
@@ -1141,6 +1200,7 @@ static const clap_plugin_t *gain_create_plugin(const clap_plugin_factory_t *fact
 	}
 	gain_set_defaults(p);
 	p->host = host;
+	GAIN_THREAD_TRACE("create", host);
 	p->plugin.desc = descriptor;
 	p->plugin.plugin_data = p;
 	p->plugin.init = gain_init;

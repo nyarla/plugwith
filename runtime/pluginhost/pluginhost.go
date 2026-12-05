@@ -2,6 +2,17 @@
 // native wrapper plugin. The wrapper packages (runtime/vst2plugin and
 // runtime/vst3plugin) provide the format-specific ABI and use Hosted for
 // everything behind it.
+//
+// # Threading
+//
+// A wrapper is called from whatever OS thread the outer host chooses, so the
+// package cannot use the calling goroutine for a plugin's main-thread
+// contract. Inner VST3 and CLAP instances are created on a process-wide
+// executor goroutine pinned with runtime.LockOSThread. mainThreadHosted
+// dispatches every non-audio Hosted call to that thread; ProcessFloat and
+// ProcessDouble stay on the host's audio thread. The executor is shared by all
+// instances in the process, so probes, template instances and multiple
+// wrapper instances observe the same main thread.
 package pluginhost
 
 import (

@@ -35,7 +35,25 @@ type clapHosted struct {
 	pending map[int]float32
 }
 
-func openCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error) {
+// openCLAPHosted creates the inner plugin on the shared main thread and wraps
+// it so every later main-thread call is dispatched to the same OS thread.
+func openCLAPHosted(path, pluginID string, opts OpenOptions) (Hosted, error) {
+	main := pluginMainThread()
+	var host *clapHosted
+	var openErr error
+	if err := main.run(func() {
+		host, openErr = newCLAPHosted(path, pluginID, opts)
+	}); err != nil {
+		return nil, err
+	}
+	if openErr != nil {
+		return nil, openErr
+	}
+	return newMainThreadHosted(host, main, opts.Logger), nil
+}
+
+// newCLAPHosted opens the plugin. It must run on a pinned OS thread.
+func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error) {
 	logger := opts.Logger
 	if logger == nil {
 		logger = log.Default()

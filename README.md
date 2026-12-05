@@ -542,6 +542,10 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   `inner_vst2.go` / `inner_vst3.go` / `inner_clap.go` が各形式を実装する。
 - `Open` / `ProbeDescription` — 形式判定、内部プラグインの読み込み、
   ファクトリ表示用の情報収集。
+- `mainThreadHosted` — 内部 VST3 / CLAP の非オーディオ呼び出しを、
+  `runtime.LockOSThread` したプロセス共有のメインスレッドへ
+  ディスパッチする。`ProcessFloat` / `ProcessDouble` は呼び出し元の
+  オーディオスレッドで直接実行する。
 - `Null` — 未設定・読み込み失敗時の 2 in / 2 out パススルー。
 
 `runtime/vst2plugin` パッケージ:
@@ -707,12 +711,21 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `plugwith-vst2` は 1 つの共有ライブラリにつき 1 つの内部プラグインを
   持ちます。複数の内部プラグインを同時に使う場合は、設定ファイルを変えた
   別名の `.so`（コピーまたはシンボリックリンク）を用意してください。
-- `plugwith-vst2` の VST3 / CLAP のライフサイクルは、VST2 ホストが
-  `effOpen` / `effMainsChanged` / `effEditOpen` / `effClose` を同じメイン
-  スレッドから呼ぶことを前提にしています。
+- `plugwith-vst2` の内部 VST3 / CLAP は、`runtime/pluginhost` が持つ
+  専用のメインスレッド 1 本に固定されます。VST2 ホストが `effOpen` /
+  `effMainsChanged` / `effEditOpen` / `effClose` をどの OS スレッドから
+  呼んでも、内部プラグインの生成から破棄までは同じスレッドで実行されます。
+  オーディオ処理だけは VST2 ホストのオーディオスレッドで行います。
+  この専用スレッドは DAW 自身の GUI スレッドとは別物です。
 - `plugwith-vst3` の VST3 / CLAP state は完全には保存されません。VST2 内部
   プラグインの chunk は保存しますが、VST3 / CLAP は正規化パラメータ値だけ
   を復元します。
+- `plugwith-vst3` の内部 VST3 / CLAP は、factory probe で作られる template
+  インスタンスを含め、`runtime/pluginhost` の専用メインスレッド 1 本に固定
+  されます。VST3 ホストが component / controller / GUI の操作をどの OS
+  スレッドから呼んでも、内部プラグインは同じスレッドでライフサイクル
+  コールバックを受け取ります。オーディオ処理だけは VST3 ホストの
+  オーディオスレッドで行います。
 - `plugwith-vst3` の VST3 / CLAP エディタ上でのパラメータ変更は、VST3
   ホストへのオートメーション通知にまだ反映されません（VST2 内部プラグイン
   の変更は転送します）。ホスト側から送られたパラメータ変更は内部

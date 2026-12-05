@@ -56,7 +56,7 @@
 | レイテンシ表示 | `Info` になし（`lib/vst2.Plugin.TailSize` はある） | `info` で表示 | `lib/clap` にはあるが `format` / CLI では未表示 |
 | レイテンシ補償 | なし | なし | なし |
 | トランスポート / time info | VST2 ホスト API はあるが JACK から未設定 | `lib/vst3` に process context があるが JACK から未設定 | `lib/clap` に process context があるが JACK から未設定 |
-| ラッパーのメインスレッド固定 | なし | なし | なし |
+| ラッパーのメインスレッド固定 | 対応（`pluginhost` の共通メインスレッド） | 対応（`pluginhost` の共通メインスレッド） | 対応（`pluginhost` の共通メインスレッド） |
 | モジュールの保持 | `Close` でアンロード | 終了まで保持（`KeepModuleLoaded`） | `lib/clap` に `KeepModuleLoaded` があるが `format` / ラッパーは未公開 |
 | macOS / Windows | 未検証。Linux 以外の VST2 ローダは未実装 | macOS / Windows バンドルは未対応 | macOS バンドルは明示的に非対応、Windows 未検証 |
 
@@ -118,8 +118,9 @@
 
 - CLAP の create / activate / deactivate / destroy と GUI 操作は「メインスレッド」で行う必要がある。
 - `format/clap.Probe` は `LockOSThread` で probe 全体を 1 本の OS スレッドに固定する。JACK の CLAP / VST3 runtime も `LockOSThread` する。
-- ラッパー（`plugwith-vst2` / `plugwith-vst3`）は、内部 VST3 / CLAP のインスタンス作成から破棄までを 1 本の OS スレッドに固定していない。
-- `lib/clap` の thread-check は `pw_host_new` 時に記録した `pthread_self()` と比較する。ラッパーでは cgo コールバックのたびに同じ OS スレッドが保証されないため、プラグインから見ると「メインスレッドではない」状態になり得る。
+- ラッパー（`plugwith-vst2` / `plugwith-vst3`）は、内部 VST3 / CLAP のインスタンス作成から破棄までを `runtime/pluginhost` の共通メインスレッド 1 本に固定する。`pluginhost` は `runtime.LockOSThread` した専用 goroutine を持ち、非オーディオの `Hosted` 呼び出しをすべてそこへディスパッチする（`ProcessFloat` / `ProcessDouble` はオーディオスレッドに残す）。
+- `lib/clap` の thread-check は `pw_host_new` 時に記録した `pthread_self()` と比較する。ラッパーの内部 CLAP はこの専用スレッドで生成されるため、`init` / `activate` / `on_main_thread` / `timer` / `destroy` はプラグインから見ても同じメインスレッドになる。VST3 も component / controller の生成から terminate まで同じスレッドで扱う。
+- 外側ホスト（DAW）のメインスレッドと `pluginhost` の専用スレッドは別である。X11 やプラグインのメインスレッドコールバックは専用スレッドで直列化されるため、ホストの GUI スレッドとは一致しない。
 - VST3 の `IRunLoop` は `IPlugFrame` 経由でのみ提供する。`IHostApplication` の host context 経由では提供しない。
 - ホストが `IRunLoop` を提供しない場合、`plugwith-vst3` の内部エディタ idle は既定で無効。`PLUGWITH_VST3_IDLE_THREAD=1` で補助スレッドを使えるが、CLAP / JUCE ではメインスレッド規約違反により UI がフリーズすることがある。
 
@@ -197,7 +198,7 @@
 
 ### 1.6 優先順位
 
-1. **High の安全性・ハング**: `X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）、`V2-11`（VST3 ラッパーの編集キュー）、`CL-06`（CLAP GUI ライフサイクル）。`X-02`（probe timeout）と `X-14`（state の任意パス）は対応済み。
+1. **High の安全性・ハング**: `X-21`（cgo export の panic）、`V2-11`（VST3 ラッパーの編集キュー）、`CL-06`（CLAP GUI ライフサイクル）。`X-02`（probe timeout）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）は対応済み。
 2. **形式パリティの中核**: `X-27`（`Hosted` の能力不足）、`V3-06`〜`V3-10`（VST3 の state / output changes / context / programs / bus）、`CL-11`〜`CL-16`（CLAP の state / latency / transport / double / requests / keep-loaded）、`V2-13`（VST2 の latency / tail）。
 3. **形式判定・scan・設定・state の整合性**: `X-01`、`X-03`〜`X-05`、`X-12`、`X-13`、`X-15`、`X-16`、`X-18`、`V3-02`、`V3-05`、`V3-12`、`CL-17`、`CL-18`。
 4. **リアルタイム性・トランスポート**: `X-06`、`X-07`、`V2-05`、`CL-13`、`V3-08`。
@@ -229,7 +230,7 @@
 - [x] **X-14** state chunk からの任意プラグイン・パスの再ロードを禁止し、設定済みパス / ID との照合を必須にする。state に記録された選択が設定と一致しない場合は、パラメータも内部 chunk も含めて state 全体を拒否する。
 - [ ] **X-15** state のパラメータ復元を index 優先から ID 優先（VST2 は index）に変更する。
 - [ ] **X-16** state 形式に前方互換性とチェックサムを追加し、`HasInner` の意味を実際の chunk の有無に合わせる。
-- [ ] **X-17** ラッパーの内部 VST3 / CLAP のインスタンス生成から破棄までを 1 本の OS スレッドに固定する。
+- [x] **X-17** ラッパーの内部 VST3 / CLAP のインスタンス生成から破棄までを 1 本の OS スレッドに固定する。`runtime/pluginhost` の共通メインスレッドが全 `Hosted` 呼び出しをディスパッチする。
 - [ ] **X-18** sidecar 設定を環境変数でプラグインを指定した場合にも読み、フィールド単位でマージする。
 - [ ] **X-19** ラッパー内の CLAP / VST3 エディタに XEmbed の `EMBEDDED_NOTIFY`、子ウィンドウ map、フォーカス処理を追加する。
 - [ ] **X-20** エディタの有無に関係なく、CLAP / VST3 の main-thread 要求と timer を処理するサービスを設ける。
@@ -357,7 +358,7 @@
 - [ ] **V3-06 / V3-07 / V3-08 / V3-09** 内部 VST3 の state / output changes / process context / program list を `Hosted` 経由で VST2 ラッパーへ接続する。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
-- [ ] **X-17** 内部 VST3 のメインスレッド固定を修正する。
+- [x] **X-17** 内部 VST3 のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドが component / controller の生成から破棄までを扱う。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 VST3 エディタの XEmbed 処理を追加する。
 - [ ] **X-20** エディタなしでも VST3 の restart / run loop を処理する。
@@ -375,7 +376,7 @@
 - [ ] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う（新規）。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
-- [ ] **X-17** 内部 VST3 のメインスレッド固定を修正する。
+- [x] **X-17** 内部 VST3 のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドが component / controller の生成から破棄までを扱う。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 VST3 エディタの XEmbed 処理を追加する。
 - [ ] **X-20** エディタなしでも VST3 の restart / run loop を処理する。
@@ -441,7 +442,7 @@
 - [ ] **CL-17** 同じ `.clap` の複数インスタンスを扱う場合の entry 共有を修正する。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
-- [ ] **X-17** 内部 CLAP のメインスレッド固定を修正する。
+- [x] **X-17** 内部 CLAP のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドで `clap.Open` / activate / GUI / timer / close を実行する。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 CLAP エディタの XEmbed 処理を追加する。
 - [ ] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
@@ -461,7 +462,7 @@
 - [ ] **CL-19** parameter rescan / clear / flush を `clapHosted` に反映する。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
-- [ ] **X-17** 内部 CLAP のメインスレッド固定を修正する。
+- [x] **X-17** 内部 CLAP のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドで `clap.Open` / activate / GUI / timer / close を実行する。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 CLAP エディタの XEmbed 処理を追加する。
 - [ ] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
@@ -783,7 +784,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 - 影響: 将来 state にフィールドを追加すると古い実装で `trailing bytes` エラーになる。破損 state が偶然パースされ得る。`HasInner` は「内部 chunk を含む」という意味に見えるが、実際は「内部プラグインが設定されている」に近い。
 - 対応案: 長さ付き TLV 形式にする、または version ごとのデコーダを用意する。CRC / hash を追加する。`HasInner` を `len(InnerChunk) > 0` に合わせるか、フィールド名を `HasInnerPlugin` に変更する。
 
-#### X-17 ラッパーの VST3 / CLAP メインスレッド契約が守られていない（High）
+#### X-17 ラッパーの VST3 / CLAP メインスレッド契約が守られていない（High / 対応済み）
 
 - 根拠:
   - `format/clap` / `lib/clap` は `Open` などの呼び出し側に `runtime.LockOSThread` を要求している。`Probe` は内部で probe 全体を固定する。
@@ -794,7 +795,17 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
   - `runtime/jack/clap.go` / `runtime/jack/vst3.go` は `LockOSThread` している。
 - 内容: Go の goroutine は OS スレッドに固定されないため、`Open` 時とその後の `Activate` / `OnMainThread` / `Timer` / `Close` が別の OS スレッドで実行され得る。`lib/clap` の thread-check は `pw_host_new` 時に記録した `pthread_self()` と比較するだけなので、プラグインから見ると「メインスレッドではない」状態になる。
 - 影響: CLAP プラグインの `clap: host-misbehaving` / `plugin-misbehaving`、UI フリーズ、最悪はプラグイン内部の assert やクラッシュ。VST3 でもメインスレッド前提のプラグインが壊れ得る。
-- 対応案: ラッパーのプラグインインスタンス生成から破棄までを 1 本の OS スレッドに固定する。少なくとも `pluginhost` の VST3/CLAP バックエンドで `runtime.LockOSThread` の所有権を明確にし、`Close` まで解除しない設計にする。ホストのメインスレッド OS スレッドで実行されることを保証できない場合は、専用の OS スレッドに処理をディスパッチする。
+- 対応: `runtime/pluginhost/mainthread.go` にプロセス共有のメインスレッド実行器を追加した。
+  - `startMainThread` は `runtime.LockOSThread` した goroutine を起動し、タスクを 1 本の OS スレッドで直列実行する。スレッド ID を記録し、実行器自身からの再入は同じスレッド上で inline 実行してデッドロックを避ける。
+  - `mainThreadHosted` が `Hosted` を包み、`Describe`、パラメータ、state、サンプルレート / ブロックサイズ、activate / deactivate、GUI、idle、`Close` をすべてこのスレッドへディスパッチする。`ProcessFloat` / `ProcessDouble` はオーディオスレッドのまま直接呼ぶ。
+  - `openCLAPHosted` / `openVST3Hosted` は `clap.Open` / `vst3host.Open` 自体をメインスレッドで実行し、以降のインスタンス操作も同じスレッドに固定する。VST2 内部プラグインはメインスレッド契約がないため従来どおり直接呼ぶ。
+  - 実行器はプロセス共有なので、同じラッパー内の複数インスタンス、factory probe の template インスタンス、VST3 と CLAP の混在も同じメインスレッドを見る。タスクの panic は境界で捕捉してログに残し、実行器は継続する。
+- 回帰テスト:
+  - `runtime/pluginhost/mainthread_test.go` — 同一 OS スレッド、直列化、panic 回復、再入 inline、停止後の拒否。
+  - `runtime/pluginhost/mainthread_native_test.go` — 実 CLAP / VST3 フィクスチャの thread trace で create / init / activate / deactivate / destroy が同一スレッド、process / start_processing がオーディオスレッドであることを確認する。VST3 と CLAP が同じメインスレッドを共有することも確認する。
+  - `runtime/vst2plugin/mainthread_integration_test.go` — `plugwith-vst2` の c-shared を実際にロードし、内部 CLAP のライフサイクルが 1 本のスレッドに固定されることを確認する。
+  - `runtime/vst3plugin/mainthread_integration_test.go` — `plugwith-vst3` の c-shared を実際にロードし、factory probe の template インスタンスを含めて内部 VST3 のライフサイクルが 1 本のスレッドに固定されることを確認する。
+  - ネイティブフィクスチャには `PWCLAP_THREAD_TRACE` / `PW_VST3_THREAD_TRACE` を追加し、OS スレッド ID と `clap.thread-check` の結果をファイルへ記録する。既定では無効。
 
 #### X-18 sidecar 設定が環境変数のプラグイン指定時に読まれない（Medium）
 
@@ -1061,6 +1072,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 
 - **X-02**: `probePlugin` は専用プロセスグループの kill、`Cmd.WaitDelay`、fd 3 の読み取り期限、隠しコマンドの stdout フォールバック廃止を実装している。
 - **X-14**: `pluginhost.SelectionMatches` が state のプラグイン選択と設定を照合し、両ラッパーは一致しない state を丸ごと拒否する。state からの再ロード経路は削除した。
+- **X-17**: `runtime/pluginhost/mainthread.go` のプロセス共有メインスレッドが、内部 VST3 / CLAP の生成から破棄までの非オーディオ呼び出しを 1 本の OS スレッドへディスパッチする。`pluginhost` のネイティブテストと両ラッパーの c-shared 結合テストで、thread trace が全ライフサイクルで同じスレッドを示すことを確認した。
 - **V2-01**: `lib/vst2/vst_linux.go` の `lastDLError` は `dlerror()` の戻り値を `free` しない。
 - **V2-02**: `format/vst2/preflight.go` は Linux でディレクトリを VST2 として許可しない。
 - **V2-03**: `lib/vst2/effect.go` は C 側のサイズ / オフセットを起動時に照合し、不一致なら `EffectHeader` を無効にする。32 ビット実機は未検証。
@@ -1070,8 +1082,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 
 ### 3.5 実装順序の提案
 
-1. **安全性・ハングの解消**（`X-14`（state の任意パス）は対応済み）
-   - `X-17`（ラッパーのメインスレッド固定）
+1. **安全性・ハングの解消**（`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）は対応済み）
    - `X-21`（cgo export の panic）
    - `V2-11`（VST3 ラッパーの編集キュー）
    - `CL-06`（CLAP GUI ライフサイクル）
