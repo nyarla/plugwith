@@ -288,7 +288,20 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 	case opCanDo:
 		return p.canDo(readCString(ptr, 128))
 	case opGetTailSize:
-		return 0
+		if samples, ok := p.host.Tail(); ok {
+			if samples < 0 {
+				// VST2 has no infinite-tail value. Report "unknown" rather
+				// than letting a negative int leak into the host.
+				return 1
+			}
+			if samples == 0 {
+				return 0
+			}
+			return int64(samples)
+		}
+		// VST2 uses 1 to mean "unknown", so an inner format that cannot
+		// describe its tail must not be reported as "no tail" (0).
+		return 1
 	case opIdle:
 		p.host.EditorIdle()
 		return 0

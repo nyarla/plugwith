@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nyarla/plugwith/format/clap"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 const clapMaxBlock = 8192
@@ -29,6 +30,9 @@ type clapHosted struct {
 	showPending bool
 	showRetryAt time.Time
 	params      []clap.ParamInfo
+	paramIDs    map[uint32]int
+
+	outputChanges []ParamChange
 
 	// pending holds the normalized values set by the host since the last
 	// process call. CLAP has no main-thread set_value in clap.params, so
@@ -91,6 +95,10 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 			if info, ok := inst.ParameterInfo(index); ok {
 				a.params = append(a.params, info)
 			}
+		}
+		a.paramIDs = make(map[uint32]int, len(a.params))
+		for index, info := range a.params {
+			a.paramIDs[info.ID] = index
 		}
 	}
 	return a, nil
@@ -248,9 +256,115 @@ func (a *clapHosted) SetCurrentProgramName(name string) {}
 func (a *clapHosted) CanReceiveMIDI() bool { return len(a.inst.NoteInputs()) > 0 }
 func (a *clapHosted) CanSendMIDI() bool    { return len(a.inst.NoteOutputs()) > 0 }
 
-func (a *clapHosted) GetChunk(isProgram bool) []byte { return nil }
+// GetChunk keeps the legacy chunk path working for the wrappers. It returns
+// the same clap.state stream as State; CLAP has no bank/program split.
+func (a *clapHosted) GetChunk(isProgram bool) []byte {
+	data, err := a.State()
+	if err != nil {
+		if a.debug {
+			a.logger.Printf("cannot read CLAP state: %v", err)
+		}
+		return nil
+	}
+	return data
+}
+
 func (a *clapHosted) SetChunk(data []byte, isProgram bool) error {
+	return a.SetState(data)
+}
+
+func (a *clapHosted) State() ([]byte, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inst == nil {
+		return nil, fmt.Errorf("CLAP instance is closed")
+	}
+	return a.inst.State()
+}
+
+func (a *clapHosted) SetState(data []byte) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inst == nil {
+		return fmt.Errorf("CLAP instance is closed")
+	}
+	if err := a.inst.SetState(data); err != nil {
+		return err
+	}
+	// The restored state replaces queued host automation and output
+	// parameter changes from before the restore.
+	clear(a.pending)
+	a.outputChanges = nil
 	return nil
+}
+
+func (a *clapHosted) CanSaveState() bool    { return a != nil && a.inst != nil && a.inst.HasState() }
+func (a *clapHosted) CanRestoreState() bool { return a.CanSaveState() }
+
+func (a *clapHosted) Latency() (int, bool) {
+	if a == nil || a.inst == nil || a.inst.Info == nil || a.inst.Info.LatencySamples == nil {
+		return 0, false
+	}
+	return int(*a.inst.Info.LatencySamples), true
+}
+
+func (a *clapHosted) Tail() (int, bool) {
+	if a == nil || a.inst == nil || a.inst.Info == nil || a.inst.Info.TailSamples == nil {
+		return 0, false
+	}
+	value := *a.inst.Info.TailSamples
+	if value == ^uint32(0) {
+		return InfiniteTail, true
+	}
+	return int(value), true
+}
+
+func (a *clapHosted) SetTimeInfo(info *vst2.TimeInfo) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inst == nil {
+		return
+	}
+	a.inst.SetProcessContext(clapContextFromTimeInfo(info))
+}
+
+func (a *clapHosted) TakeOutputParameterChanges() []ParamChange {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.outputChanges) == 0 {
+		return nil
+	}
+	out := make([]ParamChange, len(a.outputChanges))
+	copy(out, a.outputChanges)
+	a.outputChanges = a.outputChanges[:0]
+	return out
+}
+
+// collectOutputChangesLocked maps the CLAP parameter IDs from the last process
+// call to wrapper indexes and normalized values.
+func (a *clapHosted) collectOutputChangesLocked(changes []clap.ParameterChange) {
+	if len(changes) == 0 {
+		a.outputChanges = a.outputChanges[:0]
+		return
+	}
+	out := make([]ParamChange, 0, len(changes))
+	for _, change := range changes {
+		index, ok := a.paramIDs[change.ID]
+		if !ok {
+			continue
+		}
+		info, ok := a.paramInfo(index)
+		if !ok {
+			continue
+		}
+		out = append(out, ParamChange{
+			Index: index,
+			ID:    change.ID,
+			Frame: int32(change.Frame),
+			Value: normalizeCLAP(info, change.Value),
+		})
+	}
+	a.outputChanges = out
 }
 
 func (a *clapHosted) SupportsDouble() bool { return true }
@@ -319,6 +433,7 @@ func (a *clapHosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.outputChanges = a.outputChanges[:0]
 	if !a.active {
 		return nil, nil
 	}
@@ -332,6 +447,7 @@ func (a *clapHosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 	leave()
 	if err == nil {
 		clear(a.pending)
+		a.collectOutputChangesLocked(result.ParameterChanges)
 	}
 	return midiEventsFromCLAP(result.Events), err
 }

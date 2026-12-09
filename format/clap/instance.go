@@ -225,6 +225,16 @@ type ProcessFrame struct {
 	Events []MIDIEvent
 }
 
+// ParameterChange is one output parameter change emitted during a process
+// call. ID is the clap.id of the parameter; Frame is the sample offset inside
+// the processed block; Value is the plain value in the parameter's [Min, Max]
+// range.
+type ParameterChange struct {
+	ID    uint32
+	Frame uint32
+	Value float64
+}
+
 // ProcessResult reports what the plugin produced for a process cycle.
 type ProcessResult struct {
 	// Status is the clap_process_status of the last processed block.
@@ -232,6 +242,9 @@ type ProcessResult struct {
 	// Events are the MIDI events the plugin emitted. Events that have no
 	// MIDI encoding are omitted.
 	Events []MIDIEvent
+	// ParameterChanges are the output parameter values the plugin emitted.
+	// Note expressions, gesture events and transport events are not included.
+	ParameterChanges []ParameterChange
 }
 
 // Process runs the plugin for one process cycle. Blocks larger than the
@@ -242,8 +255,9 @@ func (i *Instance) Process(frame ProcessFrame) (ProcessResult, error) {
 	}
 	result, err := i.core.ProcessFloat(frame.Frames, frame.Inputs, frame.Outputs, coreEvents(frame.Events))
 	converted := ProcessResult{
-		Status: int32(result.Status),
-		Events: midiEventsFromCore(result.Events),
+		Status:           int32(result.Status),
+		Events:           midiEventsFromCore(result.Events),
+		ParameterChanges: parameterChangesFromCore(result.Events),
 	}
 	return converted, err
 }

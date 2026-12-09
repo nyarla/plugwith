@@ -337,6 +337,18 @@ func (i *Instance) QueueParameter(id uint32, value float64) bool {
 	return i.SetParameterValue(id, value)
 }
 
+// ClearPendingParameters discards host automation queued for the next process
+// call. It is used after restoring state so automation from before the restore
+// does not overwrite the restored values.
+func (i *Instance) ClearPendingParameters() {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.pendingParams = nil
+}
+
 // PendingParameterCount returns the number of parameter changes waiting for
 // the next Process or FlushParameters call.
 func (i *Instance) PendingParameterCount() int {

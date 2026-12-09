@@ -54,6 +54,8 @@ int32_t goVST3AudioInputs(uint64_t id);
 int32_t goVST3AudioOutputs(uint64_t id);
 int goVST3CanReceiveMIDI(uint64_t id);
 int goVST3CanSendMIDI(uint64_t id);
+uint32_t goVST3LatencySamples(uint64_t id);
+uint32_t goVST3TailSamples(uint64_t id);
 int32_t goVST3ParamCount(uint64_t id);
 int goVST3ParamInfo(uint64_t id, int32_t index, pw_vst3_param_info* out);
 double goVST3ParamValue(uint64_t id, int32_t index);
@@ -638,7 +640,10 @@ public:
 		                                                                          : kResultFalse;
 	}
 
-	uint32 PLUGIN_API getLatencySamples() override { return 0; }
+	uint32 PLUGIN_API getLatencySamples() override
+	{
+		return bridge_ != 0 ? goVST3LatencySamples(bridge_) : 0;
+	}
 
 	tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override
 	{
@@ -721,7 +726,10 @@ public:
 		return ok ? kResultOk : kResultFalse;
 	}
 
-	uint32 PLUGIN_API getTailSamples() override { return kNoTail; }
+	uint32 PLUGIN_API getTailSamples() override
+	{
+		return bridge_ != 0 ? goVST3TailSamples(bridge_) : kNoTail;
+	}
 
 	tresult PLUGIN_API connect(IConnectionPoint* other) override
 	{

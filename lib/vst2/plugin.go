@@ -533,6 +533,20 @@ func (p *Plugin) TailSize() int {
 	return int(p.Dispatch(PlugGetTailSize, 0, 0, nil, 0))
 }
 
+// InitialDelay returns the latency in samples reported by the AEffect header.
+// It is the value VST2 hosts use as the plugin's processing delay.
+func (p *Plugin) InitialDelay() int {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.p == nil {
+		return 0
+	}
+	return int(p.p.initialDelay)
+}
+
 // MIDIInputChannels returns the number of MIDI input channels reported by the
 // plugin, sanitized to 0..16.
 func (p *Plugin) MIDIInputChannels() int {

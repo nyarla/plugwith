@@ -242,7 +242,7 @@
 - [ ] **X-24** `runtime/standalone`、`runtime/pluginhost`、JACK 結合、X11、ラッパーの回帰テストを追加する（`T-01`〜`T-08`）。
 - [ ] **X-25** 形式非依存の `Kind` から VST2 カテゴリへの変換で、不明を Effect ではなく Unknown にする。
 - [ ] **X-26** CLI / JACK / ラッパーで `HasEditor` の意味を統一し、「controller がある」と「X11 view を作れる」を分ける。
-- [ ] **X-27** `Hosted` に VST3 / CLAP の完全 state / latency / tail / transport / output parameter changes を追加し、内部状態をラッパーから扱えるようにする（新規）。
+- [x] **X-27** `Hosted` に VST3 / CLAP の完全 state / latency / tail / transport / output parameter changes を追加し、内部状態をラッパーから扱えるようにする（新規）。
 - [ ] **X-28** ラッパーの環境変数取得を `os.Getenv` と libc `getenv` で統一する（新規）。
 - [ ] **X-29** 非 Linux の `Preflight` と `Open` の対応判定を一致させる（新規）。
 
@@ -256,7 +256,7 @@
 - [x] **V2-04** 上流の `Plugin.Close` リークと `effEditTop` の数値依存を解消する。`lib/vst2` がコールバックを正しいキーで解除し、`PlugEditTop` を公開する。
 - [x] **V2-06** VST2 エディタと audio thread の同時呼び出しを直列化する。`lib/vst2.Plugin` の `Dispatch` と `ProcessFloat` / `ProcessDouble` は同じ mutex を共有する（GUI が audio を待たせる副作用は X-06）。
 - [ ] **V2-05** JACK の VST2 ホストが `ProcessLevel` を realtime のまま固定している。process callback の前後で realtime / user を切り替える。
-- [ ] **V2-13** VST2 の latency / tail を `Info` とラッパーへ公開する（新規）。`lib/vst2.Plugin.TailSize` と `AEffect.InitialDelay` は取得できるが、`format/vst2.Info` に未収録で、VST2 ラッパーの `effGetTailSize` は 0 を返す。
+- [ ] **V2-13** VST2 の latency / tail を `Info` とラッパーへ公開する（新規）。`lib/vst2.Plugin.TailSize` / `InitialDelay` は取得でき、VST2 ラッパーの `effGetTailSize` は内部値を使うようになったが、`format/vst2.Info` と `audioMasterGetInputLatency` / `OutputLatency` は未対応。
 - [ ] **X-12** パス正規化と state の `Config.Plugin` の絶対化を統一する。
 - [ ] **X-13** VST2 の `VersionNumber` / `UniqueIDFor` とラッパーの ID 生成を修正する。
 - [ ] **X-22** VST2 のアンロード方針を VST3 / CLAP の `KeepLoaded` と統一する。
@@ -318,11 +318,11 @@
 
 - [ ] **V3-01** `HasEditor` を「edit controller がある」ではなく「X11 view を作れる」で判定する。
 - [ ] **V3-02** `ModulePath` のアーキテクチャ・補助ライブラリ選択を修正する。現状は優先アーキテクチャの後、他アーキテクチャや任意の `.so` へフォールバックする。
-- [ ] **V3-03** ラッパーが内部プラグインのレイテンシ・テール・output parameter changes を伝えるようにする。
+- [ ] **V3-03** ラッパーが内部プラグインのレイテンシ・テール・output parameter changes を伝えるようにする。X-27 で VST3 ラッパーの latency / tail と VST2 ラッパーの tail は内部値へ接続済み。VST3 ラッパーの未知テールは `kNoTail`、無限テールは `kInfiniteTail`、VST2 ラッパーの未知 / 無限テールは `1` として扱う。output parameter changes の配線が残る。
 - [ ] **V3-04** 再 activate 失敗後に無音のまま復帰しない状態を修正する。
-- [ ] **V3-06** `format/vst3` に component / controller state を公開する（新規）。`lib/vst3` の `State` / `ComponentState` / `ControllerState` が `format` から使えない。
-- [ ] **V3-07** `format/vst3` に `OutputParameterChanges` を公開し、JACK / ラッパーへ伝える（新規）。
-- [ ] **V3-08** `format/vst3` に `ProcessContext` / transport を公開し、JACK transport から設定する（新規）。
+- [ ] **V3-06** `format/vst3` に component / controller state を公開する（新規）。X-27 で `format/vst3.State` / `SetState` と `Hosted` 接続は追加済み。残るのは CLI / JACK の state 永続化。
+- [ ] **V3-07** `format/vst3` に `OutputParameterChanges` を公開し、JACK / ラッパーへ伝える（新規）。X-27 で `format/vst3.OutputParameterChanges` と `Hosted.TakeOutputParameterChanges` は追加済み。JACK / ラッパーの配線が残る。
+- [ ] **V3-08** `format/vst3` に `ProcessContext` / transport を公開し、JACK transport から設定する（新規）。X-27 で `format/vst3.SetProcessContext` と `Hosted.SetTimeInfo` は追加済み。JACK からの設定が残る。
 - [ ] **V3-09** `format/vst3.Instance` に program list / program 名取得を公開し、`Hosted` のプログラム API へ接続する（新規）。
 - [ ] **V3-10** `format/vst3` に bus 一覧を公開する。現状はチャンネル数の合計だけを保持する（新規）。
 - [ ] **X-12** `Probe` / `Open` のパスを絶対化し、`Info.Path` と state のパスを統一する。
@@ -356,7 +356,7 @@
 #### 2.3.4 VST2 ラッパー（`plugwith-vst2`）
 
 - [ ] **V3-01** 内部 VST3 の `HasEditor` で VST2 ホストの editor フラグが誤らないようにする。
-- [ ] **V3-03** 内部 VST3 のレイテンシ・テールを VST2 ホストへ伝える（現状は `effGetTailSize` が 0）。
+- [ ] **V3-03** 内部 VST3 のレイテンシ・テールを VST2 ホストへ伝える。X-27 で `effGetTailSize` は内部 `Hosted.Tail()` を使うようになった。latency の伝達は未対応。
 - [ ] **V3-06 / V3-07 / V3-08 / V3-09** 内部 VST3 の state / output changes / process context / program list を `Hosted` 経由で VST2 ラッパーへ接続する。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
@@ -372,7 +372,7 @@
 #### 2.3.5 VST3 ラッパー（`plugwith-vst3`）
 
 - [ ] **V3-01** 内部 VST3 の `HasEditor` を X11 view の有無で判定する。
-- [ ] **V3-03** 内部 VST3 のレイテンシ・テール・output parameter changes を VST3 ホストへ伝える。
+- [ ] **V3-03** 内部 VST3 のレイテンシ・テール・output parameter changes を VST3 ホストへ伝える。X-27 で latency / tail は内部値へ接続済み。未知テールは `kNoTail`、無限テールは `kInfiniteTail` を返す。output parameter changes の配線が残る。
 - [ ] **V3-05** `SetState` で内部プラグインのロード失敗をパススルーで隠さない。
 - [ ] **V3-06 / V3-07 / V3-08 / V3-09** 内部 VST3 の state / output changes / process context / program list を VST3 ホストへ伝える。
 - [ ] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う（新規）。
@@ -507,7 +507,7 @@
 
 ### 3.1 新規課題（2026-12-05 追加）
 
-#### X-27 `Hosted` に VST3 / CLAP の完全 state / latency / tail / transport / output changes がない（High / Medium）
+#### X-27 `Hosted` に VST3 / CLAP の完全 state / latency / tail / transport / output changes がない（High / Medium・対応済み）
 
 - 根拠:
   - `runtime/pluginhost/pluginhost.go` の `Hosted` は `GetChunk` / `SetChunk` を持つが、latency / tail / time info / process context / output parameter changes のメソッドがない。
@@ -515,41 +515,42 @@
   - `runtime/vst3plugin/shim.cpp` の `getLatencySamples()` は 0、`getTailSamples()` は `kNoTail`。
   - `lib/vst3` は `State` / `OutputParameterChanges` / `ProcessContext` を、`lib/clap` は `State` / latency / tail / `ProcessContext` を持つが、`Hosted` から到達できない。
 - 影響: 内部が VST3 / CLAP のラッパーは state・レイテンシ・テール・トランスポート・output automation をすべて失う。形式パリティの根本的な不足。
-- 対応案: `Hosted` に次のような共通 API を追加し、各形式のアダプタで実装する。
-  - `State() ([]byte, error)` / `SetState([]byte) error`（VST2 は bank / program chunk を内包）
-  - `Latency() (samples int, ok bool)` / `Tail() (samples int, ok bool)`
-  - `SetTimeInfo(*vst2.TimeInfo)` / `SetProcessContext(...)`（形式ごとの変換はアダプタ側）
+- 対応: `Hosted` に次の共通 API を追加し、各形式のアダプタで実装した。
+  - `State() ([]byte, error)` / `SetState([]byte) error`（VST2 は bank / program chunk を内包、VST3 は component / controller、CLAP は `clap.state`）
+  - `Latency() (samples int, ok bool)` / `Tail() (samples int, ok bool)`（無限テールは `InfiniteTail` = -1、`ok=true`）
+  - `SetTimeInfo(*vst2.TimeInfo)`（VST3 / CLAP アダプタが process context / transport へ変換する）
   - `TakeOutputParameterChanges() []ParamChange`
   - `CanSaveState() bool` / `CanRestoreState() bool`
-- VST2 内部は既存の `GetChunk` / `SetChunk` を共通 state の実装に使う。
+- `vst2Hosted` / `vst3Hosted` / `clapHosted` の `GetChunk` / `SetChunk` も共通 state へ接続した。既存ラッパーの state chunk は内部 VST3 / CLAP の完全 state を保存・復元する。VST3 ラッパーの `getLatencySamples` / `getTailSamples` は内部値を使う。
+- 検証: `runtime/pluginhost` の state envelope、transport 変換、VST2 / VST3 / CLAP の state・latency・tail・output automation、`format/vst3` / `format/clap` の state・context・parameter changes のネイティブフィクスチャテストを追加した。
 
 #### V2-13 VST2 の latency / tail が `Info` とラッパーに出ていない（Medium）
 
 - 根拠:
   - `lib/vst2.Plugin` は `TailSize()` を持ち、`AEffect.InitialDelay` も読める。
   - `format/vst2.Info` には latency / tail のフィールドがない。
-  - `runtime/vst2plugin/plugin.go` の `opGetTailSize` は常に 0。
+  - `runtime/vst2plugin/plugin.go` の `opGetTailSize` は X-27 で内部 `Hosted.Tail()` を使うようになった。
   - `format/vst2.Host` は `audioMasterGetInputLatency` / `OutputLatency` を実装していない。
 - 影響: VST2 内部プラグインの遅延・テールが外側ホストに伝わらない。JACK の遅延補償もできない。
 - 対応案: `format/vst2.Info` に `LatencySamples` / `TailSamples` を追加し、`Plugin.TailSize` / `InitialDelay` / `HostGetInputLatency` から収集する。VST2 ラッパーの `effGetTailSize`、`audioMasterGetInputLatency` / `OutputLatency` を内部値へ対応させる。
 
-#### V3-06 `format/vst3` に state がない（High / Medium）
+#### V3-06 `format/vst3` に state がない（High / Medium・X-27 で format / Hosted は対応済み）
 
-- 根拠: `lib/vst3/state.go` は `State` / `SetState` / `ComponentState` / `ControllerState` / `SetComponentState` / `SetControllerState` を持つが、`format/vst3.Instance` には対応するメソッドがない。`runtime/pluginhost/inner_vst3.go` の `GetChunk` / `SetChunk` は常に nil。
+- 根拠: X-27 前は `lib/vst3/state.go` の `State` / `SetState` / `ComponentState` / `ControllerState` が `format/vst3.Instance` から使えず、`runtime/pluginhost/inner_vst3.go` の `GetChunk` / `SetChunk` は常に nil だった。現在は `format/vst3.State` / `Instance.State` / `SetState` と `Hosted` の state API が接続され、ラッパー state の inner chunk に component / controller state が入る。残るのは CLI / JACK の state 永続化。
 - 影響: VST3 内部プラグインの component / controller state をラッパー state に保存できず、modulation・内蔵シーケンス・controller 設定が失われる。CLI / JACK の state 永続化にも使えない。
-- 対応案: `format/vst3.State`（Component / Controller）と `Instance.State` / `SetState` を公開し、`Hosted` の state API に接続する。VST2 内部の chunk と同様に、ラッパー state の inner chunk へ格納する。
+- 対応案: `format/vst3.State`（Component / Controller）と `Instance.State` / `SetState` を公開し、`Hosted` の state API に接続する（X-27 で実施済み）。VST2 内部の chunk と同様に、ラッパー state の inner chunk へ格納する。
 
 #### V3-07 VST3 の output parameter changes が失われる（Medium）
 
-- 根拠: `lib/vst3.Instance.OutputParameterChanges` は process 後の変更を返すが、`format/vst3.Instance.ProcessFloat` / `ProcessDouble` は MIDI イベントだけを返し、parameter changes を読まない。`runtime/vst3plugin/shim.cpp` の `process` は `data.outputParameterChanges` を `flushParameterEdits` で自前キューから埋めるだけで、内部 VST3 の output changes を渡さない。
+- 根拠: X-27 で `format/vst3.OutputParameterChanges` と `Hosted.TakeOutputParameterChanges` は追加された。残る問題は `runtime/vst3plugin/shim.cpp` の `process` が `data.outputParameterChanges` を `flushParameterEdits` で自前キューから埋めるだけで、内部 VST3 / CLAP の output changes を渡さないこと。
 - 影響: 内部プラグインのオートメーション（内蔵 LFO、シーケンサ、editor 操作）が外側ホストへ伝わらない。VST3 ラッパーの output automation が欠落する。
-- 対応案: `format/vst3` に `TakeOutputParameterChanges` を追加し、`runtime/pluginhost.Hosted` に `TakeOutputParameterChanges` を設ける。VST3 ラッパーの `Component::process` で `outputParameterChanges` に積む。VST2 ラッパーは `hostAutomate` / `BeginEdit` / `EndEdit` に変換する。
+- 対応案: `format/vst3` に `TakeOutputParameterChanges` を追加し、`runtime/pluginhost.Hosted` に `TakeOutputParameterChanges` を設ける（X-27 で実施済み）。VST3 ラッパーの `Component::process` で `outputParameterChanges` に積む。VST2 ラッパーは `hostAutomate` / `BeginEdit` / `EndEdit` に変換する。
 
 #### V3-08 VST3 の process context / transport が未配線（Medium）
 
-- 根拠: `lib/vst3.Instance.SetProcessContext` / `ProcessContext` はあるが、`format/vst3` は公開していない。`runtime/jack/vst3.go` は JACK transport を読まず、`service` で context を設定しない。
+- 根拠: X-27 で `format/vst3.SetProcessContext` / `ProcessContext` と `Hosted.SetTimeInfo` は追加された。`runtime/jack/vst3.go` は JACK transport を読まず、`service` で context を設定しない。
 - 影響: テンポ同期、再生位置、ループ、拍子、トランスポート停止が VST3 プラグインへ伝わらない。
-- 対応案: `format/vst3` に `SetProcessContext` を追加し、`runtime/jack` で JACK transport から `lib/vst3.ProcessContext` を構築する。`Hosted` にも time info / context の共通 API を設ける。
+- 対応案: `format/vst3` に `SetProcessContext` を追加し、`runtime/jack` で JACK transport から `lib/vst3.ProcessContext` を構築する（format / Hosted は X-27 で実施済み）。
 
 #### V3-09 VST3 の program list が `Open` インスタンスから使えない（Medium）
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/nyarla/plugwith/internal/panicguard"
+	"github.com/nyarla/plugwith/lib/vst2"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
@@ -72,6 +73,19 @@ func (h *panicHosted) CanSendMIDI() bool            { h.fail("CanSendMIDI"); ret
 func (h *panicHosted) GetChunk(bool) []byte { h.fail("GetChunk"); return nil }
 func (h *panicHosted) SetChunk([]byte, bool) error {
 	h.fail("SetChunk")
+	return nil
+}
+func (h *panicHosted) State() ([]byte, error) { h.fail("State"); return nil, nil }
+func (h *panicHosted) SetState([]byte) error  { h.fail("SetState"); return nil }
+func (h *panicHosted) CanSaveState() bool     { h.fail("CanSaveState"); return false }
+func (h *panicHosted) CanRestoreState() bool  { h.fail("CanRestoreState"); return false }
+func (h *panicHosted) Latency() (int, bool)   { h.fail("Latency"); return 0, false }
+func (h *panicHosted) Tail() (int, bool)      { h.fail("Tail"); return 0, false }
+func (h *panicHosted) SetTimeInfo(*vst2.TimeInfo) {
+	h.fail("SetTimeInfo")
+}
+func (h *panicHosted) TakeOutputParameterChanges() []pluginhost.ParamChange {
+	h.fail("TakeOutputParameterChanges")
 	return nil
 }
 func (h *panicHosted) SupportsDouble() bool     { h.fail("SupportsDouble"); return false }
@@ -280,6 +294,22 @@ func TestBridgeValueRecoversPanicsFromEveryHostedMethod(t *testing.T) {
 					return 0
 				}); got != 0 {
 					t.Errorf("goVST3CanReceiveMIDI = %d, want 0", got)
+				}
+			},
+		},
+		{
+			export: "goVST3LatencySamples",
+			call: func(t *testing.T, b *Bridge, id uint64) {
+				if got := bridgeValue(id, "goVST3LatencySamples", func(b *Bridge) uint32 { return b.LatencySamples() }); got != 0 {
+					t.Errorf("goVST3LatencySamples = %d, want 0", got)
+				}
+			},
+		},
+		{
+			export: "goVST3TailSamples",
+			call: func(t *testing.T, b *Bridge, id uint64) {
+				if got := bridgeValue(id, "goVST3TailSamples", func(b *Bridge) uint32 { return b.TailSamples() }); got != 0 {
+					t.Errorf("goVST3TailSamples = %d, want the recovered zero value", got)
 				}
 			},
 		},

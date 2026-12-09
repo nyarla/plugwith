@@ -39,6 +39,10 @@ type vst2Hosted struct {
 
 	outputMu sync.Mutex
 	output   []MIDIEvent
+
+	timeMu      sync.RWMutex
+	timeInfo    vst2.TimeInfo
+	hasTimeInfo bool
 }
 
 func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
@@ -61,10 +65,12 @@ func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
 		h.SendEvents = true
 		h.ReceiveEvents = true
 		h.TimeInfoFunc = func(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
-			if a.callbacks.TimeInfo == nil {
-				return nil
+			if a.callbacks.TimeInfo != nil {
+				if info := a.callbacks.TimeInfo(flags); info != nil {
+					return info
+				}
 			}
-			return a.callbacks.TimeInfo(flags)
+			return a.currentTimeInfo()
 		}
 		h.Automate = func(index int32, value float32) {
 			if a.callbacks.Automate != nil {
@@ -258,6 +264,92 @@ func (a *vst2Hosted) SetChunk(data []byte, isProgram bool) error {
 	}
 	return nil
 }
+
+// State packs both the bank and program chunk. The VST2 wrapper's
+// effGetChunk still uses GetChunk so a host that asks for a program chunk
+// keeps the historical format-specific result.
+func (a *vst2Hosted) State() ([]byte, error) {
+	return encodeVST2State(hostedVST2State{
+		Bank:    a.GetChunk(false),
+		Program: a.GetChunk(true),
+	})
+}
+
+func (a *vst2Hosted) SetState(data []byte) error {
+	state, err := decodeVST2State(data)
+	if err != nil {
+		return err
+	}
+	// A plugin that only exposes one kind of chunk reports nil for the other
+	// half. Sending an empty effSetChunk for that half would clear the chunk
+	// that was just restored.
+	if len(state.Bank) > 0 {
+		if err := a.SetChunk(state.Bank, false); err != nil {
+			return err
+		}
+	}
+	if len(state.Program) > 0 {
+		if err := a.SetChunk(state.Program, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *vst2Hosted) CanSaveState() bool    { return true }
+func (a *vst2Hosted) CanRestoreState() bool { return true }
+
+func (a *vst2Hosted) Latency() (int, bool) {
+	if a == nil || a.inst == nil {
+		return 0, false
+	}
+	plugin := a.plugin()
+	if plugin == nil {
+		return 0, false
+	}
+	return plugin.InitialDelay(), true
+}
+
+func (a *vst2Hosted) Tail() (int, bool) {
+	if a == nil || a.inst == nil {
+		return 0, false
+	}
+	plugin := a.plugin()
+	if plugin == nil {
+		return 0, false
+	}
+	return plugin.TailSize(), true
+}
+
+func (a *vst2Hosted) SetTimeInfo(info *vst2.TimeInfo) {
+	a.timeMu.Lock()
+	defer a.timeMu.Unlock()
+	if info == nil {
+		a.timeInfo = vst2.TimeInfo{}
+		a.hasTimeInfo = false
+		return
+	}
+	a.timeInfo = *info
+	a.hasTimeInfo = true
+}
+
+// currentTimeInfo returns a copy of the transport supplied through
+// SetTimeInfo. The copy is needed because a VST2 plugin may retain the
+// pointer for the duration of the host callback only.
+func (a *vst2Hosted) currentTimeInfo() *vst2.TimeInfo {
+	a.timeMu.RLock()
+	defer a.timeMu.RUnlock()
+	if !a.hasTimeInfo {
+		return nil
+	}
+	info := a.timeInfo
+	return &info
+}
+
+// TakeOutputParameterChanges reports nothing: a VST2 inner plugin emits
+// automation through audioMasterAutomate, which openVST2Hosted already
+// forwards through Callbacks.Automate.
+func (a *vst2Hosted) TakeOutputParameterChanges() []ParamChange { return nil }
 
 func (a *vst2Hosted) SupportsDouble() bool {
 	return a.info.DoubleProcessing || a.plugin().CanProcessFloat64()

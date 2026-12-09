@@ -32,10 +32,10 @@ func TestEveryCgoExportHasPanicRecovery(t *testing.T) {
 			t.Errorf("export %s does not call a panic guard", fn.Name.Name)
 		}
 	}
-	// There are 41 goVST3* exports in bridge.go. Keep the count close to the
+	// There are 43 goVST3* exports in bridge.go. Keep the count close to the
 	// real number so a parser regression does not silently pass this test.
-	if checked != 41 {
-		t.Fatalf("checked %d exports, want 41", checked)
+	if checked != 43 {
+		t.Fatalf("checked %d exports, want 43", checked)
 	}
 }
 

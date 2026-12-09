@@ -602,6 +602,7 @@ CPlugin *VSTPluginMain(HostCallback host) {
 	plugin->getParameter = getParameter;
 	plugin->numPrograms = 2;
 	plugin->numParams = 2;
+	plugin->initialDelay = 42;
 	plugin->numInputs = 2;
 	plugin->numOutputs = 2;
 	plugin->flags = (1 << 4) | (1 << 5) | (1 << 12); /* float, chunks, double */

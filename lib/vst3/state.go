@@ -45,9 +45,14 @@ func (i *Instance) SetState(state State) error {
 		return err
 	}
 	if len(state.Controller) == 0 && !i.HasEditor() {
+		i.ClearPendingParameters()
 		return nil
 	}
-	return i.SetControllerState(state.Controller)
+	if err := i.SetControllerState(state.Controller); err != nil {
+		return err
+	}
+	i.ClearPendingParameters()
+	return nil
 }
 
 // ComponentState returns the IComponent state as a byte copy. A plugin that

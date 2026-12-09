@@ -1,10 +1,13 @@
 package vst2plugin
 
 import (
+	"io"
+	"log"
 	"testing"
 	"unsafe"
 
 	"github.com/nyarla/plugwith/lib/vst2"
+	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
 func TestFillParameterProperties(t *testing.T) {
@@ -160,5 +163,39 @@ func TestParseEvents(t *testing.T) {
 	}
 	if got[0].Frame != 3 || len(got[0].Data) != 3 || got[0].Data[1] != 60 {
 		t.Errorf("event = %+v", got[0])
+	}
+}
+
+type tailHosted struct {
+	pluginhost.Hosted
+	samples int
+	ok      bool
+}
+
+func (h *tailHosted) Tail() (int, bool) { return h.samples, h.ok }
+
+func TestGetTailSizeUsesInnerTail(t *testing.T) {
+	tests := []struct {
+		name    string
+		samples int
+		ok      bool
+		want    int64
+	}{
+		{"finite tail", 321, true, 321},
+		{"no tail", 0, true, 0},
+		{"negative tail", -1, true, 1},
+		{"infinite tail", pluginhost.InfiniteTail, true, 1},
+		{"unknown tail", 0, false, 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			plugin := &Plugin{
+				host:   &tailHosted{samples: test.samples, ok: test.ok},
+				logger: log.New(io.Discard, "", 0),
+			}
+			if got := plugin.dispatch(opGetTailSize, 0, 0, nil, 0); got != test.want {
+				t.Errorf("effGetTailSize = %d, want %d", got, test.want)
+			}
+		})
 	}
 }

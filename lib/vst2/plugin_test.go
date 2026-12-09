@@ -86,6 +86,9 @@ func TestPluginLifecycleAndMetadata(t *testing.T) {
 	if got := p.TailSize(); got != 321 {
 		t.Errorf("TailSize = %d", got)
 	}
+	if got := p.InitialDelay(); got != 42 {
+		t.Errorf("InitialDelay = %d, want 42", got)
+	}
 	if got := p.MIDIInputChannels(); got != 1 {
 		t.Errorf("MIDIInputChannels = %d", got)
 	}

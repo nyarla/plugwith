@@ -1644,6 +1644,20 @@ public:
 		contextSet_ = true;
 	}
 
+	void clearProcessContext()
+	{
+		userContext_ = {};
+		contextSet_ = false;
+		context_ = {};
+	}
+
+	void clearPendingParameters()
+	{
+		std::lock_guard<std::mutex> lock(parameterMutex_);
+		pendingParameters_.clear();
+		editorChanges_.clear();
+	}
+
 	ProcessContext processContext() const { return context_; }
 
 	int32 parameterCount() const
@@ -3002,6 +3016,18 @@ extern "C" void pwvst3_instance_get_process_context(pwvst3_instance* instance,
 	if (instance == nullptr || context == nullptr)
 		return;
 	processContextToC(instance->impl.processContext(), *context);
+}
+
+extern "C" void pwvst3_instance_clear_process_context(pwvst3_instance* instance)
+{
+	if (instance != nullptr)
+		instance->impl.clearProcessContext();
+}
+
+extern "C" void pwvst3_instance_clear_pending_parameters(pwvst3_instance* instance)
+{
+	if (instance != nullptr)
+		instance->impl.clearPendingParameters();
 }
 
 extern "C" int pwvst3_instance_process_f32(pwvst3_instance* instance, int32_t frames,

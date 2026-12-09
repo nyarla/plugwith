@@ -442,6 +442,52 @@ func (b *Bridge) CanSendMIDI() bool {
 	return b.host != nil && b.host.CanSendMIDI()
 }
 
+// LatencySamples reports the inner plugin latency to the VST3 host. An
+// unknown latency is reported as zero, which is what a VST3 host expects from
+// a plugin that does not implement latency compensation.
+func (b *Bridge) LatencySamples() uint32 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0
+	}
+	samples, ok := b.host.Latency()
+	if !ok || samples <= 0 {
+		return 0
+	}
+	if uint64(samples) > uint64(^uint32(0)) {
+		return ^uint32(0)
+	}
+	return uint32(samples)
+}
+
+// TailSamples reports the inner plugin tail to the VST3 host. An unknown tail
+// is reported as Vst::kNoTail (zero) so the host does not apply a finite tail
+// that the wrapper cannot justify and so an unconfigured wrapper keeps the
+// pre-X-27 behaviour. A finite tail of exactly 0xFFFFFFFF is reported as
+// kInfiniteTail, which is the only value VST3 reserves for an endless tail.
+func (b *Bridge) TailSamples() uint32 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0
+	}
+	samples, ok := b.host.Tail()
+	if !ok {
+		return 0
+	}
+	if samples < 0 {
+		// Hosted.InfiniteTail: VST3 represents this as kInfiniteTail.
+		return ^uint32(0)
+	}
+	if uint64(samples) >= uint64(^uint32(0)) {
+		return ^uint32(0)
+	}
+	return uint32(samples)
+}
+
 func (b *Bridge) ParamCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1080,6 +1126,20 @@ func goVST3CanSendMIDI(id C.uint64_t) C.int {
 			return 1
 		}
 		return 0
+	})
+}
+
+//export goVST3LatencySamples
+func goVST3LatencySamples(id C.uint64_t) C.uint32_t {
+	return bridgeValue(uint64(id), "goVST3LatencySamples", func(b *Bridge) C.uint32_t {
+		return C.uint32_t(b.LatencySamples())
+	})
+}
+
+//export goVST3TailSamples
+func goVST3TailSamples(id C.uint64_t) C.uint32_t {
+	return bridgeValue(uint64(id), "goVST3TailSamples", func(b *Bridge) C.uint32_t {
+		return C.uint32_t(b.TailSamples())
 	})
 }
 

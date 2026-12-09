@@ -8,6 +8,8 @@ import (
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 // errMainThreadStopped is returned when a call is dispatched to a main-thread
@@ -284,6 +286,68 @@ func (h *mainThreadHosted) GetChunk(isProgram bool) (chunk []byte) {
 
 func (h *mainThreadHosted) SetChunk(data []byte, isProgram bool) error {
 	return h.runErr("set state", func() error { return h.Hosted.SetChunk(data, isProgram) })
+}
+
+func (h *mainThreadHosted) State() ([]byte, error) {
+	var data []byte
+	var stateErr error
+	err := h.main.run(func() { data, stateErr = h.Hosted.State() })
+	if err != nil {
+		h.report("get complete state", err)
+		return nil, err
+	}
+	if stateErr != nil {
+		h.report("get complete state", stateErr)
+		return nil, stateErr
+	}
+	return data, nil
+}
+
+func (h *mainThreadHosted) SetState(data []byte) error {
+	return h.runErr("set complete state", func() error { return h.Hosted.SetState(data) })
+}
+
+func (h *mainThreadHosted) CanSaveState() (ok bool) {
+	h.run("save state capability", func() { ok = h.Hosted.CanSaveState() })
+	return ok
+}
+
+func (h *mainThreadHosted) CanRestoreState() (ok bool) {
+	h.run("restore state capability", func() { ok = h.Hosted.CanRestoreState() })
+	return ok
+}
+
+func (h *mainThreadHosted) Latency() (samples int, ok bool) {
+	h.run("latency", func() { samples, ok = h.Hosted.Latency() })
+	return samples, ok
+}
+
+func (h *mainThreadHosted) Tail() (samples int, ok bool) {
+	h.run("tail", func() { samples, ok = h.Hosted.Tail() })
+	return samples, ok
+}
+
+// SetTimeInfo stays on the caller's thread. Transport is supplied from the
+// audio thread immediately before processing and must not wait for the main
+// thread. The inline call still uses the task panic guard so a broken inner
+// plugin cannot unwind into the wrapper's cgo export.
+func (h *mainThreadHosted) SetTimeInfo(info *vst2.TimeInfo) {
+	if err := executeMainThreadTask(func() { h.Hosted.SetTimeInfo(info) }); err != nil {
+		h.report("set time info", err)
+	}
+}
+
+// TakeOutputParameterChanges stays on the caller's thread for the same reason
+// as SetTimeInfo: it drains automation produced by the process call that just
+// returned.
+func (h *mainThreadHosted) TakeOutputParameterChanges() (changes []ParamChange) {
+	if err := executeMainThreadTask(func() {
+		changes = h.Hosted.TakeOutputParameterChanges()
+	}); err != nil {
+		h.report("take output parameter changes", err)
+		return nil
+	}
+	return changes
 }
 
 func (h *mainThreadHosted) SupportsDouble() (ok bool) {
