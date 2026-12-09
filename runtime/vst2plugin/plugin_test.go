@@ -90,6 +90,9 @@ func TestPluginDispatchAndState(t *testing.T) {
 		t.Fatalf("effect = params %d, in %d, out %d",
 			plugin.effect.numParams, plugin.effect.numInputs, plugin.effect.numOutputs)
 	}
+	if plugin.effect.initialDelay != 42 {
+		t.Errorf("initialDelay = %d, want the inner latency 42", plugin.effect.initialDelay)
+	}
 
 	name := make([]byte, 64)
 	if got := plugin.dispatch(opGetEffectName, 0, 0, unsafe.Pointer(&name[0]), 0); got != 1 {

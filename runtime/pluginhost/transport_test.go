@@ -144,3 +144,78 @@ func TestFixedPointConversion(t *testing.T) {
 		}
 	}
 }
+
+func TestTimeInfoFromVST3ProcessContext(t *testing.T) {
+	ctx := vst3host.ProcessContext{
+		State: vst3host.ProcessPlaying | vst3host.ProcessCycleActive |
+			vst3host.ProcessRecording | vst3host.ProcessSystemTimeValid |
+			vst3host.ProcessProjectTimeValid | vst3host.ProcessBarPositionValid |
+			vst3host.ProcessCycleValid | vst3host.ProcessTempoValid |
+			vst3host.ProcessTimeSigValid | vst3host.ProcessSMPTEValid |
+			vst3host.ProcessClockValid,
+		SampleRate:           48000,
+		ProjectTimeSamples:   24000,
+		SystemTime:           1234,
+		ProjectTimeMusic:     2,
+		BarPositionMusic:     0,
+		CycleStartMusic:      0,
+		CycleEndMusic:        4,
+		Tempo:                120,
+		TimeSigNumerator:     3,
+		TimeSigDenominator:   4,
+		SMPTEOffsetSubframes: 12,
+		FrameRateFPS:         25,
+		SamplesToNextClock:   24,
+	}
+	info := TimeInfoFromVST3ProcessContext(ctx)
+	if info.SamplePos != 24000 || info.SampleRate != 48000 {
+		t.Errorf("sample position = %v/%v", info.SamplePos, info.SampleRate)
+	}
+	if info.PpqPos != 2 || info.BarStartPos != 0 || info.CycleEndPos != 4 {
+		t.Errorf("musical positions = %v/%v/%v", info.PpqPos, info.BarStartPos, info.CycleEndPos)
+	}
+	if info.Tempo != 120 || info.TimeSigNumerator != 3 || info.TimeSigDenominator != 4 {
+		t.Errorf("tempo/signature = %v %d/%d", info.Tempo, info.TimeSigNumerator, info.TimeSigDenominator)
+	}
+	if info.NanoSeconds != 1234 || info.SMPTEOffset != 12 ||
+		info.SMPTEFrameRate != vst2.SMPTE25fps || info.SamplesToNextClock != 24 {
+		t.Errorf("system/SMPTE/clock = %v/%d/%v/%d",
+			info.NanoSeconds, info.SMPTEOffset, info.SMPTEFrameRate, info.SamplesToNextClock)
+	}
+	for _, flag := range []vst2.TimeInfoFlag{
+		vst2.NanosValid, vst2.PpqPosValid, vst2.BarsValid, vst2.CyclePosValid,
+		vst2.TempoValid, vst2.TimeSigValid, vst2.SMPTEValid, vst2.ClockValid,
+		vst2.TransportPlaying, vst2.TransportCycleActive, vst2.TransportRecording,
+	} {
+		if info.Flags&flag == 0 {
+			t.Errorf("Flags = %#x, missing %#x", info.Flags, flag)
+		}
+	}
+}
+
+func TestVST3ContextRoundTrip(t *testing.T) {
+	original := &vst2.TimeInfo{
+		SamplePos:          100,
+		SampleRate:         44100,
+		PpqPos:             1.5,
+		Tempo:              90,
+		BarStartPos:        0,
+		CycleStartPos:      0,
+		CycleEndPos:        4,
+		TimeSigNumerator:   6,
+		TimeSigDenominator: 8,
+		Flags: vst2.PpqPosValid | vst2.TempoValid | vst2.BarsValid |
+			vst2.CyclePosValid | vst2.TimeSigValid | vst2.TransportPlaying,
+	}
+	roundTrip := TimeInfoFromVST3ProcessContext(VST3ProcessContextFromTimeInfo(original))
+	if roundTrip.SamplePos != original.SamplePos || roundTrip.SampleRate != original.SampleRate {
+		t.Errorf("sample position = %v/%v", roundTrip.SamplePos, roundTrip.SampleRate)
+	}
+	if roundTrip.PpqPos != original.PpqPos || roundTrip.Tempo != original.Tempo ||
+		roundTrip.CycleEndPos != original.CycleEndPos {
+		t.Errorf("round trip = %+v", roundTrip)
+	}
+	if roundTrip.Flags&vst2.TransportPlaying == 0 || roundTrip.Flags&vst2.TimeSigValid == 0 {
+		t.Errorf("round-trip flags = %#x", roundTrip.Flags)
+	}
+}

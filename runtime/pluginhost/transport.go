@@ -10,6 +10,21 @@ import (
 
 const clapFixedPointFactor = 1 << 31
 
+// VST3ProcessContextFromTimeInfo converts a VST2 time-info snapshot into the
+// context VST3 plugins receive. JACK uses it to feed the same transport to a
+// directly opened VST3 instance that Hosted.SetTimeInfo feeds to a wrapped
+// instance.
+func VST3ProcessContextFromTimeInfo(info *vst2.TimeInfo) vst3host.ProcessContext {
+	return vst3ProcessContextFromTimeInfo(info)
+}
+
+// CLAPProcessContextFromTimeInfo converts a VST2 time-info snapshot into the
+// transport CLAP plugins receive. A nil input returns nil so the caller can
+// clear the context.
+func CLAPProcessContextFromTimeInfo(info *vst2.TimeInfo) *clap.ProcessContext {
+	return clapContextFromTimeInfo(info)
+}
+
 // vst3ProcessContextFromTimeInfo converts a VST2 time-info snapshot into the
 // context VST3 plugins receive. VST2 has separate validity flags; the
 // corresponding VST3 state flags are only set when the source field is valid.
@@ -191,5 +206,76 @@ func smpteFrameRate(rate vst2.SMPTEFrameRate) int32 {
 		return 60
 	default:
 		return 0
+	}
+}
+
+// TimeInfoFromVST3ProcessContext converts the process context a VST3 host
+// supplies to the VST2 time-info shape used by Hosted.SetTimeInfo. It is the
+// inverse of VST3ProcessContextFromTimeInfo for the fields both formats
+// represent.
+func TimeInfoFromVST3ProcessContext(ctx vst3host.ProcessContext) *vst2.TimeInfo {
+	info := &vst2.TimeInfo{
+		SamplePos:  float64(ctx.ProjectTimeSamples),
+		SampleRate: ctx.SampleRate,
+	}
+	if ctx.State&vst3host.ProcessSystemTimeValid != 0 {
+		info.NanoSeconds = float64(ctx.SystemTime)
+		info.Flags |= vst2.NanosValid
+	}
+	if ctx.State&vst3host.ProcessProjectTimeValid != 0 {
+		info.PpqPos = ctx.ProjectTimeMusic
+		info.Flags |= vst2.PpqPosValid
+	}
+	if ctx.State&vst3host.ProcessTempoValid != 0 {
+		info.Tempo = ctx.Tempo
+		info.Flags |= vst2.TempoValid
+	}
+	if ctx.State&vst3host.ProcessBarPositionValid != 0 {
+		info.BarStartPos = ctx.BarPositionMusic
+		info.Flags |= vst2.BarsValid
+	}
+	if ctx.State&vst3host.ProcessCycleValid != 0 {
+		info.CycleStartPos = ctx.CycleStartMusic
+		info.CycleEndPos = ctx.CycleEndMusic
+		info.Flags |= vst2.CyclePosValid
+	}
+	if ctx.State&vst3host.ProcessTimeSigValid != 0 {
+		info.TimeSigNumerator = ctx.TimeSigNumerator
+		info.TimeSigDenominator = ctx.TimeSigDenominator
+		info.Flags |= vst2.TimeSigValid
+	}
+	if ctx.State&vst3host.ProcessSMPTEValid != 0 {
+		info.SMPTEOffset = ctx.SMPTEOffsetSubframes
+		info.SMPTEFrameRate = vst2SMPTEFrameRate(ctx.FrameRateFPS)
+		info.Flags |= vst2.SMPTEValid
+	}
+	if ctx.State&vst3host.ProcessClockValid != 0 {
+		info.SamplesToNextClock = ctx.SamplesToNextClock
+		info.Flags |= vst2.ClockValid
+	}
+	if ctx.State&vst3host.ProcessPlaying != 0 {
+		info.Flags |= vst2.TransportPlaying
+	}
+	if ctx.State&vst3host.ProcessCycleActive != 0 {
+		info.Flags |= vst2.TransportCycleActive
+	}
+	if ctx.State&vst3host.ProcessRecording != 0 {
+		info.Flags |= vst2.TransportRecording
+	}
+	return info
+}
+
+func vst2SMPTEFrameRate(fps int32) vst2.SMPTEFrameRate {
+	switch fps {
+	case 24:
+		return vst2.SMPTE24fps
+	case 25:
+		return vst2.SMPTE25fps
+	case 30:
+		return vst2.SMPTE30fps
+	case 60:
+		return vst2.SMPTE60fps
+	default:
+		return vst2.SMPTE30fps
 	}
 }

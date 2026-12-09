@@ -46,6 +46,8 @@ func writeVST2Info(w io.Writer, info *vst2host.Info, short bool) {
 	}
 	row("Parameters:", "%d", info.NumParams)
 	row("Programs:", "%d", info.NumPrograms)
+	row("Latency:", "%s", vst3LatencyString(info.LatencySamples))
+	row("Tail:", "%s", vst3TailString(info.TailSamples))
 	if info.CurrentProgram != "" {
 		row("Current program:", "%s", info.CurrentProgram)
 	}

@@ -2,6 +2,7 @@ package vst3plugin
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -64,6 +65,9 @@ func (h *stateTestHosted) SetParamValue(index int, value float32) {
 	}
 	h.params[index] = value
 }
+
+func (h *stateTestHosted) CanSaveState() bool    { return false }
+func (h *stateTestHosted) CanRestoreState() bool { return false }
 
 func (h *stateTestHosted) GetChunk(isProgram bool) []byte {
 	return []byte{0xC0, 0xFF, 0xEE}
@@ -472,5 +476,78 @@ func TestGetStateWithoutHostRecordsTheSelection(t *testing.T) {
 	}
 	if name := b.host.Describe().Name; !strings.Contains(name, "load failed") {
 		t.Errorf("hosted plugin = %q, want the pass-through instance", name)
+	}
+}
+
+type completeStateHosted struct {
+	*stateTestHosted
+	state        []byte
+	stateErr     error
+	setStateErr  error
+	stateCalls   int
+	setStateCall int
+}
+
+func (h *completeStateHosted) CanSaveState() bool    { return true }
+func (h *completeStateHosted) CanRestoreState() bool { return true }
+
+func (h *completeStateHosted) State() ([]byte, error) {
+	h.stateCalls++
+	return append([]byte(nil), h.state...), h.stateErr
+}
+
+func (h *completeStateHosted) SetState(data []byte) error {
+	h.setStateCall++
+	if h.setStateErr != nil {
+		return h.setStateErr
+	}
+	h.state = append([]byte(nil), data...)
+	return nil
+}
+
+func TestGetStatePrefersCompleteState(t *testing.T) {
+	base := newStateTestHosted(1)
+	host := &completeStateHosted{stateTestHosted: base, state: []byte("complete-state")}
+	b, _ := newStateTestBridge(t, config{Plugin: "/plugins/complete.vst3"}, base)
+	b.host = host
+
+	state, err := decodeWrapperState(b.GetState())
+	if err != nil {
+		t.Fatalf("decodeWrapperState: %v", err)
+	}
+	if !bytes.Equal(state.InnerChunk, []byte("complete-state")) {
+		t.Errorf("inner state = %q, want the complete state", state.InnerChunk)
+	}
+	if host.stateCalls != 1 {
+		t.Errorf("State calls = %d, want 1", host.stateCalls)
+	}
+	if len(base.chunks) != 0 {
+		t.Errorf("legacy GetChunk was used: %+v", base.chunks)
+	}
+}
+
+func TestSetStatePrefersCompleteStateAndFallsBack(t *testing.T) {
+	base := newStateTestHosted(1)
+	host := &completeStateHosted{stateTestHosted: base}
+	b, _ := newStateTestBridge(t, config{Plugin: "/plugins/complete.vst3"}, base)
+	b.host = host
+	data := vst3StateFor(t, config{Plugin: "/plugins/complete.vst3"}, nil, []byte("complete-state"))
+
+	if !b.SetState(data) {
+		t.Fatal("SetState rejected a matching state")
+	}
+	if host.setStateCall != 1 {
+		t.Errorf("SetState calls = %d, want 1", host.setStateCall)
+	}
+	if len(base.chunks) != 0 {
+		t.Errorf("SetState success also used the legacy path: %+v", base.chunks)
+	}
+
+	host.setStateErr = errors.New("complete state rejected")
+	if !b.SetState(data) {
+		t.Fatal("SetState did not fall back to the legacy chunk")
+	}
+	if len(base.chunks) != 1 || !bytes.Equal(base.chunks[0], []byte("complete-state")) {
+		t.Errorf("legacy fallback = %+v, want the inner chunk", base.chunks)
 	}
 }

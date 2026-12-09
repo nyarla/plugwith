@@ -78,6 +78,7 @@ int goVST3EditorCanResize(uint64_t id);
 int goVST3CheckEditorSize(uint64_t id, int32_t* width, int32_t* height);
 int goVST3SetEditorSize(uint64_t id, int32_t width, int32_t height);
 int goVST3TakeEditorResize(uint64_t id, int32_t* width, int32_t* height);
+void goVST3SetTransport(uint64_t id, const pw_vst3_transport* transport);
 int goVST3ProcessFloat(uint64_t id, int32_t frames, float** inputs, int32_t inputChannels,
                        float** outputs, int32_t outputChannels, pw_vst3_midi_event* events,
                        int32_t eventCount);
@@ -87,6 +88,9 @@ int goVST3ProcessDouble(uint64_t id, int32_t frames, double** inputs, int32_t in
 int32_t goVST3OutputEventCount(uint64_t id);
 int goVST3OutputEvent(uint64_t id, int32_t index, uint32_t* frame, uint8_t* buffer,
                       uint32_t capacity, uint32_t* size);
+int32_t goVST3OutputParameterChangeCount(uint64_t id);
+int goVST3OutputParameterChange(uint64_t id, int32_t index, int32_t* param, int32_t* frame, float* value);
+void goVST3ClearOutputParameterChanges(uint64_t id);
 int goVST3TakeAutomateEvent(uint64_t id, int32_t* param, float* value);
 int goVST3TakeControlEvent(uint64_t id, int32_t* kind, int32_t* param, float* value);
 }
@@ -665,6 +669,7 @@ public:
 		if (data.numSamples <= 0)
 			return kResultOk;
 
+		applyProcessContext(data.processContext);
 		applyInputParameterChanges(data.inputParameterChanges);
 
 		std::vector<pw_vst3_midi_event> events;
@@ -722,6 +727,7 @@ public:
 			                         static_cast<int32>(events.size())) != 0;
 
 		copyOutputEvents(data.outputEvents);
+		flushOutputParameterChanges(data.outputParameterChanges, data.numSamples);
 		flushParameterEdits(data.outputParameterChanges);
 		return ok ? kResultOk : kResultFalse;
 	}
@@ -752,6 +758,31 @@ private:
 		midiOutput_ = goVST3CanSendMIDI(bridge_) != 0;
 	}
 
+	void applyProcessContext(const ProcessContext* context)
+	{
+		if (context == nullptr)
+		{
+			goVST3SetTransport(bridge_, nullptr);
+			return;
+		}
+		pw_vst3_transport transport = {};
+		transport.sample_rate = context->sampleRate;
+		transport.project_time_samples = context->projectTimeSamples;
+		transport.system_time = context->systemTime;
+		transport.project_time_music = context->projectTimeMusic;
+		transport.bar_position_music = context->barPositionMusic;
+		transport.cycle_start_music = context->cycleStartMusic;
+		transport.cycle_end_music = context->cycleEndMusic;
+		transport.tempo = context->tempo;
+		transport.time_sig_numerator = context->timeSigNumerator;
+		transport.time_sig_denominator = context->timeSigDenominator;
+		transport.smpte_offset_subframes = context->smpteOffsetSubframes;
+		transport.frame_rate_fps = context->frameRate.framesPerSecond;
+		transport.samples_to_next_clock = context->samplesToNextClock;
+		transport.state = context->state;
+		goVST3SetTransport(bridge_, &transport);
+	}
+
 	void applyInputParameterChanges(IParameterChanges* changes)
 	{
 		if (changes == nullptr)
@@ -770,6 +801,34 @@ private:
 			if (queue->getPoint(points - 1, offset, value) == kResultOk)
 				goVST3SetParamValue(bridge_, static_cast<int32>(queue->getParameterId()), value);
 		}
+	}
+
+	void flushOutputParameterChanges(IParameterChanges* changes, int32 numSamples)
+	{
+		// A null output list must not consume the queue: the next process call
+		// with a valid list can still return the automation.
+		if (changes == nullptr)
+			return;
+		const int32 count = std::min<int32>(goVST3OutputParameterChangeCount(bridge_), kMaxParams);
+		for (int32 i = 0; i < count; i++)
+		{
+			int32 param = 0;
+			int32 frame = 0;
+			float value = 0;
+			if (!goVST3OutputParameterChange(bridge_, i, &param, &frame, &value))
+				continue;
+			if (frame < 0)
+				frame = 0;
+			if (numSamples > 0 && frame >= numSamples)
+				frame = numSamples - 1;
+			int32 index = 0;
+			IParamValueQueue* queue = changes->addParameterData(static_cast<ParamID>(param), index);
+			if (queue == nullptr)
+				continue;
+			int32 pointIndex = 0;
+			queue->addPoint(frame, value, pointIndex);
+		}
+		goVST3ClearOutputParameterChanges(bridge_);
 	}
 
 	void flushParameterEdits(IParameterChanges* changes)

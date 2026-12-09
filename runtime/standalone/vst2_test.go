@@ -137,6 +137,8 @@ func TestWriteVST2Info(t *testing.T) {
 		"Inputs / outputs:", "2 in / 2 out",
 		"MIDI inputs / outputs:", "1 / 0",
 		"Precision:", "float32, float64",
+		"Latency:", "unknown",
+		"Tail:", "unknown",
 		"Capabilities:",
 		"Parameters:",
 		"Programs:",

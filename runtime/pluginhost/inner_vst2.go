@@ -318,7 +318,12 @@ func (a *vst2Hosted) Tail() (int, bool) {
 	if plugin == nil {
 		return 0, false
 	}
-	return plugin.TailSize(), true
+	value := plugin.TailSize()
+	if value == 1 {
+		// VST2 uses 1 for an unknown/unbounded tail.
+		return InfiniteTail, true
+	}
+	return value, true
 }
 
 func (a *vst2Hosted) SetTimeInfo(info *vst2.TimeInfo) {

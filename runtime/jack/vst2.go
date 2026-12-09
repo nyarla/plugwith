@@ -58,6 +58,9 @@ type vst2Runtime struct {
 
 	midiOutBuffer jacklib.MidiBuffer
 
+	transport jackTransport
+	timeInfo  atomic.Pointer[vst2.TimeInfo]
+
 	mu sync.Mutex
 
 	done     chan struct{}
@@ -71,7 +74,7 @@ func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Clie
 	if err != nil {
 		return nil, err
 	}
-	return &vst2Runtime{
+	r := &vst2Runtime{
 		plugin:      inst.Plugin(),
 		host:        inst.Host(),
 		plan:        plan,
@@ -81,7 +84,9 @@ func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Clie
 		inChannels:  maxInt(1, plan.audioIn),
 		outChannels: maxInt(1, plan.audioOut),
 		done:        make(chan struct{}),
-	}, nil
+	}
+	r.host.TimeInfoFunc = r.timeInfoFunc
+	return r, nil
 }
 
 func chooseVST2ProcessMode(info *vst2host.Info) (processMode, error) {
@@ -102,7 +107,7 @@ func (r *vst2Runtime) start() error {
 	if err := r.registerPorts(); err != nil {
 		return err
 	}
-
+	applyLatency(r.audioOut, instLatency(r.plugin))
 	// Tell the plugin about the MIDI support that the JACK ports provide.
 	r.host.SendEvents = r.plan.midiIn
 	r.host.ReceiveEvents = r.plan.midiOut
@@ -121,6 +126,10 @@ func (r *vst2Runtime) start() error {
 		return fmt.Errorf("cannot set the JACK sample rate callback: %w", jacklib.StrError(code))
 	}
 	r.client.OnShutdown(func() { r.signalDone() })
+
+	// Publish the current transport before the plugin is resumed. The
+	// process callback refreshes it for every block.
+	r.updateTransport()
 
 	// Resume before activating the client: JACK may call the process
 	// callback as soon as the client is active.
@@ -284,6 +293,7 @@ func (r *vst2Runtime) process(nframes uint32) int {
 		r.allocateLocked(frames)
 	}
 	r.frames = frames
+	r.updateTransport()
 
 	r.midiOutBuffer = nil
 	if r.midiOut != nil {
@@ -423,6 +433,18 @@ func copyToJackDouble(dst []jacklib.AudioSample, src []float64) {
 	}
 }
 
+func instLatency(plugin *vst2.Plugin) *uint32 {
+	if plugin == nil {
+		return nil
+	}
+	value := plugin.InitialDelay()
+	if value < 0 {
+		return nil
+	}
+	samples := uint32(value)
+	return &samples
+}
+
 func maxInt(a, b int) int {
 	if a > b {
 		return a
@@ -484,11 +506,35 @@ func runVST2Client(path string, cfg config) error {
 		client.Close()
 		return err
 	}
-	defer r.stop()
+	started := false
+	defer func() {
+		r.stop()
+		if !started || cfg.saveStatePath == "" {
+			return
+		}
+		parts, err := vst2StateParts(inst)
+		if err != nil {
+			logger.Printf("cannot save plugin state: %v", err)
+			return
+		}
+		if err := writeJACKState(cfg.saveStatePath, vst2host.Format, parts); err != nil {
+			logger.Printf("cannot write plugin state %s: %v", cfg.saveStatePath, err)
+		}
+	}()
 
+	if cfg.statePath != "" {
+		parts, err := readJACKState(cfg.statePath, vst2host.Format)
+		if err != nil {
+			return fmt.Errorf("cannot load plugin state %s: %w", cfg.statePath, err)
+		}
+		if err := applyVST2State(inst, parts); err != nil {
+			return fmt.Errorf("cannot apply plugin state %s: %w", cfg.statePath, err)
+		}
+	}
 	if err := r.start(); err != nil {
 		return err
 	}
+	started = true
 	if editor != nil {
 		if err := editor.Start(ctx); err != nil {
 			return err
@@ -502,6 +548,9 @@ func runVST2Client(path string, cfg config) error {
 	}
 	fmt.Printf("Client: %s\n", client.GetName())
 	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
+	for _, line := range latencyTailLines(inst.Info.LatencySamples, inst.Info.TailSamples) {
+		fmt.Println(line)
+	}
 	if editor != nil {
 		fmt.Println("Editor: X11 window opened")
 	}

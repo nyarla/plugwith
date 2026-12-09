@@ -170,3 +170,14 @@ func TestProcessContextRoundTripAndClear(t *testing.T) {
 		t.Errorf("ProcessContext after Clear = %+v, want zero", got)
 	}
 }
+
+func TestSetStateEmptyIsNoOp(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "floatonly"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.SetState(State{}); err != nil {
+		t.Errorf("SetState(empty) = %v, want nil", err)
+	}
+}

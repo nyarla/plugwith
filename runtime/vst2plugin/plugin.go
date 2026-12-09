@@ -150,6 +150,11 @@ func (p *Plugin) writeEffect() {
 	p.effect.numParams = C.int32_t(maxInt(0, p.host.NumParams()))
 	p.effect.numInputs = C.int32_t(p.inputs)
 	p.effect.numOutputs = C.int32_t(p.outputs)
+	latency, ok := p.host.Latency()
+	if !ok || latency < 0 {
+		latency = 0
+	}
+	p.effect.initialDelay = C.int32_t(latency)
 	flags := int32(vst2.PluginFloatProcessing | vst2.PluginDoubleProcessing | vst2.PluginProgramChunks)
 	if p.host.HasEditor() {
 		flags |= int32(vst2.PluginHasEditor)
@@ -488,7 +493,16 @@ func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
 		Config:   p.cfg,
 		HasInner: true,
 	}
-	state.InnerChunk = p.host.GetChunk(isProgram)
+	if p.host.CanSaveState() {
+		if data, err := p.host.State(); err == nil {
+			state.InnerChunk = data
+		} else {
+			p.reportError("cannot save inner plugin state: %v", err)
+		}
+	}
+	if state.InnerChunk == nil {
+		state.InnerChunk = p.host.GetChunk(isProgram)
+	}
 	if len(state.InnerChunk) > maxStateChunk {
 		p.reportError("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
 		state.InnerChunk = nil
@@ -565,6 +579,19 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 		}
 	}
 	if state.HasInner && len(state.InnerChunk) > 0 {
+		if p.host.CanRestoreState() {
+			err := p.host.SetState(state.InnerChunk)
+			if err == nil {
+				return
+			}
+			// A state written by an older wrapper contains the raw VST2
+			// chunk rather than the complete-state envelope. Fall back so
+			// existing projects still load.
+			if legacyErr := p.host.SetChunk(state.InnerChunk, isProgram); legacyErr != nil {
+				p.reportError("cannot restore inner plugin state: %v (legacy: %v)", err, legacyErr)
+			}
+			return
+		}
 		if err := p.host.SetChunk(state.InnerChunk, isProgram); err != nil {
 			p.reportError("cannot restore inner plugin state: %v", err)
 		}
@@ -601,6 +628,7 @@ func (p *Plugin) processFloatPointers(inputs **C.float, outputs **C.float, frame
 	if p.closed || !p.active || frames <= 0 {
 		return
 	}
+	p.updateTimeInfo()
 	in := floatChannels(inputs, p.inputs, frames)
 	out := floatChannels(outputs, p.outputs, frames)
 	events := p.pendingEvents
@@ -610,6 +638,7 @@ func (p *Plugin) processFloatPointers(inputs **C.float, outputs **C.float, frame
 		p.reportError("audio process failed: %v", err)
 		return
 	}
+	p.flushOutputParameterChanges()
 	p.sendEvents(pluginEvents)
 }
 
@@ -629,6 +658,7 @@ func (p *Plugin) processDoublePointers(inputs **C.double, outputs **C.double, fr
 	if p.closed || !p.active || frames <= 0 {
 		return
 	}
+	p.updateTimeInfo()
 	in := doubleChannels(inputs, p.inputs, frames)
 	out := doubleChannels(outputs, p.outputs, frames)
 	events := p.pendingEvents
@@ -638,6 +668,7 @@ func (p *Plugin) processDoublePointers(inputs **C.double, outputs **C.double, fr
 		p.reportError("audio process failed: %v", err)
 		return
 	}
+	p.flushOutputParameterChanges()
 	p.sendEvents(pluginEvents)
 }
 
@@ -683,6 +714,37 @@ func doubleChannels(ptrs **C.double, count, frames int) [][]float64 {
 		out[ch] = unsafe.Slice((*float64)(unsafe.Pointer(values[ch])), frames)
 	}
 	return out
+}
+
+// updateTimeInfo forwards the outer VST2 host's transport to the inner
+// plugin. VST2 inner plugins also query the host directly through the
+// callback, but VST3 and CLAP inner plugins need the snapshot converted to
+// their process context.
+func (p *Plugin) updateTimeInfo() {
+	if p.master == 0 {
+		return
+	}
+	info := p.timeInfo(vst2.TimeInfoFlag(0x7fffffff))
+	p.host.SetTimeInfo(info)
+}
+
+// flushOutputParameterChanges forwards automation produced by an inner VST3
+// or CLAP plugin to the VST2 host. VST2 inner plugins report automation
+// through the audioMaster callback instead, so they return no changes here.
+func (p *Plugin) flushOutputParameterChanges() {
+	for _, change := range p.host.TakeOutputParameterChanges() {
+		if change.Index < 0 || change.Index >= p.host.NumParams() {
+			continue
+		}
+		value := change.Value
+		if value < 0 {
+			value = 0
+		}
+		if value > 1 {
+			value = 1
+		}
+		p.automate(int32(change.Index), value)
+	}
 }
 
 func (p *Plugin) sendEvents(events []MIDIEvent) {
