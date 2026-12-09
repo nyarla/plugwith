@@ -8,6 +8,9 @@ import (
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
+// Format is the name of the VST2 plugin format.
+const Format = "VST2"
+
 // Instance is a loaded VST2 plugin. Unlike Probe, which closes the plugin
 // before returning, an Instance keeps the plugin loaded and started so that
 // the caller can process audio with it.
@@ -140,6 +143,22 @@ func (i *Instance) inspect(abs string, opts Options) (*Info, error) {
 		info.UniqueID = uniqueIDString(hdr.UniqueID)
 		info.UniqueIDValue = hdr.UniqueID
 		info.Version = hdr.Version
+		latency := plugin.InitialDelay()
+		if latency < 0 {
+			latency = 0
+		}
+		tail := plugin.TailSize()
+		if tail < 0 {
+			tail = 0
+		}
+		latencySamples := uint32(latency)
+		tailSamples := uint32(tail)
+		if tail == 1 {
+			// VST2 uses 1 for an unknown/unbounded tail.
+			tailSamples = ^uint32(0)
+		}
+		info.LatencySamples = &latencySamples
+		info.TailSamples = &tailSamples
 	}
 
 	info.MIDIInputChannels = midiChannelCount(int64(in.dispatch(vst2.PlugGetNumMidiInputChannels, 0, 0, nil, 0)))

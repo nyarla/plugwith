@@ -412,6 +412,36 @@ func (i *Instance) SetProcessContext(ctx ProcessContext) {
 	C.pwvst3_instance_set_process_context(i.ptr, &cctx)
 }
 
+// ClearPendingParameters discards host automation queued for the next process
+// call. It is used after restoring state so automation from before the restore
+// does not overwrite the restored values.
+func (i *Instance) ClearPendingParameters() {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.closed || i.ptr == nil {
+		return
+	}
+	C.pwvst3_instance_clear_pending_parameters(i.ptr)
+}
+
+// ClearProcessContext removes a context supplied by SetProcessContext and
+// restores the default context that is derived from the processed sample
+// count.
+func (i *Instance) ClearProcessContext() {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.closed || i.ptr == nil {
+		return
+	}
+	C.pwvst3_instance_clear_process_context(i.ptr)
+}
+
 // ProcessContext returns the context used by the most recent process call.
 // Before the first process call it returns the zero context until
 // SetProcessContext is called.

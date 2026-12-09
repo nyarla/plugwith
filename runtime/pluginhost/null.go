@@ -1,5 +1,11 @@
 package pluginhost
 
+import (
+	"errors"
+
+	"github.com/nyarla/plugwith/lib/vst2"
+)
+
 // nullHosted is the pass-through plugin used when no inner plugin is
 // configured or the configured plugin failed to load. It keeps the wrapper
 // loadable in hosts that do not cope with a nil plugin entry point.
@@ -50,14 +56,28 @@ func (n *nullHosted) CanReceiveMIDI() bool                       { return false 
 func (n *nullHosted) CanSendMIDI() bool                          { return false }
 func (n *nullHosted) GetChunk(isProgram bool) []byte             { return nil }
 func (n *nullHosted) SetChunk(data []byte, isProgram bool) error { return nil }
-func (n *nullHosted) SupportsDouble() bool                       { return true }
-func (n *nullHosted) SetSampleRate(rate float64)                 {}
-func (n *nullHosted) SetBlockSize(frames int)                    {}
-func (n *nullHosted) Resume() error                              { return nil }
-func (n *nullHosted) Suspend()                                   {}
-func (n *nullHosted) HasEditor() bool                            { return false }
-func (n *nullHosted) EditorRect() (int, int, bool)               { return 0, 0, false }
-func (n *nullHosted) EditorCanResize() bool                      { return false }
+func (n *nullHosted) State() ([]byte, error) {
+	return nil, errors.New("pass-through plugin has no state")
+}
+func (n *nullHosted) SetState(data []byte) error {
+	return errors.New("pass-through plugin has no state")
+}
+func (n *nullHosted) CanSaveState() bool              { return false }
+func (n *nullHosted) CanRestoreState() bool           { return false }
+func (n *nullHosted) Latency() (int, bool)            { return 0, false }
+func (n *nullHosted) Tail() (int, bool)               { return 0, false }
+func (n *nullHosted) SetTimeInfo(info *vst2.TimeInfo) {}
+func (n *nullHosted) TakeOutputParameterChanges() []ParamChange {
+	return nil
+}
+func (n *nullHosted) SupportsDouble() bool         { return true }
+func (n *nullHosted) SetSampleRate(rate float64)   {}
+func (n *nullHosted) SetBlockSize(frames int)      {}
+func (n *nullHosted) Resume() error                { return nil }
+func (n *nullHosted) Suspend()                     {}
+func (n *nullHosted) HasEditor() bool              { return false }
+func (n *nullHosted) EditorRect() (int, int, bool) { return 0, 0, false }
+func (n *nullHosted) EditorCanResize() bool        { return false }
 func (n *nullHosted) CheckEditorSize(width, height int) (int, int, bool) {
 	return width, height, width > 0 && height > 0
 }

@@ -132,3 +132,27 @@ func midiMessageLength(status byte) int {
 	}
 	return 0
 }
+
+// parameterChangesFromCore extracts output parameter values from the events a
+// plugin emitted. Gesture, note-expression and transport events are not value
+// changes and are left to the format-specific consumers.
+func parameterChangesFromCore(events []core.Event) []ParameterChange {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]ParameterChange, 0, len(events))
+	for _, event := range events {
+		switch event.Type {
+		case core.EventParamValue:
+			out = append(out, ParameterChange{
+				ID:    event.ParamID,
+				Frame: event.Time,
+				Value: event.Value,
+			})
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}

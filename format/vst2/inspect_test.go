@@ -68,6 +68,12 @@ func TestProbe(t *testing.T) {
 	if info.CurrentProgram != "Init" {
 		t.Errorf("CurrentProgram = %q", info.CurrentProgram)
 	}
+	if info.LatencySamples == nil || *info.LatencySamples != 42 {
+		t.Errorf("LatencySamples = %v, want 42", info.LatencySamples)
+	}
+	if info.TailSamples == nil || *info.TailSamples != 321 {
+		t.Errorf("TailSamples = %v, want 321", info.TailSamples)
+	}
 	if !info.FloatProcessing || info.DoubleProcessing {
 		t.Errorf("precision = float:%v double:%v", info.FloatProcessing, info.DoubleProcessing)
 	}

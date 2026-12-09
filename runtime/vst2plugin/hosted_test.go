@@ -169,6 +169,15 @@ func TestVST3HostedProcess(t *testing.T) {
 	if !host.CanAutomate(0) {
 		t.Error("CanAutomate(0) = false")
 	}
+	if samples, ok := host.Latency(); !ok || samples != 7 {
+		t.Errorf("Latency = %d/%v, want 7/true", samples, ok)
+	}
+	if samples, ok := host.Tail(); !ok || samples != 0 {
+		t.Errorf("Tail = %d/%v, want 0/true", samples, ok)
+	}
+	if state, err := host.State(); err != nil || len(state) == 0 {
+		t.Errorf("State = %d bytes/%v, want a non-empty VST3 state envelope", len(state), err)
+	}
 }
 
 func TestCLAPHostedProcessAndParameters(t *testing.T) {
@@ -230,5 +239,19 @@ func TestCLAPHostedProcessAndParameters(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].Frame != 2 {
 		t.Errorf("events = %+v, want one MIDI event at frame 2", events)
+	}
+	if samples, ok := host.Latency(); !ok || samples != 64 {
+		t.Errorf("Latency = %d/%v, want 64/true", samples, ok)
+	}
+	if samples, ok := host.Tail(); !ok || samples != 128 {
+		t.Errorf("Tail = %d/%v, want 128/true", samples, ok)
+	}
+	// This fixture is built with PWCLAP_NO_STATE so the wrapper must not
+	// claim that it can save or restore inner state.
+	if host.CanSaveState() || host.CanRestoreState() {
+		t.Errorf("state capabilities = %v/%v, want false/false", host.CanSaveState(), host.CanRestoreState())
+	}
+	if state, err := host.State(); err == nil || state != nil {
+		t.Errorf("State = %v/%v, want an unsupported error", state, err)
 	}
 }

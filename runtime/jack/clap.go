@@ -73,6 +73,9 @@ type clapRuntime struct {
 	maxFrames   int
 	pendingRate atomic.Uint32
 	sizeWarning atomic.Bool
+
+	transport    jackTransport
+	hasTransport bool
 }
 
 func newCLAPRuntime(inst *clap.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) *clapRuntime {
@@ -127,11 +130,35 @@ func runCLAPClient(path string, cfg config) error {
 	}
 
 	r := newCLAPRuntime(inst, plan, client, logger)
-	defer r.stop()
+	started := false
+	defer func() {
+		r.stop()
+		if !started || cfg.saveStatePath == "" {
+			return
+		}
+		parts, err := clapStateParts(inst)
+		if err != nil {
+			logger.Printf("cannot save plugin state: %v", err)
+			return
+		}
+		if err := writeJACKState(cfg.saveStatePath, clap.Format, parts); err != nil {
+			logger.Printf("cannot write plugin state %s: %v", cfg.saveStatePath, err)
+		}
+	}()
 
+	if cfg.statePath != "" {
+		parts, err := readJACKState(cfg.statePath, clap.Format)
+		if err != nil {
+			return fmt.Errorf("cannot load plugin state %s: %w", cfg.statePath, err)
+		}
+		if err := applyCLAPState(inst, parts); err != nil {
+			return fmt.Errorf("cannot apply plugin state %s: %w", cfg.statePath, err)
+		}
+	}
 	if err := r.start(); err != nil {
 		return err
 	}
+	started = true
 
 	var editor *x11.CLAPEditor
 	var editorStarted time.Time
@@ -201,6 +228,9 @@ func runCLAPClient(path string, cfg config) error {
 	fmt.Printf("Format: %s\n", clap.Format)
 	fmt.Printf("Client: %s\n", client.GetName())
 	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
+	for _, line := range latencyTailLines(inst.Info.LatencySamples, inst.Info.TailSamples) {
+		fmt.Println(line)
+	}
 	if editor != nil {
 		fmt.Println("Editor: X11 window opened")
 	}
@@ -281,6 +311,7 @@ func (r *clapRuntime) start() error {
 	if err := r.registerPorts(); err != nil {
 		return err
 	}
+	applyLatency(r.audioOut, r.inst.Info.LatencySamples)
 	if err := r.inst.Activate(float64(sampleRate), 1, uint32(r.maxFrames)); err != nil {
 		return err
 	}
@@ -427,6 +458,7 @@ func (r *clapRuntime) process(nframes uint32) int {
 	}
 	r.ensureBuffersLocked(frames)
 	r.frames = frames
+	r.updateTransport()
 
 	r.midiOutBuffer = nil
 	if r.midiOut != nil {

@@ -85,6 +85,7 @@ enum {
 	effGetProductString = 48,
 	effGetVendorVersion = 49,
 	effCanDo = 51,
+	effGetTailSize = 52,
 	effGetParameterProperties = 56,
 	effGetVstVersion = 58
 };
@@ -175,6 +176,8 @@ static int64_t dispatch(CPlugin *plugin, int32_t opcode, int32_t index,
 		return 1;
 	case effGetVendorVersion:
 		return 1234;
+	case effGetTailSize:
+		return 321;
 	case effCanDo:
 		if (strcmp(ptr, "supportsDouble") == 0)
 			return 1;
@@ -236,6 +239,7 @@ static CPlugin plugin = {
 	.numInputs = 2,
 	.numOutputs = 2,
 	.flags = effFlagsCanReplacing | effFlagsProgramChunks,
+	.initialDelay = 42,
 	.uniqueID = 0x74736574, /* 'test' */
 	.version = 1000,
 };

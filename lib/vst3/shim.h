@@ -198,6 +198,8 @@ void pwvst3_instance_set_process_context(pwvst3_instance* instance,
                                          const pwvst3_process_context* context);
 void pwvst3_instance_get_process_context(pwvst3_instance* instance,
                                          pwvst3_process_context* context);
+void pwvst3_instance_clear_process_context(pwvst3_instance* instance);
+void pwvst3_instance_clear_pending_parameters(pwvst3_instance* instance);
 
 /* Output events are valid until the next process call. */
 int32_t pwvst3_instance_output_event_count(pwvst3_instance* instance);

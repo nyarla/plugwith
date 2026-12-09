@@ -57,6 +57,9 @@ type vst3Runtime struct {
 	maxFrames   int
 	pendingRate atomic.Uint32
 	sizeWarning atomic.Bool
+
+	transport    jackTransport
+	hasTransport bool
 }
 
 func newVST3Runtime(inst *vst3host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*vst3Runtime, error) {
@@ -105,6 +108,7 @@ func (r *vst3Runtime) start() error {
 	if err := r.registerPorts(); err != nil {
 		return err
 	}
+	applyLatency(r.audioOut, r.inst.Info.LatencySamples)
 	if err := r.inst.Activate(float64(sampleRate), r.maxFrames, r.mode == processModeDouble); err != nil {
 		return err
 	}
@@ -190,6 +194,7 @@ func (r *vst3Runtime) process(nframes uint32) int {
 	}
 	r.ensureBuffersLocked(frames)
 	r.frames = frames
+	r.updateTransport()
 
 	r.midiOutBuffer = nil
 	if r.midiOut != nil {
@@ -513,11 +518,35 @@ func runVST3Client(path string, cfg config) error {
 		client.Close()
 		return err
 	}
-	defer r.stop()
+	started := false
+	defer func() {
+		r.stop()
+		if !started || cfg.saveStatePath == "" {
+			return
+		}
+		parts, err := vst3StateParts(inst)
+		if err != nil {
+			logger.Printf("cannot save plugin state: %v", err)
+			return
+		}
+		if err := writeJACKState(cfg.saveStatePath, vst3host.Format, parts); err != nil {
+			logger.Printf("cannot write plugin state %s: %v", cfg.saveStatePath, err)
+		}
+	}()
 
+	if cfg.statePath != "" {
+		parts, err := readJACKState(cfg.statePath, vst3host.Format)
+		if err != nil {
+			return fmt.Errorf("cannot load plugin state %s: %w", cfg.statePath, err)
+		}
+		if err := applyVST3State(inst, parts); err != nil {
+			return fmt.Errorf("cannot apply plugin state %s: %w", cfg.statePath, err)
+		}
+	}
 	if err := r.start(); err != nil {
 		return err
 	}
+	started = true
 
 	var editor *x11.VST3Editor
 	if cfg.gui {
@@ -536,6 +565,9 @@ func runVST3Client(path string, cfg config) error {
 	fmt.Printf("Format: %s\n", vst3host.Format)
 	fmt.Printf("Client: %s\n", client.GetName())
 	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
+	for _, line := range latencyTailLines(inst.Info.LatencySamples, inst.Info.TailSamples) {
+		fmt.Println(line)
+	}
 	if editor != nil {
 		fmt.Println("Editor: X11 window opened")
 	}

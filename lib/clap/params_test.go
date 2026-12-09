@@ -241,3 +241,19 @@ func TestFlushParametersOverflowKeepsPending(t *testing.T) {
 		t.Fatalf("pending parameter was lost: %d", inst.PendingParameterCount())
 	}
 }
+
+func TestClearPendingParameters(t *testing.T) {
+	inst := openFixture(t, "gain", OpenOptions{})
+	defer inst.Close()
+
+	if !inst.SetParameterValue(1, -6) {
+		t.Fatal("SetParameterValue failed")
+	}
+	if got := inst.PendingParameterCount(); got != 1 {
+		t.Fatalf("PendingParameterCount = %d, want 1", got)
+	}
+	inst.ClearPendingParameters()
+	if got := inst.PendingParameterCount(); got != 0 {
+		t.Fatalf("PendingParameterCount after clear = %d, want 0", got)
+	}
+}

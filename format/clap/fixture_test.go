@@ -35,6 +35,7 @@ var fixtureSpecs = []fixtureSpec{
 	{name: "gain-multi", source: "gain", flags: []string{"-DPWCLAP_MULTI_PORT=1"}},
 	{name: "gain-noaudio", source: "gain", flags: []string{"-DPWCLAP_NO_AUDIO=1"}},
 	{name: "gain-noparams", source: "gain", flags: []string{"-DPWCLAP_NO_PARAMS=1"}},
+	{name: "gain-nostate", source: "gain", flags: []string{"-DPWCLAP_NO_STATE=1"}},
 	{name: "gain-nogui", source: "gain", flags: []string{"-DPWCLAP_NO_GUI=1"}},
 	{name: "gain-badinit", source: "gain", flags: []string{"-DPWCLAP_BAD_INIT=1"}},
 	{name: "gain-badentry", source: "gain", flags: []string{"-DPWCLAP_BAD_ENTRY=1"}},

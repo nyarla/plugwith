@@ -37,6 +37,25 @@ type MIDIEvent struct {
 	Data  []byte
 }
 
+// InfiniteTail is the Tail() result for a plugin whose tail is unbounded.
+// It is negative so it can be represented on 32-bit platforms, where the
+// uint32 VST3 kInfiniteTail / CLAP UINT32_MAX values do not fit in an int.
+const InfiniteTail = -1
+
+// ParamChange is one output parameter change emitted by an inner plugin
+// during a process block. Index is the Hosted parameter index used by the
+// wrappers; ID is the stable VST3/CLAP parameter identifier. Frame is the
+// sample offset inside the processed block and Value is normalized to [0, 1].
+// Index is -1 when VST3 reports an ID that no longer maps to a parameter.
+// CLAP drops an unknown ID because its plain value cannot be normalized
+// without the parameter descriptor.
+type ParamChange struct {
+	Index int
+	ID    uint32
+	Frame int32
+	Value float32
+}
+
 // Description is the identity and audio layout of the hosted plugin.
 type Description struct {
 	Name        string
@@ -119,9 +138,37 @@ type Hosted interface {
 	CanSendMIDI() bool
 
 	// GetChunk returns the format-specific state, or nil when the plugin
-	// does not expose state to this host.
+	// does not expose state to this host. It is the legacy chunk API used by
+	// the VST2 wrapper's effGetChunk. New code should prefer State, which
+	// carries complete VST3 and CLAP state.
 	GetChunk(isProgram bool) []byte
 	SetChunk(data []byte, isProgram bool) error
+
+	// State returns the complete inner plugin state. VST2 packs the bank and
+	// program chunks, VST3 packs the component and controller state, and CLAP
+	// returns the clap.state stream. The bytes are opaque to the wrapper.
+	State() ([]byte, error)
+	SetState(data []byte) error
+	CanSaveState() bool
+	CanRestoreState() bool
+
+	// Latency and Tail report the inner plugin's processing delay and tail in
+	// samples. ok is false when the format or plugin does not expose the
+	// value. A zero value with ok true means "no latency" or "no tail", and
+	// InfiniteTail with ok true means an unbounded tail.
+	Latency() (samples int, ok bool)
+	Tail() (samples int, ok bool)
+
+	// SetTimeInfo supplies the transport for the next process calls. VST2
+	// uses it directly, VST3 and CLAP convert it to their process context.
+	// A nil value clears the transport. It is called from the audio thread
+	// and must not block on the main thread.
+	SetTimeInfo(info *vst2.TimeInfo)
+
+	// TakeOutputParameterChanges returns and clears the parameter automation
+	// emitted by the most recent process call. It is called from the audio
+	// thread and must not block on the main thread.
+	TakeOutputParameterChanges() []ParamChange
 
 	SupportsDouble() bool
 	SetSampleRate(rate float64)

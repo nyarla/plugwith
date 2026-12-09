@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 const vst3MaxBlock = 8192
@@ -30,6 +31,9 @@ type vst3Hosted struct {
 	height     int
 	editorOpen bool
 	lastRunErr string
+
+	paramIndexes  map[uint32]int
+	outputChanges []ParamChange
 }
 
 // openVST3Hosted creates the inner plugin on the shared main thread and wraps
@@ -84,6 +88,10 @@ func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error)
 	if width, height, ok := inst.ViewSize(); ok {
 		a.width, a.height = width, height
 	}
+	// Build the stable-ID to wrapper-index map on the main thread so the
+	// first process call that emits automation does not have to query every
+	// parameter on the audio thread.
+	a.buildParamIndexesLocked()
 	return a, nil
 }
 
@@ -225,9 +233,157 @@ func (a *vst3Hosted) SetCurrentProgramName(name string) {}
 func (a *vst3Hosted) CanReceiveMIDI() bool { return a.inst.HasMIDIInput() }
 func (a *vst3Hosted) CanSendMIDI() bool    { return a.inst.HasMIDIOutput() }
 
-func (a *vst3Hosted) GetChunk(isProgram bool) []byte { return nil }
+// GetChunk keeps the legacy chunk path working for the wrappers. It returns
+// the same complete state as State because VST3 has no bank/program split.
+func (a *vst3Hosted) GetChunk(isProgram bool) []byte {
+	data, err := a.State()
+	if err != nil {
+		if a.debug {
+			a.logger.Printf("cannot read VST3 state: %v", err)
+		}
+		return nil
+	}
+	return data
+}
+
 func (a *vst3Hosted) SetChunk(data []byte, isProgram bool) error {
+	return a.SetState(data)
+}
+
+func (a *vst3Hosted) State() ([]byte, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	state, err := a.inst.State()
+	if err != nil {
+		return nil, err
+	}
+	return encodeVST3State(hostedVST3State{
+		Component:  state.Component,
+		Controller: state.Controller,
+	})
+}
+
+func (a *vst3Hosted) SetState(data []byte) error {
+	state, err := decodeVST3State(data)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inst == nil {
+		return fmt.Errorf("VST3 instance is closed")
+	}
+	if err := a.inst.SetState(vst3host.State{
+		Component:  state.Component,
+		Controller: state.Controller,
+	}); err != nil {
+		return err
+	}
+	// The restored state replaces any automation that was queued for the
+	// next process call.
+	a.outputChanges = nil
 	return nil
+}
+
+func (a *vst3Hosted) CanSaveState() bool    { return true }
+func (a *vst3Hosted) CanRestoreState() bool { return true }
+
+func (a *vst3Hosted) Latency() (int, bool) {
+	if a == nil || a.info.LatencySamples == nil {
+		return 0, false
+	}
+	return int(*a.info.LatencySamples), true
+}
+
+func (a *vst3Hosted) Tail() (int, bool) {
+	if a == nil || a.info.TailSamples == nil {
+		return 0, false
+	}
+	value := *a.info.TailSamples
+	if value == ^uint32(0) {
+		// Vst::kInfiniteTail. kNoTail is zero, so it is handled by the
+		// ordinary finite path below.
+		return InfiniteTail, true
+	}
+	return int(value), true
+}
+
+func (a *vst3Hosted) SetTimeInfo(info *vst2.TimeInfo) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inst == nil {
+		return
+	}
+	if info == nil {
+		a.inst.ClearProcessContext()
+		return
+	}
+	a.inst.SetProcessContext(vst3ProcessContextFromTimeInfo(info))
+}
+
+func (a *vst3Hosted) TakeOutputParameterChanges() []ParamChange {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.outputChanges) == 0 {
+		return nil
+	}
+	out := make([]ParamChange, len(a.outputChanges))
+	copy(out, a.outputChanges)
+	a.outputChanges = a.outputChanges[:0]
+	return out
+}
+
+// collectOutputChangesLocked copies the automation from the last process
+// call and maps each stable parameter ID to the wrapper's index.
+func (a *vst3Hosted) collectOutputChangesLocked() {
+	changes := a.inst.OutputParameterChanges()
+	if len(changes) == 0 {
+		a.outputChanges = a.outputChanges[:0]
+		return
+	}
+	out := make([]ParamChange, 0, len(changes))
+	for _, change := range changes {
+		value := change.Value
+		if value < 0 {
+			value = 0
+		}
+		if value > 1 {
+			value = 1
+		}
+		out = append(out, ParamChange{
+			Index: a.paramIndexLocked(change.ID),
+			ID:    change.ID,
+			Frame: int32(change.SampleOffset),
+			Value: float32(value),
+		})
+	}
+	a.outputChanges = out
+}
+
+func (a *vst3Hosted) paramIndexLocked(id uint32) int {
+	if a.paramIndexes == nil {
+		a.buildParamIndexesLocked()
+	}
+	if index, ok := a.paramIndexes[id]; ok {
+		return index
+	}
+	// A controller may have added parameters since the cache was built.
+	a.buildParamIndexesLocked()
+	if index, ok := a.paramIndexes[id]; ok {
+		return index
+	}
+	return -1
+}
+
+func (a *vst3Hosted) buildParamIndexesLocked() {
+	count := a.NumParams()
+	indexes := make(map[uint32]int, count)
+	for index := 0; index < count; index++ {
+		if parameter, ok := a.parameterMeta(index); ok {
+			indexes[parameter.ID] = index
+		}
+	}
+	a.paramIndexes = indexes
 }
 
 func (a *vst3Hosted) SupportsDouble() bool {
@@ -302,11 +458,13 @@ func (a *vst3Hosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.outputChanges = a.outputChanges[:0]
 	if !a.active {
 		return nil, nil
 	}
 	if !a.doubleMode {
 		out, err := a.inst.ProcessFloat(frames, inputs, outputs, vst3Events(events))
+		a.collectOutputChangesLocked()
 		return midiEvents(out), err
 	}
 
@@ -322,6 +480,7 @@ func (a *vst3Hosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 		doubleOut[ch] = make([]float64, frames)
 	}
 	out, err := a.inst.ProcessDouble(frames, doubleIn, doubleOut, vst3Events(events))
+	a.collectOutputChangesLocked()
 	for ch := range outputs {
 		for i := 0; i < frames && i < len(outputs[ch]); i++ {
 			outputs[ch][i] = float32(doubleOut[ch][i])
@@ -336,11 +495,13 @@ func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, even
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.outputChanges = a.outputChanges[:0]
 	if !a.active {
 		return nil, nil
 	}
 	if a.doubleMode {
 		out, err := a.inst.ProcessDouble(frames, inputs, outputs, vst3Events(events))
+		a.collectOutputChangesLocked()
 		return midiEvents(out), err
 	}
 
@@ -356,6 +517,7 @@ func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, even
 		floatOut[ch] = make([]float32, frames)
 	}
 	out, err := a.inst.ProcessFloat(frames, floatIn, floatOut, vst3Events(events))
+	a.collectOutputChangesLocked()
 	for ch := range outputs {
 		for i := 0; i < frames && i < len(outputs[ch]); i++ {
 			outputs[ch][i] = float64(floatOut[ch][i])

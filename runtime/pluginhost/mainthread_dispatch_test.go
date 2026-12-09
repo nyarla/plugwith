@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 // recordingHosted records the OS thread that ran every Hosted method. It is
@@ -135,6 +137,45 @@ func (h *recordingHosted) SetChunk(data []byte, isProgram bool) error {
 	return nil
 }
 
+func (h *recordingHosted) State() ([]byte, error) {
+	h.record("State")
+	return []byte{1}, nil
+}
+
+func (h *recordingHosted) SetState(data []byte) error {
+	h.record("SetState")
+	return nil
+}
+
+func (h *recordingHosted) CanSaveState() bool {
+	h.record("CanSaveState")
+	return true
+}
+
+func (h *recordingHosted) CanRestoreState() bool {
+	h.record("CanRestoreState")
+	return true
+}
+
+func (h *recordingHosted) Latency() (int, bool) {
+	h.record("Latency")
+	return 7, true
+}
+
+func (h *recordingHosted) Tail() (int, bool) {
+	h.record("Tail")
+	return 11, true
+}
+
+func (h *recordingHosted) SetTimeInfo(info *vst2.TimeInfo) {
+	h.record("SetTimeInfo")
+}
+
+func (h *recordingHosted) TakeOutputParameterChanges() []ParamChange {
+	h.record("TakeOutputParameterChanges")
+	return nil
+}
+
 func (h *recordingHosted) SupportsDouble() bool {
 	h.record("SupportsDouble")
 	return false
@@ -235,6 +276,14 @@ func TestMainThreadHostedDispatchesEveryMethod(t *testing.T) {
 		{"CanSendMIDI", func(h Hosted) { _ = h.CanSendMIDI() }},
 		{"GetChunk", func(h Hosted) { _ = h.GetChunk(false) }},
 		{"SetChunk", func(h Hosted) { _ = h.SetChunk(nil, false) }},
+		{"State", func(h Hosted) { _, _ = h.State() }},
+		{"SetState", func(h Hosted) { _ = h.SetState(nil) }},
+		{"CanSaveState", func(h Hosted) { _ = h.CanSaveState() }},
+		{"CanRestoreState", func(h Hosted) { _ = h.CanRestoreState() }},
+		{"Latency", func(h Hosted) { _, _ = h.Latency() }},
+		{"Tail", func(h Hosted) { _, _ = h.Tail() }},
+		{"SetTimeInfo", func(h Hosted) { h.SetTimeInfo(nil) }},
+		{"TakeOutputParameterChanges", func(h Hosted) { _ = h.TakeOutputParameterChanges() }},
 		{"SupportsDouble", func(h Hosted) { _ = h.SupportsDouble() }},
 		{"SetSampleRate", func(h Hosted) { h.SetSampleRate(48000) }},
 		{"SetBlockSize", func(h Hosted) { h.SetBlockSize(64) }},
@@ -262,7 +311,7 @@ func TestMainThreadHostedDispatchesEveryMethod(t *testing.T) {
 				t.Fatalf("%s was not called on the inner host", test.name)
 			}
 			switch test.name {
-			case "ProcessFloat", "ProcessDouble":
+			case "ProcessFloat", "ProcessDouble", "SetTimeInfo", "TakeOutputParameterChanges":
 				if got != callerTID {
 					t.Errorf("%s ran on thread %d, want the caller's audio thread %d", test.name, got, callerTID)
 				}

@@ -38,6 +38,26 @@ typedef struct pw_vst3_param_info
 	char unit[64];
 } pw_vst3_param_info;
 
+/* pw_vst3_transport carries the VST3 host's process context to Go. It is
+ * used to supply the inner plugin's transport through Hosted.SetTimeInfo. */
+typedef struct pw_vst3_transport
+{
+	double sample_rate;
+	int64_t project_time_samples;
+	int64_t system_time;
+	double project_time_music;
+	double bar_position_music;
+	double cycle_start_music;
+	double cycle_end_music;
+	double tempo;
+	int32_t time_sig_numerator;
+	int32_t time_sig_denominator;
+	int32_t smpte_offset_subframes;
+	int32_t frame_rate_fps;
+	int32_t samples_to_next_clock;
+	uint32_t state;
+} pw_vst3_transport;
+
 /* pw_vst3_description is the identity of the wrapped plugin. It is used by
  * the factory before a component instance exists. */
 typedef struct pw_vst3_description

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"unsafe"
 
+	vst3host "github.com/nyarla/plugwith/format/vst3"
 	"github.com/nyarla/plugwith/internal/panicguard"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
@@ -74,20 +75,21 @@ type Bridge struct {
 	logger *log.Logger
 	debug  bool
 
-	mu          sync.Mutex
-	resizeMu    sync.Mutex
-	cfg         config
-	host        pluginhost.Hosted
-	initialized bool
-	closed      bool
-	refs        int
-	sampleRate  float64
-	blockSize   int
-	active      bool
-	editorOpen  bool
-	width       int
-	height      int
-	lastEvents  []pluginhost.MIDIEvent
+	mu               sync.Mutex
+	resizeMu         sync.Mutex
+	cfg              config
+	host             pluginhost.Hosted
+	initialized      bool
+	closed           bool
+	refs             int
+	sampleRate       float64
+	blockSize        int
+	active           bool
+	editorOpen       bool
+	width            int
+	height           int
+	lastEvents       []pluginhost.MIDIEvent
+	lastParamChanges []pluginhost.ParamChange
 
 	pendingResize bool
 	resizeWidth   int
@@ -442,6 +444,52 @@ func (b *Bridge) CanSendMIDI() bool {
 	return b.host != nil && b.host.CanSendMIDI()
 }
 
+// LatencySamples reports the inner plugin latency to the VST3 host. An
+// unknown latency is reported as zero, which is what a VST3 host expects from
+// a plugin that does not implement latency compensation.
+func (b *Bridge) LatencySamples() uint32 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0
+	}
+	samples, ok := b.host.Latency()
+	if !ok || samples <= 0 {
+		return 0
+	}
+	if uint64(samples) > uint64(^uint32(0)) {
+		return ^uint32(0)
+	}
+	return uint32(samples)
+}
+
+// TailSamples reports the inner plugin tail to the VST3 host. An unknown tail
+// is reported as Vst::kNoTail (zero) so the host does not apply a finite tail
+// that the wrapper cannot justify and so an unconfigured wrapper keeps the
+// pre-X-27 behaviour. A finite tail of exactly 0xFFFFFFFF is reported as
+// kInfiniteTail, which is the only value VST3 reserves for an endless tail.
+func (b *Bridge) TailSamples() uint32 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return 0
+	}
+	samples, ok := b.host.Tail()
+	if !ok {
+		return 0
+	}
+	if samples < 0 {
+		// Hosted.InfiniteTail: VST3 represents this as kInfiniteTail.
+		return ^uint32(0)
+	}
+	if uint64(samples) >= uint64(^uint32(0)) {
+		return ^uint32(0)
+	}
+	return uint32(samples)
+}
+
 func (b *Bridge) ParamCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -583,7 +631,16 @@ func (b *Bridge) GetState() []byte {
 		HasInner: true,
 	}
 	if b.host != nil {
-		state.InnerChunk = b.host.GetChunk(false)
+		if b.host.CanSaveState() {
+			if data, err := b.host.State(); err == nil {
+				state.InnerChunk = data
+			} else {
+				b.logger.Printf("cannot save inner plugin state: %v", err)
+			}
+		}
+		if state.InnerChunk == nil {
+			state.InnerChunk = b.host.GetChunk(false)
+		}
 		if len(state.InnerChunk) > maxStateChunk {
 			b.logger.Printf("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
 			state.InnerChunk = nil
@@ -663,7 +720,22 @@ func (b *Bridge) SetState(data []byte) bool {
 		}
 	}
 	if state.HasInner && len(state.InnerChunk) > 0 && b.host != nil {
-		if err := b.host.SetChunk(state.InnerChunk, false); err != nil {
+		if b.host.CanRestoreState() {
+			err := b.host.SetState(state.InnerChunk)
+			if err == nil {
+				b.automationEdits.reset()
+				b.controlEdits.reset()
+				b.lastParamChanges = nil
+				return true
+			}
+			// State saved by an older wrapper contains the raw VST2 chunk
+			// rather than the complete-state envelope. Fall back to the
+			// legacy chunk path so existing projects still load.
+			if legacyErr := b.host.SetChunk(state.InnerChunk, false); legacyErr != nil {
+				b.logger.Printf("cannot restore inner plugin state: %v (legacy: %v)", err, legacyErr)
+				return false
+			}
+		} else if err := b.host.SetChunk(state.InnerChunk, false); err != nil {
 			b.logger.Printf("cannot restore inner plugin state: %v", err)
 			return false
 		}
@@ -674,6 +746,7 @@ func (b *Bridge) SetState(data []byte) bool {
 	// not silently discard them either.
 	b.automationEdits.reset()
 	b.controlEdits.reset()
+	b.lastParamChanges = nil
 	return true
 }
 
@@ -767,6 +840,46 @@ func (b *Bridge) SetEditorSize(width, height int) bool {
 	return true
 }
 
+// setTransport forwards the outer VST3 host's process context to the inner
+// plugin. A null context clears it, matching the VST3 host contract.
+func (b *Bridge) setTransport(transport *C.pw_vst3_transport) {
+	if transport == nil {
+		b.setTransportContext(nil)
+		return
+	}
+	ctx := vst3host.ProcessContext{
+		State:                uint32(transport.state),
+		SampleRate:           float64(transport.sample_rate),
+		ProjectTimeSamples:   int64(transport.project_time_samples),
+		SystemTime:           int64(transport.system_time),
+		ProjectTimeMusic:     float64(transport.project_time_music),
+		BarPositionMusic:     float64(transport.bar_position_music),
+		CycleStartMusic:      float64(transport.cycle_start_music),
+		CycleEndMusic:        float64(transport.cycle_end_music),
+		Tempo:                float64(transport.tempo),
+		TimeSigNumerator:     int32(transport.time_sig_numerator),
+		TimeSigDenominator:   int32(transport.time_sig_denominator),
+		SMPTEOffsetSubframes: int32(transport.smpte_offset_subframes),
+		FrameRateFPS:         int32(transport.frame_rate_fps),
+		SamplesToNextClock:   int32(transport.samples_to_next_clock),
+	}
+	b.setTransportContext(&ctx)
+}
+
+func (b *Bridge) setTransportContext(ctx *vst3host.ProcessContext) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.host == nil {
+		return
+	}
+	if ctx == nil {
+		b.host.SetTimeInfo(nil)
+		return
+	}
+	b.host.SetTimeInfo(pluginhost.TimeInfoFromVST3ProcessContext(*ctx))
+}
+
 func (b *Bridge) processFloatLocked(frames int, inputs, outputs [][]float32, events []pluginhost.MIDIEvent) bool {
 	b.ensureHostLocked()
 	if b.host == nil {
@@ -775,15 +888,18 @@ func (b *Bridge) processFloatLocked(frames int, inputs, outputs [][]float32, eve
 	if !b.active {
 		clearFloatOutputs(frames, outputs)
 		b.lastEvents = nil
+		b.lastParamChanges = nil
 		return true
 	}
 	out, err := b.host.ProcessFloat(frames, inputs, outputs, events)
 	if err != nil {
 		b.logger.Printf("audio process failed: %v", err)
 		b.lastEvents = nil
+		b.lastParamChanges = nil
 		return false
 	}
 	b.lastEvents = out
+	b.collectOutputParameterChangesLocked()
 	return true
 }
 
@@ -795,16 +911,44 @@ func (b *Bridge) processDoubleLocked(frames int, inputs, outputs [][]float64, ev
 	if !b.active {
 		clearDoubleOutputs(frames, outputs)
 		b.lastEvents = nil
+		b.lastParamChanges = nil
 		return true
 	}
 	out, err := b.host.ProcessDouble(frames, inputs, outputs, events)
 	if err != nil {
 		b.logger.Printf("audio process failed: %v", err)
 		b.lastEvents = nil
+		b.lastParamChanges = nil
 		return false
 	}
 	b.lastEvents = out
+	b.collectOutputParameterChangesLocked()
 	return true
+}
+
+// collectOutputParameterChangesLocked appends the inner plugin's automation
+// to the queue the next process call returns to the VST3 host. Keeping
+// unconsumed changes lets a process call with a null outputParameterChanges
+// deliver them on the next call instead of dropping them.
+func (b *Bridge) collectOutputParameterChangesLocked() {
+	changes := b.host.TakeOutputParameterChanges()
+	for _, change := range changes {
+		if change.Index < 0 || change.Index >= b.host.NumParams() {
+			continue
+		}
+		if len(b.lastParamChanges) >= maxPendingEditEvents {
+			break
+		}
+		value := change.Value
+		if value < 0 {
+			value = 0
+		}
+		if value > 1 {
+			value = 1
+		}
+		change.Value = value
+		b.lastParamChanges = append(b.lastParamChanges, change)
+	}
 }
 
 func clearFloatOutputs(frames int, outputs [][]float32) {
@@ -1080,6 +1224,20 @@ func goVST3CanSendMIDI(id C.uint64_t) C.int {
 			return 1
 		}
 		return 0
+	})
+}
+
+//export goVST3LatencySamples
+func goVST3LatencySamples(id C.uint64_t) C.uint32_t {
+	return bridgeValue(uint64(id), "goVST3LatencySamples", func(b *Bridge) C.uint32_t {
+		return C.uint32_t(b.LatencySamples())
+	})
+}
+
+//export goVST3TailSamples
+func goVST3TailSamples(id C.uint64_t) C.uint32_t {
+	return bridgeValue(uint64(id), "goVST3TailSamples", func(b *Bridge) C.uint32_t {
+		return C.uint32_t(b.TailSamples())
 	})
 }
 
@@ -1378,6 +1536,13 @@ func processDoubleWithRecovery(b *Bridge, frames int, inputs, outputs [][]float6
 	return 1
 }
 
+//export goVST3SetTransport
+func goVST3SetTransport(id C.uint64_t, transport *C.pw_vst3_transport) {
+	bridgeVoid(uint64(id), "goVST3SetTransport", func(b *Bridge) {
+		b.setTransport(transport)
+	})
+}
+
 //export goVST3ProcessFloat
 func goVST3ProcessFloat(id C.uint64_t, frames C.int32_t, inputs **C.float, inputChannels C.int32_t,
 	outputs **C.float, outputChannels C.int32_t, events *C.pw_vst3_midi_event, eventCount C.int32_t) C.int {
@@ -1412,6 +1577,62 @@ func goVST3OutputEventCount(id C.uint64_t) C.int32_t {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		return C.int32_t(len(b.lastEvents))
+	})
+}
+
+func outputParameterChangeCount(b *Bridge) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.lastParamChanges)
+}
+
+func outputParameterChangeAt(b *Bridge, index int) (pluginhost.ParamChange, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if index < 0 || index >= len(b.lastParamChanges) {
+		return pluginhost.ParamChange{}, false
+	}
+	change := b.lastParamChanges[index]
+	if change.Index < 0 {
+		return pluginhost.ParamChange{}, false
+	}
+	return change, true
+}
+
+func clearOutputParameterChanges(b *Bridge) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lastParamChanges = nil
+}
+
+//export goVST3OutputParameterChangeCount
+func goVST3OutputParameterChangeCount(id C.uint64_t) C.int32_t {
+	return bridgeValue(uint64(id), "goVST3OutputParameterChangeCount", func(b *Bridge) C.int32_t {
+		return C.int32_t(outputParameterChangeCount(b))
+	})
+}
+
+//export goVST3OutputParameterChange
+func goVST3OutputParameterChange(id C.uint64_t, index C.int32_t, param, frame *C.int32_t, value *C.float) C.int {
+	return bridgeValue(uint64(id), "goVST3OutputParameterChange", func(b *Bridge) C.int {
+		if param == nil || frame == nil || value == nil {
+			return 0
+		}
+		change, ok := outputParameterChangeAt(b, int(index))
+		if !ok {
+			return 0
+		}
+		*param = C.int32_t(change.Index)
+		*frame = C.int32_t(change.Frame)
+		*value = C.float(change.Value)
+		return 1
+	})
+}
+
+//export goVST3ClearOutputParameterChanges
+func goVST3ClearOutputParameterChanges(id C.uint64_t) {
+	bridgeVoid(uint64(id), "goVST3ClearOutputParameterChanges", func(b *Bridge) {
+		clearOutputParameterChanges(b)
 	})
 }
 

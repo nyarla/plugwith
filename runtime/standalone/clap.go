@@ -37,6 +37,8 @@ func writeCLAPInfo(w io.Writer, info *clap.Info, short bool) {
 	row("MIDI inputs / outputs:", "%s", clapMIDIString(info))
 	row("Parameters:", "%s", intPtrString(info.NumParams))
 	row("Programs:", "%s", intPtrString(info.NumPrograms))
+	row("Latency:", "%s", vst3LatencyString(info.LatencySamples))
+	row("Tail:", "%s", vst3TailString(info.TailSamples))
 	row("Editor:", "%s", yesNo(info.HasEditor))
 
 	if short {

@@ -43,6 +43,8 @@ Options:
   -gui               show the plugin editor in an X11 window
   -gui-floating      use a floating CLAP GUI instead of an embedded one
   -gui-embedded      force an embedded CLAP GUI
+  -state <file>      load plugin state from a file before starting
+  -save-state <file> save plugin state to a file on exit
   -debug             print plugin calls and host callbacks
   -version           print the version
   -h, -help          print this message
@@ -68,13 +70,15 @@ host. Connect the ports with a JACK patchbay or with jack_connect(1).
 `
 
 type config struct {
-	name        string
-	pluginID    string
-	gui         bool
-	guiFloating bool
-	guiEmbedded bool
-	debug       bool
-	version     bool
+	name          string
+	pluginID      string
+	statePath     string
+	saveStatePath string
+	gui           bool
+	guiFloating   bool
+	guiEmbedded   bool
+	debug         bool
+	version       bool
 }
 
 // Main runs the JACK client CLI and returns the process exit code.
@@ -93,6 +97,8 @@ func Run(args []string) error {
 	fs.Usage = func() { fmt.Fprint(fs.Output(), usageText) }
 	fs.StringVar(&cfg.name, "name", "", "JACK client name")
 	fs.StringVar(&cfg.pluginID, "plugin-id", "", "select a bundled CLAP plugin or VST3 class")
+	fs.StringVar(&cfg.statePath, "state", "", "load plugin state from a file")
+	fs.StringVar(&cfg.saveStatePath, "save-state", "", "save plugin state to a file on exit")
 	fs.BoolVar(&cfg.gui, "gui", false, "show the plugin editor in an X11 window")
 	fs.BoolVar(&cfg.guiFloating, "gui-floating", false, "use a floating CLAP GUI")
 	fs.BoolVar(&cfg.guiEmbedded, "gui-embedded", false, "force an embedded CLAP GUI")

@@ -152,11 +152,12 @@ Editor:                 no
 Features:               audio-effect, stereo
 ```
 
-現時点では descriptor から読み取れる情報（名前、ベンダー、バージョン、
-features、URL など）だけを表示します。音声ポート数・パラメータ数・
-レイテンシ・state 対応は未実装のため `unknown` になります。
-`plugwith scan` の CLAP 対応（ディレクトリの再帰探索と既定パス）も
-未実装です。音声処理は `plugwith-jack-client` から利用できます。
+`plugwith info` の CLAP 対応は descriptor から読み取れる情報（名前、
+ベンダー、バージョン、features、URL など）だけを表示します。音声ポート数・
+パラメータ数・レイテンシ・tail は `unknown` になります。`Open` する
+`plugwith-jack-client` では、これらの能力情報と state を利用できます。
+`plugwith scan` の CLAP 対応（ディレクトリの再帰探索と既定パス）は
+未実装です。
 
 ## JACK クライアント
 
@@ -171,6 +172,8 @@ Plugin: Gain (effect)
 Vendor: nyarla
 Client: Gain
 Ports:  audio_in_1, audio_in_2, audio_out_1, audio_out_2
+Latency: 42 samples
+Tail: 321 samples
 plugwith-jack-client: active; press Ctrl-C to quit
 ```
 
@@ -180,6 +183,8 @@ plugwith-jack-client: active; press Ctrl-C to quit
 | --- | --- |
 | `-name <name>` | JACK クライアント名（既定: プラグイン名） |
 | `-plugin-id <id>` | bundled CLAP ライブラリ内のプラグイン、または VST3 の audio module class を選択する |
+| `-state <file>` | 起動前にプラグイン state を読み込む |
+| `-save-state <file>` | 終了時にプラグイン state を保存する |
 | `-gui` | プラグインのエディタを X11 ウィンドウで表示する（VST2 / VST3 / CLAP） |
 | `-gui-floating` | CLAP GUI を埋め込みではなくフローティングで表示する |
 | `-gui-embedded` | CLAP GUI を強制的に埋め込みで表示する |
@@ -366,10 +371,10 @@ float32 のみ、または float64 のみの場合は、ラッパーが変換し
 埋め込みます）。`effEditIdle` で VST3 の `IRunLoop` と CLAP のタイマー・
 `on_main_thread` を処理します。
 
-VST2 の state chunk には内部プラグインのパス・ID、VST2 の chunk、
-正規化パラメータ値を保存します。VST3 と CLAP の完全な state（modulation
-や内蔵シーケンスなど）には未対応で、パラメータ値だけが復元されます。
-VST3 / CLAP のプログラム切り替えにも未対応です。
+VST2 の state chunk には内部プラグインのパス・ID、内部プラグインの完全な
+state（VST2 は bank / program chunk、VST3 は component / controller、
+CLAP は `clap.state`）、正規化パラメータ値を保存します。VST3 / CLAP の
+プログラム切り替えには未対応です。
 
 state はホストのプロジェクトファイルに保存されるため、読み込む側では
 中身を信頼しません。state に記録された内部プラグインのパス・ID は、
@@ -464,9 +469,9 @@ pressure / MIDI CC / SysEx は内部プラグインの MIDI 入力へ変換し�
 
 state は VST3 の `IComponent::getState` / `setState` と
 `IEditController::getState` / `setState` に保存します。ラッパーの設定、
-VST2 内部プラグインの chunk、正規化パラメータ値を含みます。VST3 と CLAP
-の完全な state（modulation や内蔵シーケンスなど）には未対応で、パラメータ
-値だけが復元されます。
+内部プラグインの完全な state（VST2 は bank / program chunk、VST3 は
+component / controller、CLAP は `clap.state`）、正規化パラメータ値を
+含みます。
 
 state はホストのプロジェクトファイルに保存されるため、読み込む側では
 中身を信頼しません。state に記録された内部プラグインのパス・ID は、
@@ -675,14 +680,15 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `plugwith-jack-client` はパラメータや MIDI プログラムを切り替える独自 UI
   を持ちません。パラメータはプラグインの初期値のままです。操作はプラグイン
   自身のエディタ（VST2 / VST3 / CLAP の `-gui`）に依存します。
-- VST3 は音声処理と X11 エディタに対応しました。state の保存と、ホスト側
-  からのパラメータの明示的な設定には未対応です。VST3 のエディタで変更された
+- VST3 は音声処理と X11 エディタに対応しています。state の保存と、JACK から
+  の transport 設定にも対応しました。VST3 のエディタで変更された
   パラメータは `IComponentHandler::performEdit` から次の `process` の
   `IParameterChanges` に渡します。VST3 の MIDI CC は `IMidiMapping` が返す
   パラメータに変換し、マップされていない CC は破棄します。
-- CLAP の state、パラメータ、レイテンシには未対応です。CLAP の MIDI 入力は
-  `clap_event_midi` を使うため、MIDI 方言のみに対応するプラグインが対象です。
-  `clap_event_note` への変換は行いません。
+- CLAP の state、パラメータ、latency / tail、transport は JACK とラッパーで
+  利用できます。`plugwith info` は descriptor のみのため、これらの値を
+  表示しません。CLAP の MIDI 入力は `clap_event_midi` を使うため、MIDI 方言
+  のみに対応するプラグインが対象です。`clap_event_note` への変換は行いません。
 - CLAP の GUI は X11 のみ対応です。`clap.gui` のリサイズヒントと、
   Wayland ネイティブのウィンドウには対応していません。Xwayland では
   フローティング GUI を既定にします。古い `clap-juce-extensions` は
@@ -702,12 +708,11 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - Linux での動作を確認しています。macOS の `.vst` バンドルと Windows の
   読み込みは未検証です。
 - パラメータ・プログラムの一覧は 4096 件で打ち切ります。
-- `plugwith-vst2` の VST3 / CLAP state とプログラム切り替えは未対応です。
-  state chunk はラッパーの設定と正規化パラメータ値だけを保存します。
-- `plugwith-vst2` で VST3 / CLAP のエディタ上で変更したパラメータは、
-  VST2 ホストへのオートメーション通知にはまだ反映されません（VST2 内部
-  プラグインの変更は転送します）。VST2 ホスト側から `setParameter` で
-  設定した値は内部プラグインへ渡ります。
+- `plugwith-vst2` の VST3 / CLAP state は完全 state として保存されます。
+  VST3 / CLAP のプログラム切り替えは未対応です。
+- `plugwith-vst2` は内部 VST3 / CLAP の process 中オートメーションを
+  `audioMasterAutomate` として VST2 ホストへ転送します。VST2 ホスト側から
+  `setParameter` で設定した値は内部プラグインへ渡ります。
 - `plugwith-vst2` の VST2 は `effProcessEvents` の MIDI のみ転送し、SysEx は
   破棄します。VST2 ホストと内部プラグインの float32 / float64 は相互変換
   します。
@@ -722,9 +727,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   この専用スレッドは DAW 自身の GUI スレッドとは別物です。内部 VST3 /
   CLAP から VST2 ホストへの `audioMaster` 相当のコールバックも、この
   専用スレッドから発行されます。
-- `plugwith-vst3` の VST3 / CLAP state は完全には保存されません。VST2 内部
-  プラグインの chunk は保存しますが、VST3 / CLAP は正規化パラメータ値だけ
-  を復元します。
+- `plugwith-vst3` の VST3 / CLAP state は完全 state として保存されます。
+  VST3 / CLAP のプログラム切り替えは未対応です。
 - `plugwith-vst3` の内部 VST3 / CLAP は、factory probe で作られる template
   インスタンスを含め、`runtime/pluginhost` の専用メインスレッド 1 本に固定
   されます。VST3 ホストが component / controller / GUI の操作をどの OS
@@ -756,14 +760,12 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 ## 今後の予定
 
 1. VST2 / VST3 / CLAP の処理インターフェースの共通化
-2. CLAP と VST3 の `scan` 対応、パラメータ・レイテンシ・state の収集
-3. パラメータの設定・プリセット（チャンク）の保存
+2. CLAP と VST3 の `scan` 対応、パラメータ一覧の収集
+3. プリセット管理とパラメータ操作 UI
 4. MIDI プログラム・ベンド情報の扱い
-5. VST3 と CLAP の state・パラメータ・レイテンシ対応
-6. VST3 と CLAP GUI のスケーリング・リサイズヒント対応
-7. `plugwith-vst3` の VST3 / CLAP パラメータ変更のオートメーション通知
-8. 複数プラグインのチェイン
-9. オフラインレンダリング（WAV 入出力）
+5. VST3 と CLAP GUI のスケーリング・リサイズヒント対応
+6. 複数プラグインのチェイン
+7. オフラインレンダリング（WAV 入出力）
 
 ## ライセンス
 

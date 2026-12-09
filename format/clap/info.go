@@ -67,6 +67,13 @@ type Info struct {
 	// instance.
 	HasEditor bool `json:"hasEditor"`
 
+	// LatencySamples and TailSamples are filled by Open through the
+	// clap.latency and clap.tail extensions. They are nil in a
+	// descriptor-only Probe. A plugin without the extension reports zero when
+	// it is opened, which is the same meaning as "no latency/tail".
+	LatencySamples *uint32 `json:"latencySamples,omitempty"`
+	TailSamples    *uint32 `json:"tailSamples,omitempty"`
+
 	Details Details `json:"details"`
 }
 
@@ -147,7 +154,11 @@ func infoFromInstance(info core.Info, numParams int) Info {
 	result.MIDIInputChannels = intPointer(info.MIDIInputChannels)
 	result.MIDIOutputChannels = intPointer(info.MIDIOutputChannels)
 	result.NumParams = intPointer(numParams)
+	result.LatencySamples = uint32Pointer(info.LatencySamples)
+	result.TailSamples = uint32Pointer(info.TailSamples)
 	return result
 }
 
 func intPointer(value int) *int { return &value }
+
+func uint32Pointer(value uint32) *uint32 { return &value }
