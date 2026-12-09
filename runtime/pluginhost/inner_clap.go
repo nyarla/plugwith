@@ -25,6 +25,7 @@ type clapHosted struct {
 	width       int
 	height      int
 	editorOpen  bool
+	editorShown bool
 	showPending bool
 	showRetryAt time.Time
 	params      []clap.ParamInfo
@@ -35,7 +36,25 @@ type clapHosted struct {
 	pending map[int]float32
 }
 
-func openCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error) {
+// openCLAPHosted creates the inner plugin on the shared main thread and wraps
+// it so every later main-thread call is dispatched to the same OS thread.
+func openCLAPHosted(path, pluginID string, opts OpenOptions) (Hosted, error) {
+	main := pluginMainThread()
+	var host *clapHosted
+	var openErr error
+	if err := main.run(func() {
+		host, openErr = newCLAPHosted(path, pluginID, opts)
+	}); err != nil {
+		return nil, err
+	}
+	if openErr != nil {
+		return nil, openErr
+	}
+	return newMainThreadHosted(host, main, opts.Logger), nil
+}
+
+// newCLAPHosted opens the plugin. It must run on a pinned OS thread.
+func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error) {
 	logger := opts.Logger
 	if logger == nil {
 		logger = log.Default()
@@ -377,6 +396,85 @@ func (a *clapHosted) HasEditor() bool {
 	return a.inst.HasGUI() && a.inst.GUISupported(clap.GUIApiX11, false)
 }
 
+// showEditorLocked shows an already-created editor. A failed show is retried
+// once from EditorIdle after the outer host had a chance to map the parent.
+func (a *clapHosted) showEditorLocked() {
+	if !a.editorOpen || a.editorShown {
+		return
+	}
+	if err := a.inst.ShowGUI(); err != nil {
+		if a.debug {
+			a.logger.Printf("CLAP editor show() failed; keeping the GUI for the host fallback: %v", err)
+		}
+		a.showPending = true
+		a.showRetryAt = time.Now().Add(50 * time.Millisecond)
+		return
+	}
+	a.editorShown = true
+	a.showPending = false
+}
+
+func (a *clapHosted) hideEditorLocked() {
+	a.showPending = false
+	if !a.editorOpen || !a.editorShown {
+		return
+	}
+	if err := a.inst.HideGUI(); err != nil && a.debug {
+		a.logger.Printf("cannot hide CLAP editor: %v", err)
+	}
+	a.editorShown = false
+}
+
+func (a *clapHosted) retryShowLocked() {
+	if !a.showPending || time.Now().Before(a.showRetryAt) {
+		return
+	}
+	a.showPending = false
+	if err := a.inst.ShowGUI(); err != nil {
+		if a.debug {
+			a.logger.Printf("CLAP editor retry show failed: %v", err)
+		}
+		return
+	}
+	a.editorShown = true
+}
+
+// finishEditorLocked releases a GUI the plugin closed through host_gui.closed.
+// CLAP requires the host to acknowledge was_destroyed=true with destroy(); the
+// plugin has already destroyed its window, so hide() must not run. When the
+// plugin only closed or lost the window, hide it first and then release it so
+// that a later OpenEditor can create a fresh GUI.
+func (a *clapHosted) finishEditorLocked(pluginDestroyed bool) {
+	a.showPending = false
+	if !a.editorOpen {
+		return
+	}
+	if !pluginDestroyed && a.editorShown {
+		if err := a.inst.HideGUI(); err != nil && a.debug {
+			a.logger.Printf("cannot hide closed CLAP editor: %v", err)
+		}
+	}
+	a.inst.DestroyGUI()
+	a.editorOpen = false
+	a.editorShown = false
+	// hide() may have queued a request_hide/closed notification for the GUI
+	// that was just released. Do not replay it against the next OpenEditor.
+	a.inst.TakeGUIRequests()
+}
+
+func (a *clapHosted) closeEditorLocked() {
+	if !a.editorOpen {
+		// Also drop stale requests left by a GUI that was already released.
+		a.inst.TakeGUIRequests()
+		return
+	}
+	a.hideEditorLocked()
+	a.inst.DestroyGUI()
+	a.editorOpen = false
+	a.editorShown = false
+	a.inst.TakeGUIRequests()
+}
+
 func (a *clapHosted) EditorCanResize() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -391,10 +489,24 @@ func (a *clapHosted) EditorCanResize() bool {
 }
 
 func (a *clapHosted) CheckEditorSize(width, height int) (int, int, bool) {
+	if width <= 0 || height <= 0 {
+		return 0, 0, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.editorOpen {
+		// clap_plugin_gui.adjust_size() is only valid after create(). The
+		// outer host may query the wrapper view before attaching it, so
+		// answer from the cached size instead of touching the plugin.
+		return a.width, a.height, a.width > 0 && a.height > 0
+	}
 	return a.inst.AdjustGUISize(width, height)
 }
 
 func (a *clapHosted) SetEditorSize(width, height int) error {
+	if width <= 0 || height <= 0 {
+		return fmt.Errorf("invalid CLAP editor size %dx%d", width, height)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.editorOpen {
@@ -422,8 +534,20 @@ func (a *clapHosted) OpenEditor(parent uintptr) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.editorOpen {
+		// The outer host may ask again after the plugin hid the window.
+		a.showEditorLocked()
 		return nil
 	}
+	if a.inst.GUIIsCreated() {
+		// A previous close left a GUI behind (for example after a failed
+		// SetGUIParent). Recreate it instead of reporting "already
+		// created" to the outer host.
+		a.inst.DestroyGUI()
+	}
+	// A plugin thread may have queued hide/show/closed for the previous GUI
+	// after CloseEditor cleared its queue. Drop those before creating a new
+	// GUI so the next EditorIdle cannot apply them to the wrong window.
+	a.inst.TakeGUIRequests()
 	if err := a.inst.CreateGUI(clap.GUIApiX11, false); err != nil {
 		return err
 	}
@@ -431,23 +555,18 @@ func (a *clapHosted) OpenEditor(parent uintptr) error {
 		a.inst.DestroyGUI()
 		return err
 	}
-	if err := a.inst.ShowGUI(); err != nil {
-		// Older clap-juce-extensions builds (notably the one used by
-		// Odin2) leave clap_plugin_gui.show() at the helper default, which
-		// returns false even though set_parent already created the X11
-		// child. Keep the GUI alive and retry show() from EditorIdle after
-		// the host has had a chance to map the parent. This is the same
-		// fallback used by the JACK client's GUI path.
-		if a.debug {
-			a.logger.Printf("CLAP editor show() failed; keeping the GUI for the host fallback: %v", err)
-		}
-		a.showPending = true
-		a.showRetryAt = time.Now().Add(50 * time.Millisecond)
-	}
 	if width, height, ok := a.inst.GUISize(); ok {
 		a.width, a.height = width, height
 	}
 	a.editorOpen = true
+	a.editorShown = false
+	// Older clap-juce-extensions builds (notably the one used by Odin2)
+	// leave clap_plugin_gui.show() at the helper default, which returns
+	// false even though set_parent already created the X11 child. Keep the
+	// GUI alive and retry show() from EditorIdle after the host has had a
+	// chance to map the parent. This is the same fallback used by the JACK
+	// client's GUI path.
+	a.showEditorLocked()
 	if a.callbacks.SizeWindow != nil {
 		a.callbacks.SizeWindow(a.width, a.height)
 	}
@@ -457,12 +576,7 @@ func (a *clapHosted) OpenEditor(parent uintptr) error {
 func (a *clapHosted) CloseEditor() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.editorOpen {
-		return
-	}
-	_ = a.inst.HideGUI()
-	a.inst.DestroyGUI()
-	a.editorOpen = false
+	a.closeEditorLocked()
 }
 
 func (a *clapHosted) EditorIdle() {
@@ -474,27 +588,40 @@ func (a *clapHosted) EditorIdle() {
 	if a.editorOpen {
 		a.inst.OnMainThread()
 		a.inst.FireTimers()
-		if a.showPending && time.Now().After(a.showRetryAt) {
-			a.showPending = false
-			if err := a.inst.ShowGUI(); err != nil && a.debug {
-				a.logger.Printf("CLAP editor retry show failed: %v", err)
-			}
-		}
 		requests := a.inst.TakeGUIRequests()
-		if requests.Closed && !requests.WasDestroyed {
-			a.inst.DestroyGUI()
-			a.editorOpen = false
-		}
-		if requests.Resize {
-			a.width, a.height = int(requests.Width), int(requests.Height)
-			_ = a.inst.SetGUISize(a.width, a.height)
-			if a.callbacks.SizeWindow != nil {
-				a.callbacks.SizeWindow(a.width, a.height)
+		if requests.Closed {
+			// clap_host_gui.closed may arrive for a window the plugin
+			// destroyed itself. The request flag says whether destroy()
+			// must be called as the acknowledgement.
+			a.finishEditorLocked(requests.WasDestroyed)
+		} else {
+			if requests.Hide {
+				a.hideEditorLocked()
 			}
+			if requests.Show && !a.editorShown {
+				a.showEditorLocked()
+			}
+			if requests.Resize && a.editorOpen {
+				width, height := int(requests.Width), int(requests.Height)
+				if width > 0 && height > 0 {
+					if err := a.inst.SetGUISize(width, height); err != nil {
+						if a.debug {
+							a.logger.Printf("cannot resize CLAP editor to %dx%d: %v", width, height, err)
+						}
+					} else {
+						a.width, a.height = width, height
+						if a.callbacks.SizeWindow != nil {
+							a.callbacks.SizeWindow(width, height)
+						}
+					}
+				}
+			}
+			a.retryShowLocked()
 		}
-		if requests.Show && !a.editorOpen {
-			_ = a.inst.ShowGUI()
-		}
+	} else {
+		// Clear requests that arrived after the editor was closed so a
+		// later OpenEditor does not replay them against a fresh GUI.
+		a.inst.TakeGUIRequests()
 	}
 	hostRequests := a.inst.TakeRequests()
 	if hostRequests.Restart && a.active {
@@ -509,11 +636,8 @@ func (a *clapHosted) EditorIdle() {
 func (a *clapHosted) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.editorOpen {
-		_ = a.inst.HideGUI()
-		a.inst.DestroyGUI()
-		a.editorOpen = false
-	}
+	a.closeEditorLocked()
+	a.showPending = false
 	if a.active {
 		a.inst.Deactivate()
 		a.active = false

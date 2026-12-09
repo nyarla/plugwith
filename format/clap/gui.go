@@ -36,6 +36,15 @@ func (i *Instance) CreateGUI(api string, floating bool) error {
 	return i.core.CreateGUI(api, floating)
 }
 
+// GUIIsCreated reports whether CreateGUI succeeded and DestroyGUI has not
+// run.
+func (i *Instance) GUIIsCreated() bool {
+	if i == nil || i.core == nil {
+		return false
+	}
+	return i.core.GUIIsCreated()
+}
+
 // DestroyGUI frees the plugin GUI. It is safe to call when no GUI was
 // created.
 func (i *Instance) DestroyGUI() {

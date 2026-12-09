@@ -32,7 +32,25 @@ type vst3Hosted struct {
 	lastRunErr string
 }
 
-func openVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error) {
+// openVST3Hosted creates the inner plugin on the shared main thread and wraps
+// it so every later main-thread call is dispatched to the same OS thread.
+func openVST3Hosted(path, pluginID string, opts OpenOptions) (Hosted, error) {
+	main := pluginMainThread()
+	var host *vst3Hosted
+	var openErr error
+	if err := main.run(func() {
+		host, openErr = newVST3Hosted(path, pluginID, opts)
+	}); err != nil {
+		return nil, err
+	}
+	if openErr != nil {
+		return nil, openErr
+	}
+	return newMainThreadHosted(host, main, opts.Logger), nil
+}
+
+// newVST3Hosted opens the plugin. It must run on a pinned OS thread.
+func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error) {
 	logger := opts.Logger
 	if logger == nil {
 		logger = log.Default()

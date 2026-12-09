@@ -85,7 +85,8 @@ int goVST3ProcessDouble(uint64_t id, int32_t frames, double** inputs, int32_t in
 int32_t goVST3OutputEventCount(uint64_t id);
 int goVST3OutputEvent(uint64_t id, int32_t index, uint32_t* frame, uint8_t* buffer,
                       uint32_t capacity, uint32_t* size);
-int goVST3TakeEditEvent(uint64_t id, int32_t* kind, int32_t* param, float* value);
+int goVST3TakeAutomateEvent(uint64_t id, int32_t* param, float* value);
+int goVST3TakeControlEvent(uint64_t id, int32_t* kind, int32_t* param, float* value);
 }
 
 namespace {
@@ -765,20 +766,20 @@ private:
 
 	void flushParameterEdits(IParameterChanges* changes)
 	{
-		int32 kind = 0;
+		// A null output list must not consume the queue: the next process call
+		// with a valid list can still return the automation.
+		if (changes == nullptr)
+			return;
 		int32 param = 0;
 		float value = 0;
-		while (goVST3TakeEditEvent(bridge_, &kind, &param, &value))
+		while (goVST3TakeAutomateEvent(bridge_, &param, &value))
 		{
-			if (kind != 1 || changes == nullptr)
-				continue;
 			int32 index = 0;
 			IParamValueQueue* queue = changes->addParameterData(static_cast<ParamID>(param), index);
-			if (queue != nullptr)
-			{
-				int32 pointIndex = 0;
-				queue->addPoint(0, value, pointIndex);
-			}
+			if (queue == nullptr)
+				continue;
+			int32 pointIndex = 0;
+			queue->addPoint(0, value, pointIndex);
 		}
 	}
 
@@ -1186,13 +1187,10 @@ public:
 		int32 kind = 0;
 		int32 param = 0;
 		float value = 0;
-		while (goVST3TakeEditEvent(bridge_, &kind, &param, &value))
+		while (goVST3TakeControlEvent(bridge_, &kind, &param, &value))
 		{
 			switch (kind)
 			{
-			case 1:
-				handler_->performEdit(static_cast<ParamID>(param), value);
-				break;
 			case 2:
 				handler_->beginEdit(static_cast<ParamID>(param));
 				break;

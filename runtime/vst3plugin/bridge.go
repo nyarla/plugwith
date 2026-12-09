@@ -18,6 +18,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/nyarla/plugwith/internal/panicguard"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
@@ -66,19 +67,6 @@ var bridgeRegistry = struct {
 	items: make(map[uint64]*Bridge),
 }
 
-type editEvent struct {
-	kind  int32
-	param int32
-	value float32
-}
-
-const (
-	editAutomate int32 = iota + 1
-	editBeginEdit
-	editEndEdit
-	editUpdateDisplay
-)
-
 // Bridge is one wrapped plugin instance. A VST3 component and its edit
 // controller share a Bridge after the host connects their IConnectionPoints.
 type Bridge struct {
@@ -87,7 +75,7 @@ type Bridge struct {
 	debug  bool
 
 	mu          sync.Mutex
-	editMu      sync.Mutex
+	resizeMu    sync.Mutex
 	cfg         config
 	host        pluginhost.Hosted
 	initialized bool
@@ -104,7 +92,14 @@ type Bridge struct {
 	pendingResize bool
 	resizeWidth   int
 	resizeHeight  int
-	edits         []editEvent
+
+	// The inner plugin raises automation and gesture notifications from
+	// both the audio thread and the editor thread. Keep them separate so a
+	// process call can not consume (and drop) a beginEdit/endEdit pair that
+	// belongs to the controller, and a controller flush can not consume the
+	// automation that has to be returned as output parameter changes.
+	automationEdits editQueue
+	controlEdits    editQueue
 }
 
 func newBridge() uint64 {
@@ -162,6 +157,54 @@ func releaseBridge(id uint64) {
 	b.Close()
 }
 
+// reportExportPanic writes a recovered panic to the wrapper log. The bridge
+// may already be gone (create/release), so this reporter does not look it up.
+func reportExportPanic() panicguard.Report {
+	return func(message string) {
+		newLogger().Printf("%s", message)
+	}
+}
+
+// bridgePanicReport captures the bridge logger instead of looking the bridge
+// up again: the panic may have happened while a registry or bridge lock was
+// held, and the report must still be delivered.
+func bridgePanicReport(b *Bridge) panicguard.Report {
+	if b == nil {
+		return reportExportPanic()
+	}
+	return func(message string) {
+		if b.logger == nil {
+			newLogger().Printf("%s", message)
+			return
+		}
+		b.logger.Printf("%s", message)
+	}
+}
+
+// bridgeValue resolves the bridge and runs fn under panic recovery. A missing
+// bridge is not an error: the host may call an export after the component was
+// released, and cgo cannot carry a Go error back to the host.
+func bridgeValue[T any](id uint64, name string, fn func(*Bridge) T) T {
+	b := lookupBridge(id)
+	if b == nil {
+		var zero T
+		return zero
+	}
+	return panicguard.Value(name, bridgePanicReport(b), func() T {
+		return fn(b)
+	})
+}
+
+func bridgeVoid(id uint64, name string, fn func(*Bridge)) {
+	b := lookupBridge(id)
+	if b == nil {
+		return
+	}
+	panicguard.Void(name, bridgePanicReport(b), func() {
+		fn(b)
+	})
+}
+
 func (b *Bridge) debugf(format string, args ...any) {
 	if b.debug {
 		b.logger.Printf(format, args...)
@@ -171,16 +214,16 @@ func (b *Bridge) debugf(format string, args ...any) {
 func (b *Bridge) callbacks() pluginhost.Callbacks {
 	return pluginhost.Callbacks{
 		Automate: func(index int32, value float32) {
-			b.queueEdit(editAutomate, index, value)
+			b.queueAutomationEdit(index, value)
 		},
 		BeginEdit: func(index int32) {
-			b.queueEdit(editBeginEdit, index, 0)
+			b.queueControlEdit(editBeginEdit, index, 0)
 		},
 		EndEdit: func(index int32) {
-			b.queueEdit(editEndEdit, index, 0)
+			b.queueControlEdit(editEndEdit, index, 0)
 		},
 		UpdateDisplay: func() {
-			b.queueEdit(editUpdateDisplay, 0, 0)
+			b.queueControlEdit(editUpdateDisplay, 0, 0)
 		},
 		SizeWindow: func(width, height int) {
 			b.queueResize(width, height)
@@ -224,41 +267,48 @@ func (b *Bridge) ensureHostLocked() {
 	}
 }
 
-func (b *Bridge) queueEdit(kind, param int32, value float32) {
-	b.editMu.Lock()
-	defer b.editMu.Unlock()
-	if len(b.edits) > 4096 {
-		return
+// queueAutomationEdit records a value change. Automations always take the
+// audio path so they reach the host as output parameter changes even when no
+// editor (and therefore no controller flush timer) is active.
+func (b *Bridge) queueAutomationEdit(param int32, value float32) {
+	_, firstDrop := b.automationEdits.push(editEvent{kind: editAutomate, param: param, value: value})
+	if firstDrop && b.logger != nil {
+		b.logger.Printf("parameter automation queue overflow; dropping new events")
 	}
-	b.edits = append(b.edits, editEvent{kind: kind, param: param, value: value})
+}
+
+// queueControlEdit records a gesture or display notification. These events
+// are only consumed by the controller and are never drained by the audio
+// thread.
+func (b *Bridge) queueControlEdit(kind, param int32, value float32) {
+	_, firstDrop := b.controlEdits.push(editEvent{kind: kind, param: param, value: value})
+	if firstDrop && b.logger != nil {
+		b.logger.Printf("parameter control queue overflow; dropping new events")
+	}
+}
+
+func (b *Bridge) takeAutomationEdit() (editEvent, bool) {
+	return b.automationEdits.pop()
+}
+
+func (b *Bridge) takeControlEdit() (editEvent, bool) {
+	return b.controlEdits.pop()
 }
 
 func (b *Bridge) queueResize(width, height int) {
 	if width <= 0 || height <= 0 {
 		return
 	}
-	b.editMu.Lock()
-	defer b.editMu.Unlock()
+	b.resizeMu.Lock()
+	defer b.resizeMu.Unlock()
 	b.pendingResize = true
 	b.resizeWidth = width
 	b.resizeHeight = height
 }
 
-func (b *Bridge) takeEdit() (editEvent, bool) {
-	b.editMu.Lock()
-	defer b.editMu.Unlock()
-	if len(b.edits) == 0 {
-		return editEvent{}, false
-	}
-	event := b.edits[0]
-	copy(b.edits, b.edits[1:])
-	b.edits = b.edits[:len(b.edits)-1]
-	return event, true
-}
-
 func (b *Bridge) takeResize() (int, int, bool) {
-	b.editMu.Lock()
-	defer b.editMu.Unlock()
+	b.resizeMu.Lock()
+	defer b.resizeMu.Unlock()
 	if !b.pendingResize {
 		return 0, 0, false
 	}
@@ -280,6 +330,8 @@ func (b *Bridge) Initialize() bool {
 func (b *Bridge) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.automationEdits.reset()
+	b.controlEdits.reset()
 	if b.host == nil {
 		return
 	}
@@ -557,6 +609,27 @@ func (b *Bridge) GetState() []byte {
 	return encodeWrapperState(state)
 }
 
+// stateSelection is the inner plugin selection this bridge was configured
+// with. A state chunk is never allowed to change it (X-14).
+func (b *Bridge) stateSelection() pluginhost.PluginSelection {
+	return pluginhost.PluginSelection{Path: b.cfg.Plugin, ID: b.cfg.PluginID}
+}
+
+// acceptStateSelection reports whether a decoded wrapper state may be applied
+// to this bridge. The VST3 host passes the state from a project file, so
+// trusting the recorded path would let the file choose which shared library
+// is loaded. A state recorded for another plugin, or for another class in the
+// same module, is rejected as a whole.
+func (b *Bridge) acceptStateSelection(stateCfg config) bool {
+	recorded := pluginhost.PluginSelection{Path: stateCfg.Plugin, ID: stateCfg.PluginID}
+	if pluginhost.SelectionMatches(recorded, b.stateSelection()) {
+		return true
+	}
+	b.logger.Printf("refusing to restore state for a different inner plugin: state = %q (%q), configured = %q (%q)",
+		recorded.Path, recorded.ID, b.cfg.Plugin, b.cfg.PluginID)
+	return false
+}
+
 func (b *Bridge) SetState(data []byte) bool {
 	state, err := decodeWrapperState(data)
 	if err != nil {
@@ -568,6 +641,12 @@ func (b *Bridge) SetState(data []byte) bool {
 	if b.closed {
 		return false
 	}
+	if !b.acceptStateSelection(state.Config) {
+		return false
+	}
+	// Only the display metadata follows the state: it is written back by a
+	// later GetState. The class information the host already queried stays as
+	// it is, and the plugin selection never changes.
 	if state.Config.Name != "" {
 		b.cfg.Name = state.Config.Name
 	}
@@ -576,35 +655,6 @@ func (b *Bridge) SetState(data []byte) bool {
 	}
 	if state.Config.Product != "" {
 		b.cfg.Product = state.Config.Product
-	}
-	newCfg := b.cfg
-	if state.Config.Plugin != "" {
-		newCfg.Plugin = state.Config.Plugin
-		newCfg.PluginID = state.Config.PluginID
-	}
-	if b.host != nil && (newCfg.Plugin != b.cfg.Plugin || newCfg.PluginID != b.cfg.PluginID) {
-		wasActive := b.active
-		if b.editorOpen {
-			b.host.CloseEditor()
-			b.editorOpen = false
-		}
-		if b.active {
-			b.host.Suspend()
-			b.active = false
-		}
-		_ = b.host.Close()
-		b.host = nil
-		b.cfg = newCfg
-		b.ensureHostLocked()
-		if wasActive && b.host != nil {
-			if err := b.host.Resume(); err != nil {
-				b.logger.Printf("cannot reactivate plugin: %v", err)
-			} else {
-				b.active = true
-			}
-		}
-	} else {
-		b.cfg = newCfg
 	}
 	b.ensureHostLocked()
 	for _, param := range state.Params {
@@ -618,6 +668,12 @@ func (b *Bridge) SetState(data []byte) bool {
 			return false
 		}
 	}
+	// Pending edits belong to the state that was just replaced. Clear them
+	// only after the restore succeeded: a rejected state must not consume
+	// events that are still waiting for the host, and a partial failure must
+	// not silently discard them either.
+	b.automationEdits.reset()
+	b.controlEdits.reset()
 	return true
 }
 
@@ -863,60 +919,73 @@ func midiEventsFromC(events *C.pw_vst3_midi_event, count int) []pluginhost.MIDIE
 
 //export goVST3CreateBridge
 func goVST3CreateBridge() C.uint64_t {
-	return C.uint64_t(newBridge())
+	return panicguard.Value("goVST3CreateBridge", reportExportPanic(), func() C.uint64_t {
+		return C.uint64_t(newBridge())
+	})
 }
 
 //export goVST3RetainBridge
 func goVST3RetainBridge(id C.uint64_t) C.int {
-	if retainBridge(uint64(id)) == nil {
+	b := lookupBridge(uint64(id))
+	if b == nil {
 		return 0
 	}
-	return 1
+	return panicguard.Value("goVST3RetainBridge", bridgePanicReport(b), func() C.int {
+		if retainBridge(uint64(id)) == nil {
+			return 0
+		}
+		return 1
+	})
 }
 
 //export goVST3ReleaseBridge
 func goVST3ReleaseBridge(id C.uint64_t) {
-	releaseBridge(uint64(id))
+	b := lookupBridge(uint64(id))
+	panicguard.Void("goVST3ReleaseBridge", bridgePanicReport(b), func() {
+		releaseBridge(uint64(id))
+	})
 }
 
 //export goVST3Description
 func goVST3Description(out *C.pw_vst3_description) C.int {
-	if out == nil {
-		return 0
-	}
-	desc := globalDescription()
-	if desc.Name == "" {
-		desc.Name = "plugwith-vst3"
-	}
-	if desc.Vendor == "" {
-		desc.Vendor = "nyarla"
-	}
-	if desc.Product == "" {
-		desc.Product = desc.Name
-	}
-	version := desc.VersionText
-	if version == "" {
-		version = fmt.Sprintf("%d.%d.%d", desc.Version/1000, (desc.Version/10)%100, desc.Version%10)
-	}
-	copyCCharArray(&out.name[0], len(out.name), desc.Name)
-	copyCCharArray(&out.vendor[0], len(out.vendor), desc.Vendor)
-	copyCCharArray(&out.product[0], len(out.product), desc.Product)
-	copyCCharArray(&out.version[0], len(out.version), version)
-	out.is_instrument = 0
-	if desc.IsInstrument {
-		out.is_instrument = 1
-	}
-	out.inputs = C.int32_t(desc.Inputs)
-	out.outputs = C.int32_t(desc.Outputs)
-	out.midi_input = 0
-	out.midi_output = 0
-	out.has_editor = 0
-	processor, controller := pluginUIDs(desc)
-	for i := 0; i < 16; i++ {
-		out.processor_id[i] = C.uint8_t(processor[i])
-		out.controller_id[i] = C.uint8_t(controller[i])
-	}
-	return 1
+	return panicguard.Value("goVST3Description", reportExportPanic(), func() C.int {
+		if out == nil {
+			return 0
+		}
+		desc := globalDescription()
+		if desc.Name == "" {
+			desc.Name = "plugwith-vst3"
+		}
+		if desc.Vendor == "" {
+			desc.Vendor = "nyarla"
+		}
+		if desc.Product == "" {
+			desc.Product = desc.Name
+		}
+		version := desc.VersionText
+		if version == "" {
+			version = fmt.Sprintf("%d.%d.%d", desc.Version/1000, (desc.Version/10)%100, desc.Version%10)
+		}
+		copyCCharArray(&out.name[0], len(out.name), desc.Name)
+		copyCCharArray(&out.vendor[0], len(out.vendor), desc.Vendor)
+		copyCCharArray(&out.product[0], len(out.product), desc.Product)
+		copyCCharArray(&out.version[0], len(out.version), version)
+		out.is_instrument = 0
+		if desc.IsInstrument {
+			out.is_instrument = 1
+		}
+		out.inputs = C.int32_t(desc.Inputs)
+		out.outputs = C.int32_t(desc.Outputs)
+		out.midi_input = 0
+		out.midi_output = 0
+		out.has_editor = 0
+		processor, controller := pluginUIDs(desc)
+		for i := 0; i < 16; i++ {
+			out.processor_id[i] = C.uint8_t(processor[i])
+			out.controller_id[i] = C.uint8_t(controller[i])
+		}
+		return 1
+	})
 }
 
 // pluginUIDs derives stable VST3 class ids from the wrapper configuration.
@@ -938,458 +1007,493 @@ func pluginUIDs(desc pluginhost.Description) ([16]byte, [16]byte) {
 
 //export goVST3Initialize
 func goVST3Initialize(id C.uint64_t) C.int {
-	b := lookupBridge(uint64(id))
-	if b == nil || !b.Initialize() {
-		return 0
-	}
-	return 1
+	return bridgeValue(uint64(id), "goVST3Initialize", func(b *Bridge) C.int {
+		if !b.Initialize() {
+			return 0
+		}
+		return 1
+	})
 }
 
 //export goVST3SetSampleRate
 func goVST3SetSampleRate(id C.uint64_t, rate C.double) {
-	if b := lookupBridge(uint64(id)); b != nil {
+	bridgeVoid(uint64(id), "goVST3SetSampleRate", func(b *Bridge) {
 		b.SetSampleRate(float64(rate))
-	}
+	})
 }
 
 //export goVST3SetBlockSize
 func goVST3SetBlockSize(id C.uint64_t, frames C.int32_t) {
-	if b := lookupBridge(uint64(id)); b != nil {
+	bridgeVoid(uint64(id), "goVST3SetBlockSize", func(b *Bridge) {
 		b.SetBlockSize(int(frames))
-	}
+	})
 }
 
 //export goVST3SetActive
 func goVST3SetActive(id C.uint64_t, state C.int32_t) C.int {
-	b := lookupBridge(uint64(id))
-	if b == nil || !b.SetActive(state != 0) {
-		return 0
-	}
-	return 1
+	return bridgeValue(uint64(id), "goVST3SetActive", func(b *Bridge) C.int {
+		if !b.SetActive(state != 0) {
+			return 0
+		}
+		return 1
+	})
 }
 
 //export goVST3SetProcessing
 func goVST3SetProcessing(id C.uint64_t, state C.int32_t) C.int {
-	b := lookupBridge(uint64(id))
-	if b == nil || !b.SetProcessing(state != 0) {
-		return 0
-	}
-	return 1
+	return bridgeValue(uint64(id), "goVST3SetProcessing", func(b *Bridge) C.int {
+		if !b.SetProcessing(state != 0) {
+			return 0
+		}
+		return 1
+	})
 }
 
 //export goVST3AudioInputs
 func goVST3AudioInputs(id C.uint64_t) C.int32_t {
-	if b := lookupBridge(uint64(id)); b != nil {
+	return bridgeValue(uint64(id), "goVST3AudioInputs", func(b *Bridge) C.int32_t {
 		return C.int32_t(b.AudioInputs())
-	}
-	return 0
+	})
 }
 
 //export goVST3AudioOutputs
 func goVST3AudioOutputs(id C.uint64_t) C.int32_t {
-	if b := lookupBridge(uint64(id)); b != nil {
+	return bridgeValue(uint64(id), "goVST3AudioOutputs", func(b *Bridge) C.int32_t {
 		return C.int32_t(b.AudioOutputs())
-	}
-	return 0
+	})
 }
 
 //export goVST3CanReceiveMIDI
 func goVST3CanReceiveMIDI(id C.uint64_t) C.int {
-	if b := lookupBridge(uint64(id)); b != nil && b.CanReceiveMIDI() {
-		return 1
-	}
-	return 0
+	return bridgeValue(uint64(id), "goVST3CanReceiveMIDI", func(b *Bridge) C.int {
+		if b.CanReceiveMIDI() {
+			return 1
+		}
+		return 0
+	})
 }
 
 //export goVST3CanSendMIDI
 func goVST3CanSendMIDI(id C.uint64_t) C.int {
-	if b := lookupBridge(uint64(id)); b != nil && b.CanSendMIDI() {
-		return 1
-	}
-	return 0
+	return bridgeValue(uint64(id), "goVST3CanSendMIDI", func(b *Bridge) C.int {
+		if b.CanSendMIDI() {
+			return 1
+		}
+		return 0
+	})
 }
 
 //export goVST3ParamCount
 func goVST3ParamCount(id C.uint64_t) C.int32_t {
-	if b := lookupBridge(uint64(id)); b != nil {
+	return bridgeValue(uint64(id), "goVST3ParamCount", func(b *Bridge) C.int32_t {
 		return C.int32_t(b.ParamCount())
-	}
-	return 0
+	})
 }
 
 //export goVST3ParamInfo
 func goVST3ParamInfo(id C.uint64_t, index C.int32_t, out *C.pw_vst3_param_info) C.int {
-	if out == nil {
-		return 0
-	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	info, ok := b.ParamInfo(int(index))
-	if !ok {
-		return 0
-	}
-	*out = C.pw_vst3_param_info{}
-	out.id = C.uint32_t(index)
-	out.step_count = C.int32_t(info.StepCount)
-	out.default_normalized = C.double(info.Default)
-	out.automatable = 0
-	if info.Automatable {
-		out.automatable = 1
-	}
-	out.read_only = 0
-	if info.ReadOnly {
-		out.read_only = 1
-	}
-	out.switch_param = 0
-	if info.Switch || info.StepCount > 0 {
-		out.switch_param = 1
-	}
-	flags := C.int32_t(0)
-	if info.Automatable && !info.ReadOnly {
-		flags |= 1 << 0 // ParameterInfo::kCanAutomate
-	}
-	if info.ReadOnly {
-		flags |= 1 << 1 // ParameterInfo::kIsReadOnly
-	}
-	if info.StepCount > 0 {
-		flags |= 1 << 3 // ParameterInfo::kIsList
-	}
-	out.flags = flags
-	copyCCharArray(&out.name[0], len(out.name), info.Name)
-	copyCCharArray(&out.short_name[0], len(out.short_name), firstNonEmpty(info.Short, info.Name))
-	copyCCharArray(&out.unit[0], len(out.unit), info.Unit)
-	return 1
+	return bridgeValue(uint64(id), "goVST3ParamInfo", func(b *Bridge) C.int {
+		if out == nil {
+			return 0
+		}
+		info, ok := b.ParamInfo(int(index))
+		if !ok {
+			return 0
+		}
+		*out = C.pw_vst3_param_info{}
+		out.id = C.uint32_t(index)
+		out.step_count = C.int32_t(info.StepCount)
+		out.default_normalized = C.double(info.Default)
+		out.automatable = 0
+		if info.Automatable {
+			out.automatable = 1
+		}
+		out.read_only = 0
+		if info.ReadOnly {
+			out.read_only = 1
+		}
+		out.switch_param = 0
+		if info.Switch || info.StepCount > 0 {
+			out.switch_param = 1
+		}
+		flags := C.int32_t(0)
+		if info.Automatable && !info.ReadOnly {
+			flags |= 1 << 0 // ParameterInfo::kCanAutomate
+		}
+		if info.ReadOnly {
+			flags |= 1 << 1 // ParameterInfo::kIsReadOnly
+		}
+		if info.StepCount > 0 {
+			flags |= 1 << 3 // ParameterInfo::kIsList
+		}
+		out.flags = flags
+		copyCCharArray(&out.name[0], len(out.name), info.Name)
+		copyCCharArray(&out.short_name[0], len(out.short_name), firstNonEmpty(info.Short, info.Name))
+		copyCCharArray(&out.unit[0], len(out.unit), info.Unit)
+		return 1
+	})
 }
 
 //export goVST3ParamValue
 func goVST3ParamValue(id C.uint64_t, index C.int32_t) C.double {
-	if b := lookupBridge(uint64(id)); b != nil {
+	return bridgeValue(uint64(id), "goVST3ParamValue", func(b *Bridge) C.double {
 		return C.double(b.ParamValue(int(index)))
-	}
-	return 0
+	})
 }
 
 //export goVST3SetParamValue
 func goVST3SetParamValue(id C.uint64_t, index C.int32_t, value C.double) {
-	if b := lookupBridge(uint64(id)); b != nil {
+	bridgeVoid(uint64(id), "goVST3SetParamValue", func(b *Bridge) {
 		b.SetParamValue(int(index), float64(value))
-	}
+	})
 }
 
 //export goVST3ParamDisplay
 func goVST3ParamDisplay(id C.uint64_t, index C.int32_t, value C.double, out *C.char, capacity C.int32_t) C.int {
-	if out == nil || capacity <= 0 {
-		return 0
-	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	text := b.ParamDisplay(int(index), float64(value))
-	copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), text)
-	return 1
+	return bridgeValue(uint64(id), "goVST3ParamDisplay", func(b *Bridge) C.int {
+		if out == nil || capacity <= 0 {
+			return 0
+		}
+		text := b.ParamDisplay(int(index), float64(value))
+		copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), text)
+		return 1
+	})
 }
 
 //export goVST3CanAutomate
 func goVST3CanAutomate(id C.uint64_t, index C.int32_t) C.int {
-	if b := lookupBridge(uint64(id)); b != nil && b.CanAutomate(int(index)) {
-		return 1
-	}
-	return 0
+	return bridgeValue(uint64(id), "goVST3CanAutomate", func(b *Bridge) C.int {
+		if b.CanAutomate(int(index)) {
+			return 1
+		}
+		return 0
+	})
 }
 
 //export goVST3ProgramCount
 func goVST3ProgramCount(id C.uint64_t) C.int32_t {
-	if b := lookupBridge(uint64(id)); b != nil {
+	return bridgeValue(uint64(id), "goVST3ProgramCount", func(b *Bridge) C.int32_t {
 		return C.int32_t(b.ProgramCount())
-	}
-	return 0
+	})
 }
 
 //export goVST3Program
 func goVST3Program(id C.uint64_t) C.int32_t {
-	if b := lookupBridge(uint64(id)); b != nil {
+	return bridgeValue(uint64(id), "goVST3Program", func(b *Bridge) C.int32_t {
 		return C.int32_t(b.Program())
-	}
-	return 0
+	})
 }
 
 //export goVST3SetProgram
 func goVST3SetProgram(id C.uint64_t, index C.int32_t) C.int {
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	b.SetProgram(int(index))
-	return 1
+	return bridgeValue(uint64(id), "goVST3SetProgram", func(b *Bridge) C.int {
+		b.SetProgram(int(index))
+		return 1
+	})
 }
 
 //export goVST3ProgramName
 func goVST3ProgramName(id C.uint64_t, index C.int32_t, out *C.char, capacity C.int32_t) C.int {
-	if out == nil || capacity <= 0 {
-		return 0
-	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	name := b.ProgramName(int(index))
-	if name == "" {
-		return 0
-	}
-	copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), name)
-	return 1
+	return bridgeValue(uint64(id), "goVST3ProgramName", func(b *Bridge) C.int {
+		if out == nil || capacity <= 0 {
+			return 0
+		}
+		name := b.ProgramName(int(index))
+		if name == "" {
+			return 0
+		}
+		copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), name)
+		return 1
+	})
 }
 
 //export goVST3CurrentProgramName
 func goVST3CurrentProgramName(id C.uint64_t, out *C.char, capacity C.int32_t) C.int {
-	if out == nil || capacity <= 0 {
-		return 0
-	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	name := b.CurrentProgramName()
-	if name == "" {
-		return 0
-	}
-	copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), name)
-	return 1
+	return bridgeValue(uint64(id), "goVST3CurrentProgramName", func(b *Bridge) C.int {
+		if out == nil || capacity <= 0 {
+			return 0
+		}
+		name := b.CurrentProgramName()
+		if name == "" {
+			return 0
+		}
+		copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), name)
+		return 1
+	})
 }
 
 //export goVST3GetState
 func goVST3GetState(id C.uint64_t, out **C.char) C.int32_t {
-	if out == nil {
-		return 0
-	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	data := b.GetState()
-	if len(data) == 0 {
-		return 0
-	}
-	memory := C.CBytes(data)
-	if memory == nil {
-		return 0
-	}
-	*out = (*C.char)(memory)
-	return C.int32_t(len(data))
+	return bridgeValue(uint64(id), "goVST3GetState", func(b *Bridge) C.int32_t {
+		if out == nil {
+			return 0
+		}
+		data := b.GetState()
+		if len(data) == 0 {
+			return 0
+		}
+		memory := C.CBytes(data)
+		if memory == nil {
+			return 0
+		}
+		*out = (*C.char)(memory)
+		return C.int32_t(len(data))
+	})
 }
 
 //export goVST3SetState
 func goVST3SetState(id C.uint64_t, data *C.char, length C.int32_t) C.int {
-	b := lookupBridge(uint64(id))
-	if b == nil || data == nil || length <= 0 {
-		return 0
-	}
-	bytes := C.GoBytes(unsafe.Pointer(data), length)
-	if !b.SetState(bytes) {
-		return 0
-	}
-	return 1
+	return bridgeValue(uint64(id), "goVST3SetState", func(b *Bridge) C.int {
+		if data == nil || length <= 0 {
+			return 0
+		}
+		bytes := C.GoBytes(unsafe.Pointer(data), length)
+		if !b.SetState(bytes) {
+			return 0
+		}
+		return 1
+	})
 }
 
 //export goVST3HasEditor
 func goVST3HasEditor(id C.uint64_t) C.int {
-	if b := lookupBridge(uint64(id)); b != nil && b.HasEditor() {
-		return 1
-	}
-	return 0
+	return bridgeValue(uint64(id), "goVST3HasEditor", func(b *Bridge) C.int {
+		if b.HasEditor() {
+			return 1
+		}
+		return 0
+	})
 }
 
 //export goVST3OpenEditor
 func goVST3OpenEditor(id C.uint64_t, parent C.uintptr_t) C.int {
-	if b := lookupBridge(uint64(id)); b != nil && b.OpenEditor(uintptr(parent)) {
-		return 1
-	}
-	return 0
+	return bridgeValue(uint64(id), "goVST3OpenEditor", func(b *Bridge) C.int {
+		if b.OpenEditor(uintptr(parent)) {
+			return 1
+		}
+		return 0
+	})
 }
 
 //export goVST3CloseEditor
 func goVST3CloseEditor(id C.uint64_t) {
-	if b := lookupBridge(uint64(id)); b != nil {
+	bridgeVoid(uint64(id), "goVST3CloseEditor", func(b *Bridge) {
 		b.CloseEditor()
-	}
+	})
 }
 
 //export goVST3EditorIdle
 func goVST3EditorIdle(id C.uint64_t) {
-	if b := lookupBridge(uint64(id)); b != nil {
+	bridgeVoid(uint64(id), "goVST3EditorIdle", func(b *Bridge) {
 		b.EditorIdle()
-	}
+	})
 }
 
 //export goVST3EditorSize
 func goVST3EditorSize(id C.uint64_t, width, height *C.int32_t) C.int {
-	if width == nil || height == nil {
-		return 0
-	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	w, h, ok := b.EditorSize()
-	if !ok {
-		return 0
-	}
-	*width = C.int32_t(w)
-	*height = C.int32_t(h)
-	return 1
+	return bridgeValue(uint64(id), "goVST3EditorSize", func(b *Bridge) C.int {
+		if width == nil || height == nil {
+			return 0
+		}
+		w, h, ok := b.EditorSize()
+		if !ok {
+			return 0
+		}
+		*width = C.int32_t(w)
+		*height = C.int32_t(h)
+		return 1
+	})
 }
 
 //export goVST3EditorCanResize
 func goVST3EditorCanResize(id C.uint64_t) C.int {
-	if b := lookupBridge(uint64(id)); b != nil && b.EditorCanResize() {
-		return 1
-	}
-	return 0
+	return bridgeValue(uint64(id), "goVST3EditorCanResize", func(b *Bridge) C.int {
+		if b.EditorCanResize() {
+			return 1
+		}
+		return 0
+	})
 }
 
 //export goVST3CheckEditorSize
 func goVST3CheckEditorSize(id C.uint64_t, width, height *C.int32_t) C.int {
-	if width == nil || height == nil {
-		return 0
-	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	w, h, ok := b.CheckEditorSize(int(*width), int(*height))
-	if !ok {
-		return 0
-	}
-	*width = C.int32_t(w)
-	*height = C.int32_t(h)
-	return 1
+	return bridgeValue(uint64(id), "goVST3CheckEditorSize", func(b *Bridge) C.int {
+		if width == nil || height == nil {
+			return 0
+		}
+		w, h, ok := b.CheckEditorSize(int(*width), int(*height))
+		if !ok {
+			return 0
+		}
+		*width = C.int32_t(w)
+		*height = C.int32_t(h)
+		return 1
+	})
 }
 
 //export goVST3SetEditorSize
 func goVST3SetEditorSize(id C.uint64_t, width, height C.int32_t) C.int {
-	if b := lookupBridge(uint64(id)); b != nil && b.SetEditorSize(int(width), int(height)) {
-		return 1
-	}
-	return 0
+	return bridgeValue(uint64(id), "goVST3SetEditorSize", func(b *Bridge) C.int {
+		if b.SetEditorSize(int(width), int(height)) {
+			return 1
+		}
+		return 0
+	})
 }
 
 //export goVST3TakeEditorResize
 func goVST3TakeEditorResize(id C.uint64_t, width, height *C.int32_t) C.int {
-	if width == nil || height == nil {
+	return bridgeValue(uint64(id), "goVST3TakeEditorResize", func(b *Bridge) C.int {
+		if width == nil || height == nil {
+			return 0
+		}
+		w, h, ok := b.takeResize()
+		if !ok {
+			return 0
+		}
+		*width = C.int32_t(w)
+		*height = C.int32_t(h)
+		return 1
+	})
+}
+
+// processFloatWithRecovery is the testable core of goVST3ProcessFloat. It
+// takes the bridge lock with defer so a panic in processFloatLocked releases
+// the lock before panicguard converts the panic into a zero result.
+func processFloatWithRecovery(b *Bridge, frames int, inputs, outputs [][]float32, events []pluginhost.MIDIEvent) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.processFloatLocked(frames, inputs, outputs, events) {
 		return 0
 	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
+	return 1
+}
+
+func processDoubleWithRecovery(b *Bridge, frames int, inputs, outputs [][]float64, events []pluginhost.MIDIEvent) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.processDoubleLocked(frames, inputs, outputs, events) {
 		return 0
 	}
-	w, h, ok := b.takeResize()
-	if !ok {
-		return 0
-	}
-	*width = C.int32_t(w)
-	*height = C.int32_t(h)
 	return 1
 }
 
 //export goVST3ProcessFloat
 func goVST3ProcessFloat(id C.uint64_t, frames C.int32_t, inputs **C.float, inputChannels C.int32_t,
 	outputs **C.float, outputChannels C.int32_t, events *C.pw_vst3_midi_event, eventCount C.int32_t) C.int {
-	b := lookupBridge(uint64(id))
-	if b == nil || frames <= 0 {
-		return 0
-	}
-	in := cFloatChannels(inputs, int(inputChannels), int(frames))
-	out := cFloatChannels(outputs, int(outputChannels), int(frames))
-	midi := midiEventsFromC(events, int(eventCount))
-	b.mu.Lock()
-	ok := b.processFloatLocked(int(frames), in, out, midi)
-	b.mu.Unlock()
-	if !ok {
-		return 0
-	}
-	return 1
+	return bridgeValue(uint64(id), "goVST3ProcessFloat", func(b *Bridge) C.int {
+		if frames <= 0 {
+			return 0
+		}
+		in := cFloatChannels(inputs, int(inputChannels), int(frames))
+		out := cFloatChannels(outputs, int(outputChannels), int(frames))
+		midi := midiEventsFromC(events, int(eventCount))
+		return C.int(processFloatWithRecovery(b, int(frames), in, out, midi))
+	})
 }
 
 //export goVST3ProcessDouble
 func goVST3ProcessDouble(id C.uint64_t, frames C.int32_t, inputs **C.double, inputChannels C.int32_t,
 	outputs **C.double, outputChannels C.int32_t, events *C.pw_vst3_midi_event, eventCount C.int32_t) C.int {
-	b := lookupBridge(uint64(id))
-	if b == nil || frames <= 0 {
-		return 0
-	}
-	in := cDoubleChannels(inputs, int(inputChannels), int(frames))
-	out := cDoubleChannels(outputs, int(outputChannels), int(frames))
-	midi := midiEventsFromC(events, int(eventCount))
-	b.mu.Lock()
-	ok := b.processDoubleLocked(int(frames), in, out, midi)
-	b.mu.Unlock()
-	if !ok {
-		return 0
-	}
-	return 1
+	return bridgeValue(uint64(id), "goVST3ProcessDouble", func(b *Bridge) C.int {
+		if frames <= 0 {
+			return 0
+		}
+		in := cDoubleChannels(inputs, int(inputChannels), int(frames))
+		out := cDoubleChannels(outputs, int(outputChannels), int(frames))
+		midi := midiEventsFromC(events, int(eventCount))
+		return C.int(processDoubleWithRecovery(b, int(frames), in, out, midi))
+	})
 }
 
 //export goVST3OutputEventCount
 func goVST3OutputEventCount(id C.uint64_t) C.int32_t {
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return C.int32_t(len(b.lastEvents))
+	return bridgeValue(uint64(id), "goVST3OutputEventCount", func(b *Bridge) C.int32_t {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return C.int32_t(len(b.lastEvents))
+	})
 }
 
 //export goVST3OutputEvent
 func goVST3OutputEvent(id C.uint64_t, index C.int32_t, frame *C.uint32_t, buffer *C.uint8_t,
 	capacity C.uint32_t, size *C.uint32_t) C.int {
-	if frame == nil || buffer == nil || size == nil {
-		return 0
-	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if index < 0 || int(index) >= len(b.lastEvents) {
-		return 0
-	}
-	event := b.lastEvents[index]
-	n := len(event.Data)
-	if n > int(capacity) {
-		n = int(capacity)
-	}
-	if n <= 0 {
-		return 0
-	}
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(buffer)), n)
-	copy(dst, event.Data[:n])
-	*frame = C.uint32_t(event.Frame)
-	*size = C.uint32_t(n)
-	return 1
+	return bridgeValue(uint64(id), "goVST3OutputEvent", func(b *Bridge) C.int {
+		if frame == nil || buffer == nil || size == nil {
+			return 0
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if index < 0 || int(index) >= len(b.lastEvents) {
+			return 0
+		}
+		event := b.lastEvents[index]
+		n := len(event.Data)
+		if n > int(capacity) {
+			n = int(capacity)
+		}
+		if n <= 0 {
+			return 0
+		}
+		dst := unsafe.Slice((*byte)(unsafe.Pointer(buffer)), n)
+		copy(dst, event.Data[:n])
+		*frame = C.uint32_t(event.Frame)
+		*size = C.uint32_t(n)
+		return 1
+	})
 }
 
-//export goVST3TakeEditEvent
-func goVST3TakeEditEvent(id C.uint64_t, kind, param *C.int32_t, value *C.float) C.int {
-	if kind == nil || param == nil || value == nil {
-		return 0
-	}
-	b := lookupBridge(uint64(id))
-	if b == nil {
-		return 0
-	}
-	event, ok := b.takeEdit()
+// takeAutomateEvent is the testable core of goVST3TakeAutomateEvent. It
+// returns the oldest automation edit, if any.
+func takeAutomateEvent(b *Bridge) (param int32, value float32, ok bool) {
+	event, ok := b.takeAutomationEdit()
 	if !ok {
-		return 0
+		return 0, 0, false
 	}
-	*kind = C.int32_t(event.kind)
-	*param = C.int32_t(event.param)
-	*value = C.float(event.value)
-	return 1
+	return event.param, event.value, true
+}
+
+// takeControlEvent is the testable core of goVST3TakeControlEvent. It returns
+// the oldest controller notification, if any.
+func takeControlEvent(b *Bridge) (kind, param int32, value float32, ok bool) {
+	event, ok := b.takeControlEdit()
+	if !ok {
+		return 0, 0, 0, false
+	}
+	return event.kind, event.param, event.value, true
+}
+
+//export goVST3TakeAutomateEvent
+func goVST3TakeAutomateEvent(id C.uint64_t, param *C.int32_t, value *C.float) C.int {
+	return bridgeValue(uint64(id), "goVST3TakeAutomateEvent", func(b *Bridge) C.int {
+		if param == nil || value == nil {
+			return 0
+		}
+		eventParam, eventValue, ok := takeAutomateEvent(b)
+		if !ok {
+			return 0
+		}
+		*param = C.int32_t(eventParam)
+		*value = C.float(eventValue)
+		return 1
+	})
+}
+
+//export goVST3TakeControlEvent
+func goVST3TakeControlEvent(id C.uint64_t, kind, param *C.int32_t, value *C.float) C.int {
+	return bridgeValue(uint64(id), "goVST3TakeControlEvent", func(b *Bridge) C.int {
+		if kind == nil || param == nil || value == nil {
+			return 0
+		}
+		eventKind, eventParam, eventValue, ok := takeControlEvent(b)
+		if !ok {
+			return 0
+		}
+		*kind = C.int32_t(eventKind)
+		*param = C.int32_t(eventParam)
+		*value = C.float(eventValue)
+		return 1
+	})
 }
 
 // templateState owns the inner plugin instance opened while the host queries
