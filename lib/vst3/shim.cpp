@@ -58,6 +58,7 @@ using namespace Steinberg::Vst;
 
 constexpr int32 kMaxParams = PWVST3_MAX_PARAMETERS;
 constexpr int32 kMaxPrograms = PWVST3_MAX_PROGRAM_LISTS;
+constexpr int32 kMaxUnits = PWVST3_MAX_UNITS;
 constexpr size_t kMaxStateBytes = 64u << 20;
 
 bool sameIID(const TUID a, const TUID b)
@@ -1150,6 +1151,7 @@ struct BusLayout
 {
 	MediaType mediaType = kAudio;
 	BusDirection direction = kInput;
+	BusType type = kMain;
 	int32 index = 0;
 	int32 channels = 0;
 	std::string name;
@@ -1607,6 +1609,7 @@ public:
 				std::memset(&out, 0, sizeof(out));
 				out.media_type = bus.mediaType == kAudio ? 0 : 1;
 				out.direction = bus.direction == kInput ? 0 : 1;
+				out.bus_type = bus.type == kAux ? 1 : 0;
 				out.index = bus.index;
 				out.channels = bus.channels;
 				copyText(out.name, sizeof(out.name), bus.name);
@@ -1840,6 +1843,25 @@ public:
 			return false;
 		name = utf16String(text);
 		return true;
+	}
+
+	// programListUnitID returns the unit that references a program list. A
+	// program change parameter is associated with the unit, not with the list
+	// itself, so hosts need this mapping to find the parameter that selects a
+	// program. -1 means the controller did not expose a matching unit.
+	int32 programListUnitID(int32 listID) const
+	{
+		if (units_ == nullptr)
+			return -1;
+		const int32 count =
+		    std::min<int32>(std::max<int32>(0, units_->getUnitCount()), kMaxUnits);
+		for (int32 index = 0; index < count; index++)
+		{
+			UnitInfo info = {};
+			if (units_->getUnitInfo(index, info) == kResultOk && info.programListId == listID)
+				return info.id;
+		}
+		return -1;
 	}
 
 	bool componentState(std::vector<uint8_t>& out, std::string& error)
@@ -2222,6 +2244,7 @@ private:
 			layout.index = index;
 			if (component_->getBusInfo(type, direction, index, info) == kResultOk)
 			{
+				layout.type = info.busType;
 				layout.channels = std::max<int32>(0, info.channelCount);
 				layout.name = utf16String(info.name);
 			}
@@ -3199,6 +3222,7 @@ extern "C" int pwvst3_instance_parameter_info(pwvst3_instance* instance, int32_t
 	out->index = index;
 	out->flags = static_cast<int32_t>(info.flags);
 	out->step_count = info.stepCount;
+	out->unit_id = info.unitId;
 	out->default_normalized = info.defaultNormalizedValue;
 	copyText(out->name, sizeof(out->name), utf16String(info.title));
 	copyText(out->short_name, sizeof(out->short_name), utf16String(info.shortTitle));
@@ -3281,6 +3305,7 @@ extern "C" int pwvst3_instance_program_list_info(pwvst3_instance* instance, int3
 		return 0;
 	std::memset(out, 0, sizeof(*out));
 	out->id = info.id;
+	out->unit_id = instance->impl.programListUnitID(info.id);
 	out->program_count = info.programCount;
 	copyText(out->name, sizeof(out->name), utf16String(info.name));
 	return 1;

@@ -24,7 +24,9 @@ type Parameter struct {
 	FlagNames    []string `json:"flagNames,omitempty"`
 }
 
-// ProgramList describes one program list of the edit controller.
+// ProgramList describes one program list of the edit controller. Programs is
+// filled by Probe; Instance.ProgramLists returns the list metadata and leaves
+// ProgramNames / ProgramName to fetch the names on demand.
 type ProgramList struct {
 	ID       int32    `json:"id"`
 	Name     string   `json:"name"`
@@ -68,6 +70,13 @@ type Info struct {
 	MIDIInputChannels  int `json:"midiInputChannels"`
 	MIDIOutputChannels int `json:"midiOutputChannels"`
 
+	// Buses lists the component's audio and event buses in processing
+	// order. Inputs / Outputs and the MIDI channel counts are the totals
+	// over these buses; Buses preserves the per-bus layout (main / aux,
+	// sidechain and event buses). It is empty when the component has no
+	// buses.
+	Buses []Bus `json:"buses,omitempty"`
+
 	// NumParams and NumPrograms are nil when the plugin has no edit
 	// controller (or no program list) and the value is not known.
 	NumParams   *int `json:"numParams,omitempty"`
@@ -107,6 +116,7 @@ func infoFromCore(info core.Info) Info {
 		Outputs:            info.Outputs,
 		MIDIInputChannels:  info.MIDIInputChannels,
 		MIDIOutputChannels: info.MIDIOutputChannels,
+		Buses:              busesFromCore(info.Buses),
 		FloatProcessing:    info.FloatProcessing,
 		DoubleProcessing:   info.DoubleProcessing,
 		LatencySamples:     uint32Pointer(info.LatencySamples),

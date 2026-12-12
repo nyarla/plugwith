@@ -110,6 +110,7 @@ Kind:                   analysis
 Unique ID:              11111111222233334444555566667777
 Inputs / outputs:       2 in / 2 out
 MIDI inputs / outputs:  1 / 0
+Buses:                  1 audio in, 1 audio out, 1 event in
 Parameters:             2
 Programs:               2
 Latency:                7 samples
@@ -119,9 +120,14 @@ Editor:                 no
 Module:                 /usr/lib/vst3/Gain.vst3/Contents/x86_64-linux/Gain.so
 ```
 
-VST3 のパラメータは正規化値とプラグインの表示値を表示します。音声処理と
-エディタ表示は `plugwith-jack-client` から利用できます。
-`plugwith scan` の VST3 対応（バンドルの再帰探索と既定パス）は未実装です。
+VST3 のパラメータは正規化値とプラグインの表示値を表示します。`Buses:` は
+有効な audio / event bus（channel 数が 1 以上）の本数の要約で、`-short` を
+付けない場合は bus ごとの
+media type・direction・main / aux・channel 数・名前も表示します。aux の
+audio 入力 bus は sidechain 入力です。`Inputs / outputs` と
+`MIDI inputs / outputs` は全 bus の合計です。音声処理とエディタ表示は
+`plugwith-jack-client` から利用できます。`plugwith scan` の VST3 対応
+（バンドルの再帰探索と既定パス）は未実装です。
 
 VST3 モジュールは一度ロードすると、プラグインの `ModuleExit` / `dlclose`
 中に補助スレッドが動いていることによるクラッシュを避けるため、
@@ -213,8 +219,14 @@ MIDI を受け取れるかは `receiveVstEvents` / `receiveVstMidiEvent` の
 
 VST3 では `IComponent::getBusCount` / `getBusInfo` が返す audio bus の
 `channelCount` を合計した数だけ `audio_in_*` / `audio_out_*` を作成します。
-event bus に入力があれば `midi_in`、出力があれば `midi_out` を作成します。
-音声 bus も event bus も持たないコンポーネントにはポートを作成しません。
+aux の audio 入力 bus（sidechain）のチャンネルは `sidechain_in_*` という
+名前になります。チャンネル順はプラグインへ渡す bus 順のままで、名前だけ
+で main 入力と sidechain 入力を区別できます。sidechain が main 入力の間に
+挟まる場合は `audio_in_*` の番号が飛ぶことがあります（例: `audio_in_1`,
+`audio_in_2`, `sidechain_in_1`, `audio_in_4`）。event bus に入力があれば
+`midi_in`、出力があれば `midi_out` を作成します。複数の event bus は 1 本の
+MIDI ポートにまとめられ、bus ごとの区別は残りません。音声 bus も event bus
+も持たないコンポーネントにはポートを作成しません。
 
 CLAP では `clap.audio-ports` 拡張の各ポートの `channel_count` を合計した
 数だけ `audio_in_*` / `audio_out_*` を作成します。`clap.note-ports` に
@@ -368,6 +380,9 @@ float32 のみ、または float64 のみの場合は、ラッパーが変換し
 転送し、MIDI 出力を持つ場合は `audioMasterProcessEvents` で VST2 ホストへ
 転送します。SysEx の入力は現時点では破棄します。
 
+内部 VST3 の複数 audio bus は平坦化され、VST2 ホストには合計チャンネル数の
+1 組として見えます。sidechain / aux 入力の区別は VST2 ホスト側には残りません。
+
 エディタは X11 のみ対応しています。VST2 の `effEditOpen` で渡された
 親ウィンドウを内部プラグインへ渡します（VST3 / CLAP はホストのウィンドウに
 埋め込みます）。`effEditIdle` で VST3 の `IRunLoop` と CLAP のタイマー・
@@ -375,8 +390,9 @@ float32 のみ、または float64 のみの場合は、ラッパーが変換し
 
 VST2 の state chunk には内部プラグインのパス・ID、内部プラグインの完全な
 state（VST2 は bank / program chunk、VST3 は component / controller、
-CLAP は `clap.state`）、正規化パラメータ値を保存します。VST3 / CLAP の
-プログラム切り替えには未対応です。
+CLAP は `clap.state`）、正規化パラメータ値を保存します。VST3 内部の
+プログラム一覧と切り替え（program change パラメータ経由）に対応します。
+CLAP にはプログラムの概念がないため、プログラム操作はありません。
 
 state はホストのプロジェクトファイルに保存されるため、読み込む側では
 中身を信頼しません。state に記録された内部プラグインのパス・ID は、
@@ -453,7 +469,8 @@ VST3 の audio bus は入力・出力それぞれ 1 本で、内部プラグイ�
 数をそのまま公開します。MIDI を受け取れる内部プラグインには event 入力
 bus を、MIDI を送信できる場合は event 出力 bus を作成します。内部
 プラグインの複数バス構成は平坦化されるため、VST3 ホスト側には 1 本の
-bus として見えます。
+bus として見えます。sidechain / aux 入力や複数の event bus の区別は VST3
+ホスト側には残りません。
 
 処理は float32 / float64 の両方に対応します。内部プラグインが片方だけに
 対応する場合はラッパーが変換します。VST3 ホストからの note / poly
@@ -466,8 +483,11 @@ pressure / MIDI CC / SysEx は内部プラグインの MIDI 入力へ変換し�
 
 パラメータは VST3 の ParamID として 0 から始まるインデックスを公開し、
 `IEditController` の表示文字列・ステップ数・オートメーション可否を内部
-プラグインから取得します。VST2 内部プラグインのプログラム一覧は
-`IUnitInfo` の program list として公開します。
+プラグインから取得します。内部プラグインのプログラム一覧は `IUnitInfo` の
+program list として公開します。VST3 内部は program change パラメータ経由で
+切り替え、VST2 内部は `SetProgram` 経由で切り替えます。CLAP にはプログラムの
+概念がありません。VST3 が複数の program list を持つ場合は先頭のリストだけを
+公開します。
 
 state は VST3 の `IComponent::getState` / `setState` と
 `IEditController::getState` / `setState` に保存します。ラッパーの設定、
@@ -630,6 +650,12 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `ParameterCount` / `Parameter` / `ParameterValue` / `SetParameterValue` /
   `ParameterString` — パラメータの参照と設定。`Parameter` は lib/vst3 の
   値に plain 値・表示文字列・フラグ名を付加する。
+- `ProgramLists` / `ProgramNames` / `ProgramName` / `CurrentProgram` /
+  `SetProgram` — program list の参照と、program change パラメータによる
+  プログラム切り替え。
+- `Bus` / `Info.Buses` — audio / event bus ごとの media type、direction、
+  main / aux、channel 数、名前。`Bus.IsSidechain` は aux audio 入力を判定する。
+  ラッパーはこの一覧を平坦化して 1 bus として外側ホストへ公開する。
 - `Preflight` / `ModulePath` / `LooksLikeVST3` — `lib/vst3` へ委譲する。
 - `Info` / `Details` — CLI 表示用の共通情報と、VST3 固有の category /
   sub-category / SDK version など。
@@ -711,7 +737,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   読み込みは未検証です。
 - パラメータ・プログラムの一覧は 4096 件で打ち切ります。
 - `plugwith-vst2` の VST3 / CLAP state は完全 state として保存されます。
-  VST3 / CLAP のプログラム切り替えは未対応です。
+  VST3 内部のプログラム一覧と切り替え（program change パラメータ経由）に
+  対応します。CLAP にはプログラムの概念がありません。
 - `plugwith-vst2` は内部 VST3 / CLAP の process 中オートメーションを
   `audioMasterAutomate` として VST2 ホストへ転送します。VST2 ホスト側から
   `setParameter` で設定した値は内部プラグインへ渡ります。
@@ -730,7 +757,10 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   CLAP から VST2 ホストへの `audioMaster` 相当のコールバックも、この
   専用スレッドから発行されます。
 - `plugwith-vst3` の VST3 / CLAP state は完全 state として保存されます。
-  VST3 / CLAP のプログラム切り替えは未対応です。
+  内部 VST3 の program list と program change パラメータを `IUnitInfo` と
+  パラメータとして VST3 ホストへ公開します。内部 VST2 の program list も
+  `IUnitInfo` に公開します。CLAP にはプログラムの概念がありません。
+  VST3 が複数の program list を持つ場合は先頭のリストだけを公開します。
 - `plugwith-vst3` の内部 VST3 / CLAP は、factory probe で作られる template
   インスタンスを含め、`runtime/pluginhost` の専用メインスレッド 1 本に固定
   されます。VST3 ホストが component / controller / GUI の操作をどの OS

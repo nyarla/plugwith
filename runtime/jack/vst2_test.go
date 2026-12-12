@@ -1,6 +1,7 @@
 package jack
 
 import (
+	"reflect"
 	"testing"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
@@ -74,7 +75,7 @@ func TestMakeVST2PortPlan(t *testing.T) {
 			if err != nil {
 				t.Fatalf("makeVST2PortPlan: %v", err)
 			}
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("makeVST2PortPlan = %+v, want %+v", got, tc.want)
 			}
 		})

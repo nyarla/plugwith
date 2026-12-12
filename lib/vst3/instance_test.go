@@ -344,12 +344,12 @@ func TestMultiBusPlugin(t *testing.T) {
 		t.Fatalf("Buses = %+v", info.Buses)
 	}
 	audioIn := info.Buses[:2]
-	if audioIn[0].Channels != 2 || audioIn[0].Name != "Stereo" ||
-		audioIn[1].Channels != 1 || audioIn[1].Name != "Mono Side" {
+	if audioIn[0].Channels != 2 || audioIn[0].Name != "Stereo" || audioIn[0].Type != BusMain ||
+		audioIn[1].Channels != 1 || audioIn[1].Name != "Mono Side" || audioIn[1].Type != BusAux {
 		t.Errorf("audio inputs = %+v", audioIn)
 	}
 	audioOut := info.Buses[2]
-	if audioOut.Channels != 2 || audioOut.Direction != BusOutput {
+	if audioOut.Channels != 2 || audioOut.Direction != BusOutput || audioOut.Type != BusMain {
 		t.Errorf("audio outputs = %+v", audioOut)
 	}
 	eventsIn := info.Buses[3:5]

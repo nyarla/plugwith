@@ -37,6 +37,15 @@ const TUID kProcessorUID = INLINE_UID(0x11111111, 0x22223333, 0x44445555, 0x6666
 const TUID kProcessor2UID = INLINE_UID(0x12345678, 0x9ABCDEF0, 0x0FEDCBA9, 0x87654321);
 const TUID kControllerUID = INLINE_UID(0xAAAAAAAA, 0xBBBBCCCC, 0xDDDDEEEE, 0xFFFF0000);
 
+#if defined(PW_VST3_FIXTURE_PROGRAM_CHANGE)
+// The optional fifth parameter is the program change selector for the
+// controller's program list. It has two steps and is associated with the
+// root unit, matching the unit that references the list in getUnitInfo.
+const int32 kFixtureParameterCount = 5;
+#else
+const int32 kFixtureParameterCount = 4;
+#endif
+
 bool sameIID(const TUID a, const TUID b)
 {
 	return FUnknownPrivate::iidEqual(a, b);
@@ -618,7 +627,7 @@ public:
 		return kResultOk;
 	}
 
-	int32 PLUGIN_API getParameterCount() override { return 4; }
+	int32 PLUGIN_API getParameterCount() override { return kFixtureParameterCount; }
 
 	tresult PLUGIN_API getParameterInfo(int32 index, ParameterInfo& info) override
 	{
@@ -679,6 +688,18 @@ public:
 			info.flags = ParameterInfo::kIsReadOnly;
 			return kResultOk;
 		}
+#if defined(PW_VST3_FIXTURE_PROGRAM_CHANGE)
+		if (index == 4)
+		{
+			info.id = 4;
+			setString(info.title, "Program");
+			setString(info.shortTitle, "Program");
+			info.stepCount = 1;
+			info.defaultNormalizedValue = 0.0;
+			info.flags = ParameterInfo::kCanAutomate | ParameterInfo::kIsProgramChange;
+			return kResultOk;
+		}
+#endif
 		return kInvalidArgument;
 	}
 
@@ -706,6 +727,13 @@ public:
 			setString(string, "locked");
 			return kResultOk;
 		}
+#if defined(PW_VST3_FIXTURE_PROGRAM_CHANGE)
+		if (id == 4)
+		{
+			setString(string, value >= 0.5 ? "Loud" : "Init");
+			return kResultOk;
+		}
+#endif
 		return kInvalidArgument;
 	}
 
@@ -726,14 +754,14 @@ public:
 
 	ParamValue PLUGIN_API getParamNormalized(ParamID id) override
 	{
-		if (id < 0 || id >= 4)
+		if (id < 0 || id >= kFixtureParameterCount)
 			return 0.0;
 		return values_[id];
 	}
 
 	tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue value) override
 	{
-		if (id < 0 || id >= 4)
+		if (id < 0 || id >= kFixtureParameterCount)
 			return kInvalidArgument;
 		values_[id] = std::max(0.0, std::min(1.0, value));
 		if (id == 2 && value >= 0.5 && handler_ != nullptr)
@@ -776,7 +804,11 @@ public:
 			return kInvalidArgument;
 		std::memset(&info, 0, sizeof(info));
 		info.id = 0;
+#if defined(PW_VST3_FIXTURE_EMPTY_PROGRAM_LIST)
+		info.programCount = 0;
+#else
 		info.programCount = 2;
+#endif
 		setString(info.name, "Programs");
 		return kResultOk;
 	}
@@ -819,7 +851,8 @@ public:
 	}
 
 private:
-	double values_[4] = {0.5, 1.0, 0.0, 0.5};
+	// The macro-enabled fifth element is value-initialized to zero.
+	double values_[kFixtureParameterCount] = {0.5, 1.0, 0.0, 0.5};
 	IComponentHandler* handler_ = nullptr;
 };
 

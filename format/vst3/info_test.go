@@ -27,11 +27,16 @@ func TestInfoFromCore(t *testing.T) {
 		Outputs:            4,
 		MIDIInputChannels:  1,
 		MIDIOutputChannels: 2,
-		FloatProcessing:    true,
-		DoubleProcessing:   false,
-		LatencySamples:     7,
-		TailSamples:        11,
-		HasEditor:          true,
+		Buses: []core.Bus{
+			{MediaType: core.MediaAudio, Direction: core.BusInput, Type: core.BusMain, Index: 0, Channels: 2, Name: "Stereo"},
+			{MediaType: core.MediaAudio, Direction: core.BusOutput, Type: core.BusMain, Index: 0, Channels: 2, Name: "Stereo"},
+			{MediaType: core.MediaEvent, Direction: core.BusInput, Type: core.BusMain, Index: 0, Channels: 1, Name: "MIDI"},
+		},
+		FloatProcessing:  true,
+		DoubleProcessing: false,
+		LatencySamples:   7,
+		TailSamples:      11,
+		HasEditor:        true,
 		Class: core.ClassInfo{
 			UniqueID:    "11111111222233334444555566667777",
 			Name:        "Gain",
@@ -65,6 +70,14 @@ func TestInfoFromCore(t *testing.T) {
 	}
 	if info.MIDIInputChannels != 1 || info.MIDIOutputChannels != 2 {
 		t.Errorf("MIDI = %d/%d", info.MIDIInputChannels, info.MIDIOutputChannels)
+	}
+	wantBuses := []Bus{
+		{MediaType: BusMediaAudio, Direction: BusDirectionInput, BusType: BusTypeMain, Index: 0, Channels: 2, Name: "Stereo"},
+		{MediaType: BusMediaAudio, Direction: BusDirectionOutput, BusType: BusTypeMain, Index: 0, Channels: 2, Name: "Stereo"},
+		{MediaType: BusMediaEvent, Direction: BusDirectionInput, BusType: BusTypeMain, Index: 0, Channels: 1, Name: "MIDI"},
+	}
+	if !reflect.DeepEqual(info.Buses, wantBuses) {
+		t.Errorf("Buses = %+v, want %+v", info.Buses, wantBuses)
 	}
 	if !info.FloatProcessing || info.DoubleProcessing {
 		t.Errorf("precision = %v/%v", info.FloatProcessing, info.DoubleProcessing)
@@ -263,13 +276,18 @@ func TestInfoJSONRoundTrip(t *testing.T) {
 		Outputs:            2,
 		MIDIInputChannels:  1,
 		MIDIOutputChannels: 1,
-		NumParams:          &params,
-		NumPrograms:        &programs,
-		FloatProcessing:    true,
-		DoubleProcessing:   true,
-		LatencySamples:     &latency,
-		TailSamples:        &tail,
-		HasEditor:          false,
+		Buses: []Bus{
+			{MediaType: BusMediaAudio, Direction: BusDirectionInput, BusType: BusTypeMain, Index: 0, Channels: 2, Name: "Stereo"},
+			{MediaType: BusMediaAudio, Direction: BusDirectionInput, BusType: BusTypeAux, Index: 1, Channels: 1, Name: "Sidechain"},
+			{MediaType: BusMediaEvent, Direction: BusDirectionInput, BusType: BusTypeMain, Index: 0, Channels: 1, Name: "MIDI"},
+		},
+		NumParams:        &params,
+		NumPrograms:      &programs,
+		FloatProcessing:  true,
+		DoubleProcessing: true,
+		LatencySamples:   &latency,
+		TailSamples:      &tail,
+		HasEditor:        false,
 		Parameters: []Parameter{{
 			Index:     0,
 			ID:        0,

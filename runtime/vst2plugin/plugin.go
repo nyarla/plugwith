@@ -216,7 +216,10 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 		p.closeLocked()
 		return 0
 	case opSetProgram:
-		p.host.SetProgram(int(index))
+		// VST2 passes the program number in value; index is not part of
+		// the effSetProgram contract. lib/vst2 and pipelined.dev both use
+		// the value argument.
+		p.host.SetProgram(int(value))
 		return 0
 	case opGetProgram:
 		return int64(p.host.Program())
