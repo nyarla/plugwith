@@ -358,7 +358,8 @@
 
 - [ ] **V3-01** 内部 VST3 の `HasEditor` で VST2 ホストの editor フラグが誤らないようにする。
 - [x] **V3-03** 内部 VST3 のレイテンシ・テールを VST2 ホストへ伝える。`effGetTailSize` は `Hosted.Tail()`、`AEffect.initialDelay` は `Hosted.Latency()` を使う。
-- [ ] **V3-06 / V3-07 / V3-08 / V3-09** 内部 VST3 の state / output changes / process context / program list を `Hosted` 経由で VST2 ラッパーへ接続する。state / output changes / process context は接続済み。program list が残る。
+- [x] **V3-06 / V3-07 / V3-08** 内部 VST3 の state / output changes / process context を `Hosted` 経由で VST2 ラッパーへ接続する。3 項目とも接続済み。
+- [ ] **V3-09** 内部 VST3 の program list を `Hosted` 経由で VST2 ラッパーへ接続する。program list が残る。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 VST3 のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドが component / controller の生成から破棄までを扱う。
@@ -375,7 +376,8 @@
 - [ ] **V3-01** 内部 VST3 の `HasEditor` を X11 view の有無で判定する。
 - [x] **V3-03** 内部 VST3 のレイテンシ・テール・output parameter changes を VST3 ホストへ伝える。latency / tail は内部値へ接続し、未知テールは `kNoTail`、無限テールは `kInfiniteTail` を返す。output changes は `outputParameterChanges` へ転送する。
 - [ ] **V3-05** `SetState` で内部プラグインのロード失敗をパススルーで隠さない。
-- [ ] **V3-06 / V3-07 / V3-08 / V3-09** 内部 VST3 の state / output changes / process context / program list を VST3 ホストへ伝える。state / output changes / process context は接続済み。program list が残る。
+- [x] **V3-06 / V3-07 / V3-08** 内部 VST3 の state / output changes / process context を VST3 ホストへ伝える。3 項目とも接続済み。
+- [ ] **V3-09** 内部 VST3 の program list を VST3 ホストへ伝える。program list が残る。
 - [ ] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う（新規）。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
@@ -549,6 +551,7 @@
 - 根拠: `format/vst3.State` / `Instance.State` / `SetState` と `Hosted` の state API が接続され、ラッパー state の inner chunk に component / controller state が入る。JACK は `-state` / `-save-state` で同じ state をファイルへ保存・復元する。
 - 影響: VST3 内部プラグインの modulation・内蔵シーケンス・controller 設定がラッパー state と JACK セッションに保存される。
 - 対応案: `format/vst3.State`（Component / Controller）と `Instance.State` / `SetState` を公開し、`Hosted` の state API と JACK の state ファイルへ接続する。
+- 検証: `format/vst3` の state round-trip / controller なし / malformed / close 後 / 復元失敗時の保留オートメーション破棄、`runtime/pluginhost` の VST3 envelope と Hosted state round-trip、`runtime/jack` の state envelope に加えて、実フィクスチャで component / controller の両 half・片 half・空 part・未知 part・ファイル経由の保存復元を確認する。未知 part は前方互換のため無視し、`component` / `controller` のどちらも持たない state と空の既知 part は拒否する。
 
 #### V3-07 VST3 の output parameter changes が失われる（Medium・対応済み）
 
@@ -889,8 +892,8 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 #### X-24 テスト・検証ギャップ（Medium）
 
 - **T-01**: `runtime/standalone` は VST2 表示関数のテストのみ。`reorderArgs`、`probePlugin` の timeout / 子プロセス失敗 / JSON 形状 / `decodeProbeResponses` の不明 format が未検証。
-- **T-02**: `runtime/pluginhost` は VST2 内部アダプタのテストのみ。`detectFormat`、`ApplyConfig`、`VersionNumber`、`UniqueIDFor`、`selectVST3Info` / `selectCLAPInfo` の異常系、VST3 / CLAP 内部アダプタが未検証。
-- **T-03**: `runtime/jack` はポート計画・イベントスライス・クライアント名の単体テストのみ。実 JACK サーバを必要とする process / buffer / sample rate / shutdown の結合テストがない。
+- **T-02**: `runtime/pluginhost` は VST2 / VST3 / CLAP の state・latency・tail・transport・output changes を検証済み。`detectFormat`、`ApplyConfig`、`VersionNumber`、`UniqueIDFor`、`selectVST3Info` / `selectCLAPInfo` の異常系、VST3 / CLAP の programs / bus が未検証。
+- **T-03**: `runtime/jack` はポート計画・イベントスライス・クライアント名の単体テストに加え、VST3 の state envelope と実フィクスチャの component / controller round-trip を検証済み。実 JACK サーバを必要とする process / buffer / sample rate / shutdown と `-state` / `-save-state` の起動経路の結合テストがない。
 - **T-04**: `gui/x11` はサイズ計算程度のテストのみ。X11 接続、XEmbed、フォーカス、`PollForEvent` エラー、リサイズのテストがない。
 - **T-05**: ラッパーのテストは VST2 / VST3 / CLAP の正常系が中心。X-18（sidecar + 環境変数）、X-15（state の ID/index）、V3-05（ロード失敗時の state 復元）、V2-10（time info）、V3-12（ParamID）の回帰テストがない。
 - **T-06**: `cmd/plugwith-vst2` / `cmd/plugwith-vst3` のテストは c-shared のシンボル存在確認のみ。`runtime/vst3plugin/integration_test.go` は VST3 ラッパー + VST2 内部の 1 ケースを実際にロードするが、VST2 ラッパー、VST3 / CLAP 内部、state、editor、複数インスタンスは未検証。

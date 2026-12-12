@@ -46,6 +46,11 @@ func (i *Instance) SetState(state State) error {
 	if i.core == nil {
 		return closedError("set state")
 	}
+	// A restore invalidates automation queued before it, including a restore
+	// that fails halfway. Otherwise the queued values would be applied to the
+	// component on the next process call and leave it inconsistent with the
+	// controller state.
+	defer i.core.ClearPendingParameters()
 	if len(state.Component) > 0 {
 		if err := i.core.SetComponentState(state.Component); err != nil {
 			return err
@@ -56,13 +61,14 @@ func (i *Instance) SetState(state State) error {
 			return err
 		}
 	}
-	i.core.ClearPendingParameters()
 	return nil
 }
 
 // SetComponentState restores only the IComponent state. An empty slice is
 // rejected by lib/vst3; callers that have no component state should skip the
-// call instead of passing nil.
+// call instead of passing nil. Unlike SetState, this does not discard
+// automation queued for the next process call; call ClearPendingParameters
+// explicitly when the restored state replaces queued automation.
 func (i *Instance) SetComponentState(data []byte) error {
 	if i == nil {
 		return closedError("set component state")
@@ -77,7 +83,9 @@ func (i *Instance) SetComponentState(data []byte) error {
 
 // SetControllerState restores only the IEditController state. An empty slice
 // is rejected by lib/vst3; callers that have no controller state should skip
-// the call instead of passing nil.
+// the call instead of passing nil. Unlike SetState, this does not discard
+// automation queued for the next process call; call ClearPendingParameters
+// explicitly when the restored state replaces queued automation.
 func (i *Instance) SetControllerState(data []byte) error {
 	if i == nil {
 		return closedError("set controller state")

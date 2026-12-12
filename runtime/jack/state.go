@@ -287,6 +287,15 @@ func applyVST3State(inst *vst3host.Instance, parts []jackStatePart) error {
 	if !hasComponent && !hasController {
 		return errors.New("state has no VST3 component or controller")
 	}
+	// vst3StateParts never writes an empty part, so an empty named half is a
+	// truncated state instead of "no state". Reject it rather than letting
+	// format/vst3.SetState skip the half and report success.
+	if hasComponent && len(component) == 0 {
+		return errors.New("VST3 component state is empty")
+	}
+	if hasController && len(controller) == 0 {
+		return errors.New("VST3 controller state is empty")
+	}
 	return inst.SetState(vst3host.State{
 		Component:  component,
 		Controller: controller,

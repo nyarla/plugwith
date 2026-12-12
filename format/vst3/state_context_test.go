@@ -171,6 +171,48 @@ func TestProcessContextRoundTripAndClear(t *testing.T) {
 	}
 }
 
+func TestSetStateFailureClearsPendingParameters(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		state State
+	}{
+		{"component", State{Component: []byte("not a PWC1 stream")}},
+		{"controller", State{Controller: []byte("not a PWS1 stream")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inst, err := Open(fixtureModule(t, "floatonly"), OpenOptions{})
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer inst.Close()
+			if err := inst.Activate(48000, 8, false); err != nil {
+				t.Fatalf("Activate: %v", err)
+			}
+
+			if !inst.SetParameterValue(0, 0.9) {
+				t.Fatal("SetParameterValue(0) = false")
+			}
+			if err := inst.SetState(test.state); err == nil {
+				t.Fatal("SetState accepted a malformed state")
+			}
+
+			// The queued 0.9 must not reach the component after the failed
+			// restore. The fixture's initial gain is 0.5, so an input of 2
+			// becomes 1 when the pending automation was discarded.
+			inputs := [][]float32{{2, 2, 2, 2}, {2, 2, 2, 2}}
+			outputs := [][]float32{make([]float32, 4), make([]float32, 4)}
+			if _, err := inst.ProcessFloat(4, inputs, outputs, nil); err != nil {
+				t.Fatalf("ProcessFloat: %v", err)
+			}
+			for channel := range outputs {
+				if got := outputs[channel][0]; got != 1 {
+					t.Errorf("output[%d][0] = %v, want 1 (pending automation was applied)", channel, got)
+				}
+			}
+		})
+	}
+}
+
 func TestSetStateEmptyIsNoOp(t *testing.T) {
 	inst, err := Open(fixtureModule(t, "floatonly"), OpenOptions{})
 	if err != nil {
