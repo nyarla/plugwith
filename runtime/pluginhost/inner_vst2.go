@@ -300,30 +300,30 @@ func (a *vst2Hosted) CanSaveState() bool    { return true }
 func (a *vst2Hosted) CanRestoreState() bool { return true }
 
 func (a *vst2Hosted) Latency() (int, bool) {
-	if a == nil || a.inst == nil {
+	if !a.canReportTiming() || a.info.LatencySamples == nil {
 		return 0, false
 	}
-	plugin := a.plugin()
-	if plugin == nil {
-		return 0, false
-	}
-	return plugin.InitialDelay(), true
+	return samplesToInt(*a.info.LatencySamples), true
 }
 
 func (a *vst2Hosted) Tail() (int, bool) {
-	if a == nil || a.inst == nil {
+	if !a.canReportTiming() || a.info.TailSamples == nil {
 		return 0, false
 	}
-	plugin := a.plugin()
-	if plugin == nil {
-		return 0, false
-	}
-	value := plugin.TailSize()
-	if value == 1 {
-		// VST2 uses 1 for an unknown/unbounded tail.
+	value := *a.info.TailSamples
+	if value == ^uint32(0) {
+		// VST2 uses 1 for an unknown/unbounded tail, which format/vst2
+		// normalises to the same sentinel as VST3 kInfiniteTail and CLAP
+		// UINT32_MAX. Convert it to Hosted's platform-independent value.
 		return InfiniteTail, true
 	}
-	return value, true
+	return samplesToInt(value), true
+}
+
+// canReportTiming reports whether the inner instance is still open. The Info
+// snapshot survives Close, so the plugin pointer is the authoritative check.
+func (a *vst2Hosted) canReportTiming() bool {
+	return a != nil && a.inst != nil && a.inst.Plugin() != nil && a.info != nil
 }
 
 func (a *vst2Hosted) SetTimeInfo(info *vst2.TimeInfo) {

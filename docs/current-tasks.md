@@ -1,7 +1,7 @@
 # plugwith 現行タスク
 
 - 対象リビジョン: `main` (`f3fba3d3c77b914e9ac8a6e67497f3fbe8f0026b`, 2026-12-05)
-- 最終更新: 2026-12-09
+- 最終更新: 2026-12-12
 - 対象: `cmd/`, `format/`, `lib/`, `runtime/`, `gui/`, `host/`, `default.nix`, `flake.nix`, `.github/`, `README.md`, `docs/`
 - 位置づけ: 現行実装の仕様・制約・課題・優先順位を 1 か所に集約したもの。形式ごとの機能差を埋めるためのチェックリストを中心に構成する。
 - 前回文書との差異: 前回は `57396f0`（VST3 ラッパー追加直後）を対象にしていた。現在は VST2 / VST3 / CLAP のホスト実装がそれぞれ `lib/vst2`、`lib/vst3`、`lib/clap` に移行済みで、VST2 の `dlerror` バグ、VST3 のモジュールキャッシュ、CLAP の `clap_entry` 参照カウントなど、前回の前提が変わっている。本書は現行コードを読み直して作り直した。
@@ -201,7 +201,7 @@
 ### 1.6 優先順位
 
 1. **High の安全性・ハング**: `CL-06`（CLAP GUI ライフサイクル）、`V2-11`（VST3 ラッパーの編集キュー）、`X-02`（probe timeout）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み。
-2. **形式パリティの中核**: `X-27`（`Hosted` の能力不足）、`V3-06`〜`V3-10`（VST3 の state / output changes / context / programs / bus）、`CL-11`〜`CL-16`（CLAP の state / latency / transport / double / requests / keep-loaded）、`V2-13`（VST2 の latency / tail）。
+2. **形式パリティの中核**: `X-27`（`Hosted` の能力不足）、`V3-06`〜`V3-10`（VST3 の state / output changes / context / programs / bus）、`CL-11`〜`CL-16`（CLAP の state / latency / transport / double / requests / keep-loaded）、`V2-13`（VST2 の latency / tail、対応済み）。
 3. **形式判定・scan・設定・state の整合性**: `X-01`、`X-03`〜`X-05`、`X-12`、`X-13`、`X-15`、`X-16`、`X-18`、`V3-02`、`V3-05`、`V3-12`、`CL-17`、`CL-18`。
 4. **リアルタイム性・トランスポート**: `X-06`、`X-07`、`V2-05`、`CL-13`、`V3-08`。
 5. **GUI の残り**: `X-08`、`X-19`、`X-20`、`CL-07`、`CL-08`、`V3-01`、`X-26`。
@@ -256,7 +256,7 @@
 - [x] **V2-04** 上流の `Plugin.Close` リークと `effEditTop` の数値依存を解消する。`lib/vst2` がコールバックを正しいキーで解除し、`PlugEditTop` を公開する。
 - [x] **V2-06** VST2 エディタと audio thread の同時呼び出しを直列化する。`lib/vst2.Plugin` の `Dispatch` と `ProcessFloat` / `ProcessDouble` は同じ mutex を共有する（GUI が audio を待たせる副作用は X-06）。
 - [ ] **V2-05** JACK の VST2 ホストが `ProcessLevel` を realtime のまま固定している。process callback の前後で realtime / user を切り替える。
-- [ ] **V2-13** VST2 の latency / tail を `Info` とラッパーへ公開する（新規）。`format/vst2.Info` に `LatencySamples` / `TailSamples` を追加し、VST2 ラッパーの `initialDelay` / `effGetTailSize`、JACK の表示と出力ポート遅延へ接続した。`audioMasterGetInputLatency` / `OutputLatency` はホスト自身の遅延を返す API であり、内部プラグインの値とは別なので未対応。
+- [x] **V2-13** VST2 の latency / tail を `Info` とラッパーへ公開する（新規）。`format/vst2.Info` に `LatencySamples` / `TailSamples` を追加し、負値は 0、`effGetTailSize == 1` は無限テールとして正規化する。VST2 ラッパーの `initialDelay` / `effGetTailSize`、JACK の表示と出力ポート遅延へ接続した。`audioMasterGetInputLatency` / `OutputLatency` はホスト自身の遅延として `format/vst2.Host.InputLatency` / `OutputLatency` で公開し、VST2 ラッパーは外側ホストへフォワードする。
 - [ ] **X-12** パス正規化と state の `Config.Plugin` の絶対化を統一する。
 - [ ] **X-13** VST2 の `VersionNumber` / `UniqueIDFor` とラッパーの ID 生成を修正する。
 - [ ] **X-22** VST2 のアンロード方針を VST3 / CLAP の `KeepLoaded` と統一する。
@@ -306,7 +306,8 @@
 - [ ] **X-15** state のパラメータ復元を ID 優先にする。
 - [ ] **X-16** state 形式の前方互換性と `HasInner` を修正する。
 - [ ] **X-18** sidecar 設定のマージ条件を修正する。
-- [ ] **V2-08 / V2-09 / V2-10 / V2-13** 内部 VST2 の editor / display / time info / latency を修正する。
+- [ ] **V2-08 / V2-09 / V2-10** 内部 VST2 の editor / display / time info を修正する。
+- [x] **V2-13** 内部 VST2 の latency / tail を VST2 / VST3 ホストへ伝える。`Hosted.Latency()` / `Tail()` は `format/vst2.Info` の正規化済みの値を使う。
 - [x] **X-21** VST2 dispatch / VST3 export の panic を recover する。
 - [ ] **X-25** 不明カテゴリを Effect にしない。
 - [ ] **X-26** `HasEditor` の意味を統一する。
@@ -529,14 +530,19 @@
   - JACK は `format/vst3` / `format/clap` の state と JACK transport を使い、`-state` / `-save-state` で state を保存・復元する。VST2 は bank / program chunk を保存する。
 - 検証: `runtime/pluginhost` の state envelope、transport 変換、VST2 / VST3 / CLAP の state・latency・tail・output automation、`format/vst3` / `format/clap` の state・context・parameter changes のネイティブフィクスチャテスト、JACK の state / transport 変換テスト、ラッパーの output changes / process context テストを追加した。
 
-#### V2-13 VST2 の latency / tail が `Info` とラッパーに出ていない（Medium・一部対応済み）
+#### V2-13 VST2 の latency / tail が `Info` とラッパーに出ていない（Medium・対応済み）
 
-- 根拠:
-  - `format/vst2.Info` に `LatencySamples` / `TailSamples` を追加し、`AEffect.InitialDelay` / `effGetTailSize` から収集するようにした。
-  - VST2 ラッパーは `AEffect.initialDelay` を `Hosted.Latency()`、`effGetTailSize` を `Hosted.Tail()` から設定する。
-  - JACK は `info` 表示と出力ポート遅延に `Info.LatencySamples` を使う。
-- 残り: `format/vst2.Host` の `audioMasterGetInputLatency` / `OutputLatency` は、ホスト自身の遅延を返す API であり、内部プラグインの `InitialDelay` とは意味が異なるため実装していない。
-- 影響: 内部 VST2 の遅延・テールは `Info`、ラッパー、JACK へ伝わる。ホスト側 latency callback は別の意味を持つため、必要なホスト実装で個別に扱う。
+- 根拠（V2-13 前）:
+  - `lib/vst2.Plugin` は `TailSize()` を持ち、`AEffect.InitialDelay` も読めたが、`format/vst2.Info` には latency / tail のフィールドがなかった。
+  - VST2 ラッパーは `AEffect.initialDelay` と `effGetTailSize` を内部プラグインの値へ接続しておらず、JACK のポート遅延にも反映していなかった。
+- 対応:
+  - `format/vst2.Info` に `LatencySamples` / `TailSamples` を追加した。latency は `AEffect.InitialDelay`、tail は `effGetTailSize` から収集する。
+  - `format/vst2` の `normalizeLatencySamples` / `normalizeTailSamples` で負値を 0、`effGetTailSize == 1` を VST3 `kInfiniteTail` / CLAP `UINT32_MAX` と同じ `^uint32(0)` に正規化する。`^uint32(0)` を超える tail は truncate せず sentinel に clamp する（最大値そのものは sentinel と同じビットになるため区別できない）。tail は dispatch だけで取得できるため、AEffect ヘッダが読めない環境でも `Info.TailSamples` を埋める。
+  - VST2 ラッパーは `AEffect.initialDelay` を `Hosted.Latency()`、`effGetTailSize` を `Hosted.Tail()` から設定する。`Hosted.Latency()` / `Tail()` は `format/vst2.Info` の正規化済みの値を返すため、`format/vst2` とラッパーで境界値の解釈が分岐しない。`AEffect.initialDelay` は int32 なので、内部 VST3 / CLAP の uint32 latency が MaxInt32 を超える場合は MaxInt32 に clamp する。32-bit の `Hosted.Latency()` / `Tail()` も uint32 を int へ変換する際に MaxInt へ clamp し、負値へのラップを防ぐ。
+  - JACK は `Info.LatencySamples` を単一の情報源として起動表示と出力ポート遅延に使い、`instLatency` の重複した正規化を削除した。
+  - `format/vst2.Host` に `InputLatency` / `OutputLatency` を追加し、`audioMasterGetInputLatency` / `OutputLatency` に答える。これらはホスト自身の遅延を返す API であり、内部プラグインの `InitialDelay` とは意味が異なる。JACK / standalone では既定の 0 が正しく、VST2 ラッパーは外側ホストへフォワードする。
+- 影響: 内部 VST2 の遅延・テールは `Info`、JACK、VST2 / VST3 ラッパーへ一貫した値で伝わる。ホスト自身の入出力遅延はプラグインの遅延と混同せず、別 API として扱える。
+- 検証: `format/vst2` の正規化テスト（負値、0、1、有限値、uint32 超、bad magic 時の tail）、`runtime/standalone` の表示テスト（有限・無限・不明）、`runtime/pluginhost` の既存フィクスチャテスト（42 / 321）と正規化テスト、`runtime/vst2plugin` の `initialDelay` clamp / `effGetTailSize` テストで確認する。
 
 #### V3-06 `format/vst3` に state がない（High / Medium・対応済み）
 
@@ -1106,6 +1112,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 - **V2-04**: `lib/vst2.Plugin.Close` は `unregisterCallback(unsafe.Pointer(p.p))` で正しいキーを削除し、`PlugEditTop` を公開している。
 - **V2-06**: `lib/vst2.Plugin` の `Dispatch` と `ProcessFloat` / `ProcessDouble` は同じ mutex で直列化される。
 - **V2-11**: `runtime/vst3plugin` は automation（output parameter changes 用）と control（`IComponentHandler` 用）の 2 本のリングバッファを持ち、`process` が `beginEdit` / `endEdit` / `updateDisplay` を消費しない。
+- **V2-13**: `format/vst2.Info` の `LatencySamples` / `TailSamples`、`Hosted.Latency` / `Tail`、VST2 ラッパーの `initialDelay` / `effGetTailSize`、JACK の出力ポート遅延へ配線した。負値は 0、`effGetTailSize == 1` は無限テールに正規化し、ホスト自身の入出力遅延は `format/vst2.Host.InputLatency` / `OutputLatency` で別 API として扱う。
 - **CL-04**: `format/clap.Open` は `infoFromInstance` で Inputs / Outputs / MIDI / NumParams / HasEditor を埋める。
 - **CL-06**: `runtime/pluginhost/inner_clap.go` は `editorOpen` / `editorShown` の状態機械を持ち、create 前のサイズ問い合わせをキャッシュで返す。`closed(was_destroyed=true)` では `hide` を呼ばず `destroy` で応答し、`false` では表示中なら `hide` してから `destroy` する（未表示なら `hide` を省略）。`request_hide` / `request_show` は `EditorIdle` で内側プラグインの GUI に反映し、`Close` / `CloseEditor` 後の保留要求は破棄する。外側 VST2 / VST3 ホストのウィンドウを直接操作する API は両 ABI にないため、外側ホストへの可視性通知は行わない。回帰テストは `runtime/pluginhost/clap_gui_test.go`。
 
@@ -1114,7 +1121,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 1. **安全性・ハングの解消**（`CL-06`（CLAP GUI ライフサイクル）、`V2-11`（VST3 ラッパーの編集キュー）、`X-14`（state の任意パス）、`X-17`（ラッパーのメインスレッド固定）、`X-21`（cgo export の panic）は対応済み）
 2. **形式パリティの中核**
    - `X-27`（`Hosted` の拡張）
-   - `V2-13`（VST2 latency / tail）
+   - `V2-13`（VST2 latency / tail、対応済み）
    - `V3-06`〜`V3-10`（VST3 state / output changes / context / programs / bus）
    - `CL-11`〜`CL-16`（CLAP state / latency / transport / double / requests / keep-loaded）
    - `V3-12`（VST3 ラッパーの ParamID）

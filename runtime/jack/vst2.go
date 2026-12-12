@@ -44,6 +44,11 @@ type vst2Runtime struct {
 
 	portNames []string
 
+	// latency is the normalized AEffect.InitialDelay reported by
+	// format/vst2.Info. Keeping the pointer here means the JACK startup
+	// message, port delay and Info cannot disagree about clamping.
+	latency *uint32
+
 	mode        processMode
 	inChannels  int
 	outChannels int
@@ -83,6 +88,7 @@ func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Clie
 		mode:        mode,
 		inChannels:  maxInt(1, plan.audioIn),
 		outChannels: maxInt(1, plan.audioOut),
+		latency:     inst.Info.LatencySamples,
 		done:        make(chan struct{}),
 	}
 	r.host.TimeInfoFunc = r.timeInfoFunc
@@ -107,7 +113,7 @@ func (r *vst2Runtime) start() error {
 	if err := r.registerPorts(); err != nil {
 		return err
 	}
-	applyLatency(r.audioOut, instLatency(r.plugin))
+	applyLatency(r.audioOut, r.latency)
 	// Tell the plugin about the MIDI support that the JACK ports provide.
 	r.host.SendEvents = r.plan.midiIn
 	r.host.ReceiveEvents = r.plan.midiOut
@@ -431,18 +437,6 @@ func copyToJackDouble(dst []jacklib.AudioSample, src []float64) {
 	for i := range dst {
 		dst[i] = jacklib.AudioSample(src[i])
 	}
-}
-
-func instLatency(plugin *vst2.Plugin) *uint32 {
-	if plugin == nil {
-		return nil
-	}
-	value := plugin.InitialDelay()
-	if value < 0 {
-		return nil
-	}
-	samples := uint32(value)
-	return &samples
 }
 
 func maxInt(a, b int) int {

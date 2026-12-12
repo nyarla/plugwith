@@ -48,6 +48,8 @@ Inputs / outputs:  2 in / 2 out
 MIDI inputs / outputs: 0 / 0
 Parameters:        2
 Programs:          2
+Latency:           42 samples
+Tail:              321 samples
 Current program:   Init
 Precision:         float32
 Editor:            no

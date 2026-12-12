@@ -151,10 +151,7 @@ func (p *Plugin) writeEffect() {
 	p.effect.numInputs = C.int32_t(p.inputs)
 	p.effect.numOutputs = C.int32_t(p.outputs)
 	latency, ok := p.host.Latency()
-	if !ok || latency < 0 {
-		latency = 0
-	}
-	p.effect.initialDelay = C.int32_t(latency)
+	p.effect.initialDelay = clampInitialDelay(latency, ok)
 	flags := int32(vst2.PluginFloatProcessing | vst2.PluginDoubleProcessing | vst2.PluginProgramChunks)
 	if p.host.HasEditor() {
 		flags |= int32(vst2.PluginHasEditor)
@@ -165,6 +162,20 @@ func (p *Plugin) writeEffect() {
 	p.effect.flags = C.int32_t(flags)
 	p.effect.uniqueID = C.int32_t(p.uniqueID)
 	p.effect.version = C.int32_t(p.version)
+}
+
+// clampInitialDelay converts Hosted.Latency to the VST2 int32
+// AEffect.initialDelay. Inner VST3 / CLAP latency is a uint32, so a value
+// above MaxInt32 is clamped instead of wrapping around to a negative delay.
+func clampInitialDelay(samples int, ok bool) C.int32_t {
+	if !ok || samples < 0 {
+		return 0
+	}
+	const maxInitialDelay = 1<<31 - 1
+	if samples > maxInitialDelay {
+		samples = maxInitialDelay
+	}
+	return C.int32_t(samples)
 }
 
 func (p *Plugin) debugf(format string, args ...any) {

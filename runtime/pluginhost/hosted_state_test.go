@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/nyarla/plugwith/format/clap"
@@ -42,7 +43,43 @@ func buildVST3HostedFixture(t *testing.T) string {
 	return out
 }
 
+func TestHostedVST2LatencyTailNormalization(t *testing.T) {
+	path := buildVST2HostedFixture(t)
+	tests := []struct {
+		name        string
+		latency     int
+		tail        int
+		wantLatency int
+		wantTail    int
+	}{
+		{"negative values", -5, -1, 0, 0},
+		{"no latency and tail", 0, 0, 0, 0},
+		{"unknown tail", 42, 1, 42, InfiniteTail},
+		{"finite values", 1, 2, 1, 2},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("PW_TEST_OVERRIDE", "1")
+			t.Setenv("PW_TEST_BAD_MAGIC", "")
+			t.Setenv("PW_TEST_INITIAL_DELAY", strconv.Itoa(test.latency))
+			t.Setenv("PW_TEST_TAIL_SIZE", strconv.Itoa(test.tail))
+			host, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
+			if err != nil {
+				t.Fatalf("openVST2Hosted: %v", err)
+			}
+			defer host.Close()
+			if got, ok := host.Latency(); !ok || got != test.wantLatency {
+				t.Errorf("Latency = %d/%v, want %d/true", got, ok, test.wantLatency)
+			}
+			if got, ok := host.Tail(); !ok || got != test.wantTail {
+				t.Errorf("Tail = %d/%v, want %d/true", got, ok, test.wantTail)
+			}
+		})
+	}
+}
+
 func TestHostedVST2StateLatencyTailAndTimeInfo(t *testing.T) {
+	t.Setenv("PW_TEST_OVERRIDE", "")
 	path := buildVST2HostedFixture(t)
 	host, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
 	if err != nil {

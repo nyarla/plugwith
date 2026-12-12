@@ -14,6 +14,14 @@
 
 #include "vst.h"
 
+/* Test-only overrides are ignored unless PW_TEST_OVERRIDE=1. */
+static const char *testOverride(const char *name) {
+	const char *enabled = getenv("PW_TEST_OVERRIDE");
+	if (enabled == NULL || strcmp(enabled, "1") != 0)
+		return NULL;
+	return getenv(name);
+}
+
 enum {
 	effOpen = 0,
 	effClose = 1,
@@ -426,8 +434,16 @@ static int64_t dispatch(CPlugin *plugin, int32_t opcode, int32_t index,
 			return 1;
 		}
 		return 0;
-	case effGetTailSize:
+	case effGetTailSize: {
+		/* The default is a finite tail; tests override it with
+		 * PW_TEST_TAIL_SIZE to exercise 0, 1 (unknown) and negative
+		 * answers without duplicating the fixture. */
+		const char *tail = testOverride("PW_TEST_TAIL_SIZE");
+		if (tail != NULL) {
+			return (int64_t)atoi(tail);
+		}
 		return 321;
+	}
 	case effGetParameterProperties:
 		if (index == 0 && ptr != NULL) {
 			ParameterProperties *props = (ParameterProperties *)ptr;
@@ -602,7 +618,13 @@ CPlugin *VSTPluginMain(HostCallback host) {
 	plugin->getParameter = getParameter;
 	plugin->numPrograms = 2;
 	plugin->numParams = 2;
-	plugin->initialDelay = 42;
+	/* PW_TEST_INITIAL_DELAY lets tests exercise invalid and zero
+	 * AEffect.InitialDelay values with the same fixture. */
+	const char *delay = testOverride("PW_TEST_INITIAL_DELAY");
+	plugin->initialDelay = delay != NULL ? (int32_t)atoi(delay) : 42;
+	const char *badMagic = testOverride("PW_TEST_BAD_MAGIC");
+	if (badMagic != NULL && strcmp(badMagic, "1") == 0)
+		plugin->magic = 0x12345678;
 	plugin->numInputs = 2;
 	plugin->numOutputs = 2;
 	plugin->flags = (1 << 4) | (1 << 5) | (1 << 12); /* float, chunks, double */
