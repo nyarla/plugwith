@@ -464,6 +464,15 @@ func (i *Instance) Reset() {
 // until the returned function is called. It makes clap.thread-check report the
 // truth around Process and the other audio-thread calls.
 func (i *Instance) EnterAudioThread() func() {
+	return EnterAudioThread()
+}
+
+// EnterAudioThread marks the calling OS thread as a CLAP audio thread until the
+// returned function is called. Unlike Instance.EnterAudioThread it does not
+// need an open plugin, so a host can finish the audio-thread protocol
+// (stop_processing) on a dedicated thread after its own audio thread stopped
+// calling Process.
+func EnterAudioThread() func() {
 	previous := int(C.pwclap_audio_thread_enter())
 	return func() {
 		C.pwclap_audio_thread_leave(C.int(previous))

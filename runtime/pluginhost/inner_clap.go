@@ -12,6 +12,13 @@ import (
 
 const clapMaxBlock = 8192
 
+// clapAudioStopTimeout bounds how long Suspend waits for the outer host's
+// audio thread to run stop_processing. The plugin gets that long to observe
+// the stop request in a process callback; afterwards the adapter delivers the
+// call from a dedicated audio-thread marked OS thread. It is a variable only
+// so tests can widen the handshake window.
+var clapAudioStopTimeout = 20 * time.Millisecond
+
 // clapHosted adapts format/clap.Instance to the Hosted interface.
 type clapHosted struct {
 	inst      *clap.Instance
@@ -31,6 +38,17 @@ type clapHosted struct {
 	showRetryAt time.Time
 	params      []clap.ParamInfo
 	paramIDs    map[uint32]int
+
+	// suspended is set by Suspend before it waits for the audio thread, so
+	// a process callback that arrives in between runs stop_processing and
+	// returns silence instead of restarting the plugin.
+	suspended bool
+	stopDone  chan struct{}
+
+	// fatalErr records a failed reactivation. The plugin is inactive from
+	// then on and the adapter keeps reporting the error instead of
+	// resuming with silence.
+	fatalErr error
 
 	outputChanges []ParamChange
 
@@ -374,8 +392,9 @@ func (a *clapHosted) SetSampleRate(rate float64) {
 		return
 	}
 	a.mu.Lock()
+	oldRate, oldBlockSize := a.sampleRate, a.blockSize
 	a.sampleRate = rate
-	a.reconfigureLocked()
+	a.reconfigureLocked(oldRate, oldBlockSize)
 	a.mu.Unlock()
 }
 
@@ -384,34 +403,134 @@ func (a *clapHosted) SetBlockSize(frames int) {
 		return
 	}
 	a.mu.Lock()
+	oldRate, oldBlockSize := a.sampleRate, a.blockSize
 	a.blockSize = frames
-	a.reconfigureLocked()
+	a.reconfigureLocked(oldRate, oldBlockSize)
 	a.mu.Unlock()
 }
 
 func (a *clapHosted) Resume() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.fatalErr != nil {
+		return a.fatalErr
+	}
 	return a.activateLocked()
 }
 
 func (a *clapHosted) Suspend() {
 	a.mu.Lock()
+	if a.inst == nil || !a.active {
+		a.mu.Unlock()
+		return
+	}
+	// Give the outer host's audio thread the first chance to deliver
+	// stop_processing. CLAP requires that call on the audio thread, and the
+	// audio callback can only observe the request while a.mu is released.
+	wait := a.requestAudioStopLocked()
+	a.mu.Unlock()
+	if wait {
+		a.waitAudioStop(clapAudioStopTimeout)
+	}
+	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.active {
-		a.inst.Deactivate()
-		a.active = false
+	a.stopProcessingLocked()
+	a.inst.Deactivate()
+	a.active = false
+	a.suspended = false
+	a.stopDone = nil
+}
+
+// requestAudioStopLocked asks the next process callback to run
+// stop_processing. It reports whether the main thread should wait for it.
+func (a *clapHosted) requestAudioStopLocked() bool {
+	a.suspended = true
+	if a.inst == nil || !a.inst.IsProcessing() {
+		return false
+	}
+	if a.stopDone == nil {
+		a.stopDone = make(chan struct{})
+	}
+	return true
+}
+
+// finishAudioStopLocked runs stop_processing on the audio thread and wakes the
+// main thread waiting in Suspend.
+func (a *clapHosted) finishAudioStopLocked() {
+	if a.inst != nil {
+		a.inst.StopProcessing()
+	}
+	if a.stopDone != nil {
+		close(a.stopDone)
+		a.stopDone = nil
 	}
 }
 
-func (a *clapHosted) reconfigureLocked() {
+// waitAudioStop waits for a process callback to finish the stop request. The
+// timeout keeps a host that already stopped its audio thread from hanging.
+func (a *clapHosted) waitAudioStop(timeout time.Duration) {
+	a.mu.Lock()
+	done := a.stopDone
+	a.mu.Unlock()
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+// stopProcessingLocked delivers stop_processing before a main-thread
+// deactivation. When the audio thread is already gone, the call is made on a
+// dedicated OS thread that clap.thread-check reports as the audio thread, so
+// the plugin does not miss the callback.
+func (a *clapHosted) stopProcessingLocked() {
+	if a.inst == nil || !a.inst.IsProcessing() {
+		return
+	}
+	clap.RunOnAudioThread(a.inst.StopProcessing)
+}
+
+// failLocked records a failed reactivation. The error is sticky: Resume keeps
+// failing and Process returns the error instead of silence until the wrapper
+// is reloaded.
+func (a *clapHosted) failLocked(err error) {
+	if a.fatalErr != nil {
+		return
+	}
+	a.fatalErr = err
+	a.logger.Printf("inner CLAP plugin stopped: %v; processing will not resume until the wrapper is reloaded", err)
+}
+
+func (a *clapHosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 	if !a.active {
 		return
 	}
+	a.stopProcessingLocked()
 	a.inst.Deactivate()
 	a.active = false
 	if err := a.activateLocked(); err != nil {
-		a.logger.Printf("CLAP reactivate failed: %v", err)
+		reactivateErr := fmt.Errorf("cannot reactivate the CLAP plugin: %w", err)
+		newRate, newBlockSize := a.sampleRate, a.blockSize
+		changed := oldRate > 0 && oldBlockSize > 0 && (oldRate != newRate || oldBlockSize != newBlockSize)
+		if changed {
+			// Roll back to the previous setup once. A plugin that rejected
+			// the new rate or block size usually still accepts the old one.
+			a.sampleRate, a.blockSize = oldRate, oldBlockSize
+			if retryErr := a.activateLocked(); retryErr != nil {
+				a.sampleRate, a.blockSize = newRate, newBlockSize
+				a.failLocked(fmt.Errorf("%v; cannot restore %v Hz / %d frames: %w",
+					reactivateErr, oldRate, oldBlockSize, retryErr))
+				return
+			}
+			a.logger.Printf("%v; continuing with %v Hz / %d frames",
+				reactivateErr, oldRate, oldBlockSize)
+			return
+		}
+		a.failLocked(reactivateErr)
 	}
 }
 
@@ -434,7 +553,20 @@ func (a *clapHosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.outputChanges = a.outputChanges[:0]
+	if a.suspended {
+		// This is the handshake path: the process callback is already on the
+		// plugin's audio thread, but EnterAudioThread normally happens below.
+		// Mark the thread first so clap.thread-check still reports
+		// stop_processing as an audio-thread call.
+		leave := a.inst.EnterAudioThread()
+		a.finishAudioStopLocked()
+		leave()
+		return nil, nil
+	}
 	if !a.active {
+		if a.fatalErr != nil {
+			return nil, a.fatalErr
+		}
 		return nil, nil
 	}
 	leave := a.inst.EnterAudioThread()
@@ -764,12 +896,8 @@ func (a *clapHosted) EditorIdle() {
 		a.inst.TakeGUIRequests()
 	}
 	hostRequests := a.inst.TakeRequests()
-	if hostRequests.Restart && a.active {
-		a.inst.Deactivate()
-		a.active = false
-		if err := a.activateLocked(); err != nil {
-			a.logger.Printf("CLAP restart failed: %v", err)
-		}
+	if hostRequests.Restart {
+		a.reconfigureLocked(a.sampleRate, a.blockSize)
 	}
 }
 
@@ -779,6 +907,7 @@ func (a *clapHosted) Close() error {
 	a.closeEditorLocked()
 	a.showPending = false
 	if a.active {
+		a.stopProcessingLocked()
 		a.inst.Deactivate()
 		a.active = false
 	}

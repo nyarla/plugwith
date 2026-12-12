@@ -58,6 +58,13 @@ type vst3Runtime struct {
 	pendingRate atomic.Uint32
 	sizeWarning atomic.Bool
 
+	// failed is set when a reactivation failed without a usable fallback.
+	// The process callback then writes silence until the run loop stops the
+	// client.
+	failed atomic.Bool
+	// fatal holds the reactivation failure reported by the run loop.
+	fatal fatalError
+
 	transport    jackTransport
 	hasTransport bool
 }
@@ -140,6 +147,15 @@ func (r *vst3Runtime) stop() {
 	r.inst.Deactivate()
 }
 
+// fail records an unrecoverable processing failure and wakes the run loop.
+// The process callback writes silence until the client is closed.
+func (r *vst3Runtime) fail(err error) {
+	r.failed.Store(true)
+	r.fatal.set(err)
+	r.logger.Printf("%v; stopping the JACK client", err)
+	r.signalDone()
+}
+
 func (r *vst3Runtime) signalDone() {
 	r.doneOnce.Do(func() { close(r.done) })
 }
@@ -187,6 +203,13 @@ func (r *vst3Runtime) registerPorts() error {
 func (r *vst3Runtime) process(nframes uint32) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	if r.failed.Load() {
+		for _, port := range r.audioOut {
+			clear(port.GetBuffer(nframes))
+		}
+		return 0
+	}
 
 	frames := int(nframes)
 	if frames <= 0 {
@@ -337,7 +360,7 @@ func (r *vst3Runtime) service() {
 }
 
 func (r *vst3Runtime) reactivate(sampleRate int) {
-	if sampleRate <= 0 {
+	if sampleRate <= 0 || r.fatal.load() != nil {
 		return
 	}
 	r.mu.Lock()
@@ -346,12 +369,19 @@ func (r *vst3Runtime) reactivate(sampleRate int) {
 	oldRate := r.sampleRate
 	r.inst.Deactivate()
 	if err := r.inst.Activate(float64(sampleRate), r.maxFrames, r.mode == processModeDouble); err != nil {
-		r.logger.Printf("cannot reactivate the VST3 plugin: %v", err)
-		if oldRate > 0 {
+		reactivateErr := fmt.Errorf("cannot reactivate the VST3 plugin at %d Hz: %w", sampleRate, err)
+		// A failed activation leaves the plugin inactive. Try the previous
+		// sample rate once; when that fails too the client cannot process
+		// any more and has to stop instead of running silently.
+		if oldRate > 0 && oldRate != sampleRate {
 			if retryErr := r.inst.Activate(float64(oldRate), r.maxFrames, r.mode == processModeDouble); retryErr != nil {
-				r.logger.Printf("cannot restore the VST3 plugin at %d Hz: %v", oldRate, retryErr)
+				r.fail(fmt.Errorf("%v; cannot restore %d Hz: %w", reactivateErr, oldRate, retryErr))
+				return
 			}
+			r.logger.Printf("%v; continuing at %d Hz", reactivateErr, oldRate)
+			return
 		}
+		r.fail(reactivateErr)
 		return
 	}
 	r.sampleRate = sampleRate
@@ -628,9 +658,15 @@ func runVST3Client(path string, cfg config) error {
 			logger.Printf("shutting down")
 			return nil
 		case <-r.done:
+			if err := r.fatal.load(); err != nil {
+				return err
+			}
 			logger.Printf("JACK server shut down")
 			return nil
 		case <-editorDone:
+			if err := r.fatal.load(); err != nil {
+				return err
+			}
 			logger.Printf("editor closed, shutting down")
 			return nil
 		case <-ticker.C:

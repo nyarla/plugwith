@@ -3,6 +3,7 @@ package clap
 import (
 	"errors"
 	"path/filepath"
+	goruntime "runtime"
 
 	core "github.com/nyarla/plugwith/lib/clap"
 )
@@ -305,6 +306,27 @@ func (i *Instance) EnterAudioThread() func() {
 		return func() {}
 	}
 	return i.core.EnterAudioThread()
+}
+
+// RunOnAudioThread runs fn on a dedicated OS thread that clap.thread-check
+// reports as the audio thread. A host whose own audio thread has already
+// stopped calling Process still has to deliver stop_processing for the CLAP
+// audio-thread protocol; this helper gives the plugin an audio-thread call
+// instead of skipping it or making it from the main thread.
+func RunOnAudioThread(fn func()) {
+	if fn == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		goruntime.LockOSThread()
+		defer goruntime.UnlockOSThread()
+		leave := core.EnterAudioThread()
+		defer leave()
+		fn()
+	}()
+	<-done
 }
 
 // FireTimers runs the plugin timers that are due. It must be called from the

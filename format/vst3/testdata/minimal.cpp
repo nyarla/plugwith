@@ -205,9 +205,32 @@ public:
 	}
 
 	uint32 PLUGIN_API getLatencySamples() override { return 7; }
-	tresult PLUGIN_API setupProcessing(ProcessSetup&) override
+	bool rejectsSampleRate(double sampleRate) const
+	{
+		const char* list = std::getenv("PW_VST3_FIXTURE_REJECT_SAMPLE_RATE");
+		if (list == nullptr || list[0] == '\0')
+			return false;
+		const char* cursor = list;
+		while (*cursor != '\0')
+		{
+			char* end = nullptr;
+			const double rate = std::strtod(cursor, &end);
+			if (end == cursor)
+				break;
+			if (rate == sampleRate)
+				return true;
+			cursor = end;
+			if (*cursor == ',')
+				cursor++;
+		}
+		return false;
+	}
+
+	tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override
 	{
 		PW_VST3_TRACE("component_setup_processing");
+		if (rejectsSampleRate(setup.sampleRate))
+			return kResultFalse;
 		return kResultOk;
 	}
 	tresult PLUGIN_API setProcessing(TBool state) override

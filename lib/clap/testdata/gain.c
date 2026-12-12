@@ -223,6 +223,32 @@ static void gain_thread_trace(const char *event, const clap_host_t *host) {
 #define GAIN_THREAD_TRACE(event, host) ((void)(event), (void)(host))
 #endif
 
+// gain_rejects_rate reports whether PWCLAP_REJECT_SAMPLE_RATE lists the
+// sample rate. The value is a comma separated list of rates, so a test can
+// make activate fail for the new rate and for the previous-rate fallback.
+static bool gain_rejects_rate(double sample_rate) {
+	const char *list = getenv("PWCLAP_REJECT_SAMPLE_RATE");
+	if (list == NULL || list[0] == '\0') {
+		return false;
+	}
+	const char *cursor = list;
+	while (*cursor != '\0') {
+		char *end = NULL;
+		double rate = strtod(cursor, &end);
+		if (end == cursor) {
+			break;
+		}
+		if (rate == sample_rate) {
+			return true;
+		}
+		cursor = end;
+		if (*cursor == ',') {
+			cursor++;
+		}
+	}
+	return false;
+}
+
 #if !PWCLAP_BAD_INIT
 static uint32_t gain_host_flags(const clap_host_t *host) {
 	uint32_t flags = 0;
@@ -313,6 +339,9 @@ static bool gain_activate(const clap_plugin_t *plugin, double sample_rate,
 	gain_plugin *p = gain_of(plugin);
 	const clap_host_t *host = p->host;
 	GAIN_THREAD_TRACE("activate", host);
+	if (gain_rejects_rate(sample_rate)) {
+		return false;
+	}
 	if (host != NULL && host->get_extension != NULL) {
 		const clap_host_params_t *params =
 			(const clap_host_params_t *)host->get_extension(host, CLAP_EXT_PARAMS);
