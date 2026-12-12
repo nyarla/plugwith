@@ -570,7 +570,7 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 
 - `Hosted` — VST2 / VST3 / CLAP の内部プラグインを同じ操作で扱う抽象。
   `inner_vst2.go` / `inner_vst3.go` / `inner_clap.go` が各形式を実装する。
-- `Open` / `ProbeDescription` — 形式判定、内部プラグインの読み込み、
+- `Open` — 形式判定、内部プラグインの読み込み、`Describe` による
   ファクトリ表示用の情報収集。
 - `mainThreadHosted` — 内部 VST3 / CLAP の非オーディオ呼び出しを、
   `runtime.LockOSThread` したプロセス共有のメインスレッドへ

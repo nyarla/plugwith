@@ -178,12 +178,6 @@ func clampInitialDelay(samples int, ok bool) C.int32_t {
 	return C.int32_t(samples)
 }
 
-func (p *Plugin) debugf(format string, args ...any) {
-	if p.debug {
-		p.logger.Printf(format, args...)
-	}
-}
-
 func (p *Plugin) reportError(format string, args ...any) {
 	p.errorMu.Lock()
 	defer p.errorMu.Unlock()

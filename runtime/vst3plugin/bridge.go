@@ -16,6 +16,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
@@ -83,10 +84,12 @@ type Bridge struct {
 	// host is then a pass-through placeholder so every export stays safe, but
 	// Initialize and SetState must report the failure instead of presenting
 	// the placeholder as the requested plugin (V3-05).
-	hostErr          error
-	initialized      bool
-	closed           bool
-	refs             int
+	hostErr error
+	refs    int
+	// closed is set by Close and never cleared. It is atomic because host
+	// callbacks and cgo exports may observe it after the bridge registry
+	// entry is gone, without taking mu.
+	closed           atomic.Bool
 	sampleRate       float64
 	blockSize        int
 	active           bool
@@ -140,7 +143,7 @@ func retainBridge(id uint64) *Bridge {
 	bridgeRegistry.Lock()
 	defer bridgeRegistry.Unlock()
 	b := bridgeRegistry.items[id]
-	if b == nil {
+	if b == nil || b.isClosed() {
 		return nil
 	}
 	b.refs++
@@ -198,6 +201,10 @@ func bridgeValue[T any](id uint64, name string, fn func(*Bridge) T) T {
 		return zero
 	}
 	return panicguard.Value(name, bridgePanicReport(b), func() T {
+		if b.isClosed() {
+			var zero T
+			return zero
+		}
 		return fn(b)
 	})
 }
@@ -208,8 +215,19 @@ func bridgeVoid(id uint64, name string, fn func(*Bridge)) {
 		return
 	}
 	panicguard.Void(name, bridgePanicReport(b), func() {
+		if b.isClosed() {
+			return
+		}
 		fn(b)
 	})
+}
+
+// isClosed reports whether Close has started shutting the bridge down. The
+// host pointer is still only read or written under b.mu; closed is atomic so
+// a recovered export or a late host callback can reject itself without
+// blocking behind a long-running bridge operation.
+func (b *Bridge) isClosed() bool {
+	return b.closed.Load()
 }
 
 func (b *Bridge) debugf(format string, args ...any) {
@@ -239,7 +257,7 @@ func (b *Bridge) callbacks() pluginhost.Callbacks {
 }
 
 func (b *Bridge) ensureHostLocked() {
-	if b.host != nil {
+	if b.closed.Load() || b.host != nil {
 		return
 	}
 	if host, loadErr := takeTemplateHost(b.cfg); host != nil {
@@ -281,7 +299,15 @@ func (b *Bridge) ensureHostLocked() {
 // queueAutomationEdit records a value change. Automations always take the
 // audio path so they reach the host as output parameter changes even when no
 // editor (and therefore no controller flush timer) is active.
+//
+// The closed check happens before the queue lock. A callback that passed the
+// check just before Close may therefore append one event after Close reset the
+// queue, but the export and take paths reject closed bridges, so the event is
+// never observed.
 func (b *Bridge) queueAutomationEdit(param int32, value float32) {
+	if b.closed.Load() {
+		return
+	}
 	_, firstDrop := b.automationEdits.push(editEvent{kind: editAutomate, param: param, value: value})
 	if firstDrop && b.logger != nil {
 		b.logger.Printf("parameter automation queue overflow; dropping new events")
@@ -292,6 +318,9 @@ func (b *Bridge) queueAutomationEdit(param int32, value float32) {
 // are only consumed by the controller and are never drained by the audio
 // thread.
 func (b *Bridge) queueControlEdit(kind, param int32, value float32) {
+	if b.closed.Load() {
+		return
+	}
 	_, firstDrop := b.controlEdits.push(editEvent{kind: kind, param: param, value: value})
 	if firstDrop && b.logger != nil {
 		b.logger.Printf("parameter control queue overflow; dropping new events")
@@ -306,8 +335,11 @@ func (b *Bridge) takeControlEdit() (editEvent, bool) {
 	return b.controlEdits.pop()
 }
 
+// queueResize records an editor resize. The same late-callback race as the
+// edit queues applies: takeEditorResize rejects a closed bridge before it
+// consults pendingResize.
 func (b *Bridge) queueResize(width, height int) {
-	if width <= 0 || height <= 0 {
+	if width <= 0 || height <= 0 || b.closed.Load() {
 		return
 	}
 	b.resizeMu.Lock()
@@ -327,26 +359,52 @@ func (b *Bridge) takeResize() (int, int, bool) {
 	return b.resizeWidth, b.resizeHeight, true
 }
 
+// takeEditorResize rejects a queued resize after Close. The pending resize is
+// kept outside the host, so the export needs its own closed check instead of
+// relying on ensureHostLocked.
+func (b *Bridge) takeEditorResize() (int, int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return 0, 0, false
+	}
+	return b.takeResize()
+}
+
 func (b *Bridge) Initialize() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return false
 	}
 	b.ensureHostLocked()
-	b.initialized = true
 	// A pass-through placeholder keeps the exports safe, but it is not the
 	// plugin the host asked for. Report the load failure so the host can
 	// reject the instance instead of silently running 2-in/2-out silence.
 	return b.host != nil && b.hostErr == nil
 }
 
+// Close releases the inner plugin and marks the bridge unusable. Close is
+// idempotent; after it returns every cgo export rejects without recreating the
+// host, which could otherwise happen through a concurrent export that looked
+// the bridge up just before the last reference was released.
 func (b *Bridge) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Swap(true) {
+		return
+	}
 	b.automationEdits.reset()
 	b.controlEdits.reset()
+	b.lastEvents = nil
+	b.lastParamChanges = nil
+	b.resizeMu.Lock()
+	b.pendingResize = false
+	b.resizeMu.Unlock()
 	if b.host == nil {
+		b.active = false
+		b.editorOpen = false
+		b.hostErr = nil
 		return
 	}
 	if b.editorOpen {
@@ -361,6 +419,7 @@ func (b *Bridge) Close() {
 		b.logger.Printf("%v", err)
 	}
 	b.host = nil
+	b.hostErr = nil
 }
 
 func (b *Bridge) SetSampleRate(rate float64) {
@@ -369,7 +428,7 @@ func (b *Bridge) SetSampleRate(rate float64) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return
 	}
 	b.sampleRate = rate
@@ -384,7 +443,7 @@ func (b *Bridge) SetBlockSize(frames int) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return
 	}
 	b.blockSize = frames
@@ -396,7 +455,7 @@ func (b *Bridge) SetBlockSize(frames int) {
 func (b *Bridge) SetActive(state bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return false
 	}
 	b.ensureHostLocked()
@@ -419,7 +478,7 @@ func (b *Bridge) SetActive(state bool) bool {
 func (b *Bridge) SetProcessing(state bool) bool {
 	// Activation is driven by IComponent::setActive; VST3 hosts normally
 	// call setActive(true) before setProcessing(true).
-	return !b.closed
+	return !b.closed.Load()
 }
 
 func (b *Bridge) AudioInputs() int {
@@ -637,6 +696,9 @@ func (b *Bridge) CurrentProgramName() string {
 func (b *Bridge) GetState() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return nil
+	}
 	b.ensureHostLocked()
 	state := wrapperState{
 		Config:   b.cfg,
@@ -707,7 +769,7 @@ func (b *Bridge) SetState(data []byte) bool {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return false
 	}
 	if !b.acceptStateSelection(state.Config) {
@@ -1527,7 +1589,7 @@ func goVST3TakeEditorResize(id C.uint64_t, width, height *C.int32_t) C.int {
 		if width == nil || height == nil {
 			return 0
 		}
-		w, h, ok := b.takeResize()
+		w, h, ok := b.takeEditorResize()
 		if !ok {
 			return 0
 		}
@@ -1598,6 +1660,9 @@ func goVST3OutputEventCount(id C.uint64_t) C.int32_t {
 	return bridgeValue(uint64(id), "goVST3OutputEventCount", func(b *Bridge) C.int32_t {
 		b.mu.Lock()
 		defer b.mu.Unlock()
+		if b.closed.Load() {
+			return 0
+		}
 		return C.int32_t(len(b.lastEvents))
 	})
 }
@@ -1605,13 +1670,16 @@ func goVST3OutputEventCount(id C.uint64_t) C.int32_t {
 func outputParameterChangeCount(b *Bridge) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return 0
+	}
 	return len(b.lastParamChanges)
 }
 
 func outputParameterChangeAt(b *Bridge, index int) (pluginhost.ParamChange, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if index < 0 || index >= len(b.lastParamChanges) {
+	if b.closed.Load() || index < 0 || index >= len(b.lastParamChanges) {
 		return pluginhost.ParamChange{}, false
 	}
 	change := b.lastParamChanges[index]
@@ -1624,6 +1692,9 @@ func outputParameterChangeAt(b *Bridge, index int) (pluginhost.ParamChange, bool
 func clearOutputParameterChanges(b *Bridge) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return
+	}
 	b.lastParamChanges = nil
 }
 
@@ -1667,7 +1738,7 @@ func goVST3OutputEvent(id C.uint64_t, index C.int32_t, frame *C.uint32_t, buffer
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if index < 0 || int(index) >= len(b.lastEvents) {
+		if b.closed.Load() || index < 0 || int(index) >= len(b.lastEvents) {
 			return 0
 		}
 		event := b.lastEvents[index]
@@ -1689,6 +1760,11 @@ func goVST3OutputEvent(id C.uint64_t, index C.int32_t, frame *C.uint32_t, buffer
 // takeAutomateEvent is the testable core of goVST3TakeAutomateEvent. It
 // returns the oldest automation edit, if any.
 func takeAutomateEvent(b *Bridge) (param int32, value float32, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return 0, 0, false
+	}
 	event, ok := b.takeAutomationEdit()
 	if !ok {
 		return 0, 0, false
@@ -1699,6 +1775,11 @@ func takeAutomateEvent(b *Bridge) (param int32, value float32, ok bool) {
 // takeControlEvent is the testable core of goVST3TakeControlEvent. It returns
 // the oldest controller notification, if any.
 func takeControlEvent(b *Bridge) (kind, param int32, value float32, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return 0, 0, 0, false
+	}
 	event, ok := b.takeControlEdit()
 	if !ok {
 		return 0, 0, 0, false

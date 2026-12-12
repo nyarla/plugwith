@@ -2,11 +2,7 @@ package vst2plugin
 
 import (
 	"hash/fnv"
-	"strconv"
 	"strings"
-
-	"github.com/nyarla/plugwith/host"
-	"github.com/nyarla/plugwith/lib/vst2"
 )
 
 func maxInt(a, b int) int {
@@ -33,33 +29,6 @@ func copyASCII(dst []byte, s string) {
 	dst[w] = 0
 }
 
-// versionNumber converts a dotted version string into the integer VST2 uses
-// for the vendor version. Non-numeric versions get a stable non-zero value.
-func versionNumber(version string) int32 {
-	parts := strings.Split(version, ".")
-	var value int32
-	for i := 0; i < len(parts) && i < 4; i++ {
-		n, err := strconv.Atoi(strings.TrimSpace(parts[i]))
-		if err != nil || n < 0 {
-			continue
-		}
-		switch i {
-		case 0:
-			value += int32(n) * 1000
-		case 1:
-			value += int32(n) * 10
-		case 2:
-			value += int32(n)
-		case 3:
-			value += int32(n)
-		}
-	}
-	if value == 0 {
-		value = int32(fnv32(version))
-	}
-	return value
-}
-
 // uniqueIDFor returns a stable VST2 unique ID for formats that do not expose
 // one. The value is derived from the plugin identity, so two wrappers for the
 // same plugin report the same ID and different plugins do not collide.
@@ -71,36 +40,6 @@ func fnv32(value string) uint32 {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(value))
 	return h.Sum32()
-}
-
-// vst2Category maps the format-independent plugin kind to a VST2 category.
-func vst2Category(kind host.Kind) int32 {
-	switch kind {
-	case host.KindEffect:
-		return int32(vst2.PluginCategoryEffect)
-	case host.KindInstrument:
-		return int32(vst2.PluginCategorySynth)
-	case host.KindAnalysis:
-		return int32(vst2.PluginCategoryAnalysis)
-	case host.KindMastering:
-		return int32(vst2.PluginCategoryMastering)
-	case host.KindSpacializer:
-		return int32(vst2.PluginCategorySpacializer)
-	case host.KindRoomFx:
-		return int32(vst2.PluginCategoryRoomFx)
-	case host.KindSurroundFx:
-		return int32(vst2.PluginCategorySurroundFx)
-	case host.KindRestoration:
-		return int32(vst2.PluginCategoryRestoration)
-	case host.KindOfflineProcess:
-		return int32(vst2.PluginCategoryOfflineProcess)
-	case host.KindShell:
-		return int32(vst2.PluginCategoryShell)
-	case host.KindGenerator:
-		return int32(vst2.PluginCategoryGenerator)
-	default:
-		return int32(vst2.PluginCategoryUnknown)
-	}
 }
 
 func midiMessageLength(status byte) int {

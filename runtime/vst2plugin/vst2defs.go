@@ -54,7 +54,6 @@ const (
 	hostIdle                   int32 = int32(vst2.HostIdle)
 	hostGetTime                int32 = int32(vst2.HostGetTime)
 	hostProcessEvents          int32 = int32(vst2.HostProcessEvents)
-	hostIOChanged              int32 = int32(vst2.HostIOChanged)
 	hostNeedIdle               int32 = int32(vst2.HostNeedIdle)
 	hostSizeWindow             int32 = int32(vst2.HostSizeWindow)
 	hostGetSampleRate          int32 = int32(vst2.HostGetSampleRate)

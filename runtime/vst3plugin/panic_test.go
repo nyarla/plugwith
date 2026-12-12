@@ -617,7 +617,7 @@ func TestVST3ExportsWithoutANativePanicPath(t *testing.T) {
 	t.Run("TakeEditorResize", func(t *testing.T) {
 		b, _, id := newPanicBridge(t)
 		if got := bridgeValue(id, "goVST3TakeEditorResize", func(b *Bridge) int {
-			if _, _, ok := b.takeResize(); ok {
+			if _, _, ok := b.takeEditorResize(); ok {
 				return 1
 			}
 			return 0
@@ -626,7 +626,7 @@ func TestVST3ExportsWithoutANativePanicPath(t *testing.T) {
 		}
 		b.queueResize(640, 480)
 		if got := bridgeValue(id, "goVST3TakeEditorResize", func(b *Bridge) int {
-			if _, _, ok := b.takeResize(); ok {
+			if _, _, ok := b.takeEditorResize(); ok {
 				return 1
 			}
 			return 0

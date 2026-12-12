@@ -391,7 +391,7 @@ func TestSetStateRejectionKeepsTheRunningPlugin(t *testing.T) {
 func TestSetStateRejectedWhenClosed(t *testing.T) {
 	host := newStateTestHosted(1)
 	b, _ := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
-	b.closed = true
+	b.closed.Store(true)
 
 	if b.SetState(vst3StateFor(t, config{Plugin: "/opt/plugins/one.vst3"}, []stateParam{{Index: 0, Value: 0.5}}, nil)) {
 		t.Fatal("SetState accepted a state on a closed bridge")
