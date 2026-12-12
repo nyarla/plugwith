@@ -86,7 +86,7 @@
 | ラッパーの state | VST2 chunk + パラメータ | 内部 VST3 の component / controller state + パラメータ | 内部 CLAP の state + パラメータ | 内部 state を丸ごと保存・復元する |
 | モジュール保持 | アンロード | 終了まで保持 | `lib/clap` の `KeepModuleLoaded` を `format` へ公開 | 共通オプションにする |
 
-今回の更新で X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13 は解消した。残るパリティの中心は CL-14（double）、CL-15（requests）、CL-16（keep loaded）、V3-12（VST3 ラッパーの ParamID）、X-15 / X-16（state の同一性）である。
+今回の更新で X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30 は解消した。残るパリティの中心は CL-14（double）、CL-15（requests）、CL-16（keep loaded）、V3-12（VST3 ラッパーの ParamID）、X-15 / X-16（state の同一性）である。
 
 ### 1.4 重要な制約
 
@@ -215,55 +215,52 @@
 
 ### P0: 誤動作・ハング・セッション破壊を止める
 
-1. **X-30（CLAP GUI コールバックのロック保持）**
-   - `clapHosted.EditorIdle` / `OpenEditor` が `a.mu` を保持したまま `SizeWindow` などの外側ホストコールバックを呼ぶ。外側ホストが再入するとデッドロックし得る。
-   - 完了条件: コールバックをロック外へ出すか、キュー経由にして再入テストを追加する。
-2. **CL-05 / CL-10 / V3-04（停止・再 activate 失敗）**
+1. **CL-05 / CL-10 / V3-04（停止・再 activate 失敗）**
    - 内部 CLAP の `Suspend` が `stop_processing` を audio thread に実行させない。JACK の CLAP / VST3 は再 activate 失敗後に無音のまま処理を続ける。
    - 完了条件: 停止完了を待つ、または致命的状態としてクライアントを止める。再 activate 失敗時は旧設定への復帰失敗も明示する。
-3. **X-15 / X-16 / V3-12（state とパラメータ ID の安定性）**
+2. **X-15 / X-16 / V3-12（state とパラメータ ID の安定性）**
    - ラッパー state は `ID` を保存しながら index で復元する。VST3 ラッパーは外側ホストへ index を ParamID として渡す。state 形式に checksum / 前方互換の枠がない。
    - 完了条件: ID 優先の復元、未知フィールドのスキップまたは version 付き TLV、外側 ParamID の安定化。古い state の読み込みテストを維持する。
-4. **V3-11 / CL-15 / CL-19（restart / rescan の反映）**
+3. **V3-11 / CL-15 / CL-19（restart / rescan の反映）**
    - VST3 の `restartComponent` フラグ、CLAP の parameter rescan / clear / flush / latency / tail / port rescan が種類別に処理されない。ラッパーのパラメータ一覧と `Info` が古くなる。
    - 完了条件: フラグ別の処理、`RefreshInfo`、`clapHosted.params` の再構築、JACK / ラッパーへの再通知。
 
 ### P1: 形式判定・scan・設定・パスの整合性
 
-5. **X-01（形式判定の集約）**
+4. **X-01（形式判定の集約）**
    - standalone は `.so` を VST3 優先、JACK / pluginhost は VST2 優先で判定する。同じパスで `info` と JACK の結果が変わり得る。
    - 完了条件: 形式検出を 1 箇所に集約し、拡張子・バンドル・ELF シンボル・優先順位を共有する。
-6. **X-03 / X-04 / X-05（scan と CLI 出力）**
+5. **X-03 / X-04 / X-05（scan と CLI 出力）**
    - `scan` は VST2 のみ。VST3 は黙って捨て、CLAP はエラーにする。存在しないディレクトリ 1 つで全体が失敗する。JSON の形・件数・`-short` の扱いも不統一。
    - 完了条件: 形式混在の scan、対象外の明示、ディレクトリ単位の継続、成功 entry のみの件数、常に配列の JSON、`-short` の適用。
-7. **X-12 / X-13 / X-18 / X-28 / X-29（パス・ID・設定・環境）**
+6. **X-12 / X-13 / X-18 / X-28 / X-29（パス・ID・設定・環境）**
    - `Probe` と `Open` で `Info.Path` が変わる。`VersionNumber` が衝突する。`UniqueIDFor` と VST3 クラス ID がパスに依存する。sidecar が環境変数指定時に読まれない。非 Linux の `Preflight` と `Open` が一致しない。
    - 完了条件: 入口での絶対化・正規化、バージョン位取りの修正、プラグイン固有 ID の優先、フィールド単位の sidecar マージ、プラットフォーム判定の統一。
 
 ### P2: 形式パリティとライフサイクル
 
-8. **CL-14 / CL-16 / CL-17 / CL-18 / X-22**
+7. **CL-14 / CL-16 / CL-17 / CL-18 / X-22**
    - CLAP の double、`KeepModuleLoaded`、パス単位の `clap_entry` 共有、ID の大小文字、形式ごとのアンロード方針を揃える。
    - 完了条件: JACK / `format` から double を選択できる。`clap_entry` をパスで共有する。`-plugin-id` が VST3 と同じ規則で一致する。VST2 / VST3 / CLAP の `KeepLoaded` を共通オプションにする。
-9. **V2-05 / V2-07 / V2-08 / V2-09 / V2-10 / V2-12 / V3-01 / V3-02 / CL-02 / CL-03 / CL-09**
+8. **V2-05 / V2-07 / V2-08 / V2-09 / V2-10 / V2-12 / V3-01 / V3-02 / CL-02 / CL-03 / CL-09**
     - JACK VST2 の `ProcessLevel`、内部 VST2 の表示名更新、editor / `effSetChunk` の失敗検出、`ParamDisplayAt`、time info の虚偽回答、`Resume` 失敗の通知。
     - VST3 の `HasEditor` を X11 view の可否と分離する。`ModulePath` のアーキテクチャ・補助 `.so` 選択を厳密にする。
     - CLAP の `OpenOptions` の activate 値、process status / note dialect、descriptor-only `info` の制限を整理する。
 
 ### P3: リアルタイム性・GUI
 
-10. **X-06 / X-31（RT スレッド）**
+9. **X-06 / X-31（RT スレッド）**
     - JACK の process 内の割り当て・ロック・ログ、`mainThreadHosted` のメインスレッド待ちを削減する。
     - 完了条件: activate 時の事前確保、lock-free なログキュー、オーディオスレッドから呼ばれる `Hosted` メソッドのキャッシュ化。
-11. **X-08 / X-19 / X-20 / CL-07 / CL-08 / X-26**
+10. **X-08 / X-19 / X-20 / CL-07 / CL-08 / X-26**
     - X11 の恒久エラー、ラッパー内 XEmbed、エディタなしの main-thread サービス、CLAP の parameter unit、`-gui` 事前チェック、`HasEditor` の意味を揃える。
     - 完了条件: `PollForEvent` エラーで終了、`EMBEDDED_NOTIFY` / map / focus、エディタなしでも `OnMainThread` / timer / request を処理、`HasEditor` と実際の view 可否を一致させる。
 
 ### P4: 品質・ビルド・ドキュメント
 
-12. **X-23 / B-01〜B-09、X-24 / T-01〜T-08**
+11. **X-23 / B-01〜B-09、X-24 / T-01〜T-08**
     - Nix の `checkPhase`、アーキテクチャ依存パス、version、cleanSource、CI の path / vet / race / nix build、`.gitignore`、`go.mod`、テストギャップを埋める。
-13. **DOC-01〜DOC-09、X-09 / X-10 / X-25 / X-32**
+12. **DOC-01〜DOC-09、X-09 / X-10 / X-25 / X-32**
     - README の古い記述、重複ユーティリティ、不明カテゴリ、probe の孤児化を整理する。
 
 ## 3. チェックリスト
@@ -301,7 +298,7 @@
 - [x] **X-27** `Hosted` に VST3 / CLAP の完全 state / latency / tail / transport / output parameter changes を追加し、内部状態をラッパーから扱えるようにする。
 - [ ] **X-28** ラッパーの環境変数取得を `os.Getenv` と libc `getenv` で統一する。
 - [ ] **X-29** 非 Linux の `Preflight` と `Open` の対応判定を一致させる。
-- [ ] **X-30** CLAP GUI の外側ホストコールバックを `clapHosted.mu` の外で呼ぶ（新規）。
+- [x] **X-30** CLAP GUI の外側ホストコールバックを `clapHosted.mu` の外で呼ぶ。`OpenEditor` / `EditorIdle` の `SizeWindow` をロック解放後に実行し、`TryLock` で再入を検出する回帰テストを追加した。
 - [ ] **X-31** オーディオスレッドから `mainThreadHosted` のディスパッチを呼ばない、または待ち時間をなくす（新規）。
 - [ ] **X-32** 親プロセスの SIGINT / SIGTERM で probe 子プロセスを残さない（新規）。
 - [x] **X-33** `lib/vst3.SetState` が失敗時にも保留オートメーションを破棄する。`SetState` の冒頭で `defer ClearPendingParameters()` を実行し、half setter は保留を消さない契約を維持する。
@@ -528,7 +525,7 @@
 - [ ] **X-25 / X-26** カテゴリ不明、`HasEditor`。
 - [ ] **CL-18** plugin ID の大文字小文字を統一する。
 - [ ] **CL-19** parameter rescan / clear / flush を `clapHosted` に反映する。
-- [ ] **X-30** GUI コールバックのロック保持を修正する。
+- [x] **X-30** GUI コールバックのロック保持を修正する。`clapHosted` は `SizeWindow` をロック解放後に呼ぶ。
 
 #### 3.4.5 VST3 ラッパー（`plugwith-vst3`）
 
@@ -547,7 +544,7 @@
 - [ ] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
 - [x] **X-21** CLAP export の panic を recover する。現行ツリーに CLAP ラッパーはないため対象外。
 - [ ] **X-25 / X-26** カテゴリ不明、`HasEditor`。
-- [ ] **X-30** GUI コールバックのロック保持を修正する。
+- [x] **X-30** GUI コールバックのロック保持を修正する。`clapHosted` は `SizeWindow` をロック解放後に呼ぶ。
 
 ### 3.5 ドキュメント・ビルド・テスト
 
@@ -753,6 +750,13 @@
 - 解決した手法: `Bridge.closed` を `atomic.Bool` にし、`Close` が必ず設定する冪等な経路にした。`ensureHostLocked`、`bridgeValue` / `bridgeVoid`、`retainBridge`、`takeEditorResize`、output changes / edit queue 消費経路が closed を拒否する。`Close` はホスト、automation / control キュー、`lastEvents`、`lastParamChanges`、保留 resize を破棄し、late callback も atomic ガードで捨てる。`initialized` と未使用 API / 定数を削除した。`lib/vst3.SetState` は冒頭の `defer ClearPendingParameters()` で成功・失敗の両方で保留値を破棄し、half setter の「クリアしない」契約は維持した。
 - 検証: `runtime/vst3plugin/close_test.go` で Close の冪等性、全 export 拒否、ホスト再生成なし、キュー / output events / 保留 resize の破棄、late callback と `retainBridge` の拒否を確認した。`lib/vst3/clear_test.go` は実フィクスチャで component / controller 各失敗時の pending 破棄と half setter の保持を確認した。Caster が変異テストで各ガードの検出力を確認した。
 
+### X-30 CLAP GUI の外側ホストコールバックが `clapHosted.mu` 保持中に呼ばれる（Medium・解決済み）
+
+- 問題だった点: `clapHosted.OpenEditor` / `EditorIdle` が `a.mu` を保持したまま `SizeWindow` を呼び、VST2 ラッパーでは `audioMaster(hostSizeWindow, ...)` として外側ホストへ同期コールバックしていた。外側ホストが `sizeWindow` から同期的に wrapper の editor 操作へ再入すると `a.mu` の再取得でデッドロックし得た。
+- 解決した手法: `OpenEditor` と `EditorIdle` の `SizeWindow` 呼び出しを、ロックを解放する `defer` の後半へ移した。コールバックはプラグインの GUI 状態を更新した後に、`a.mu` を保持せず呼ばれる。パニック時もロック解放が先に走る。コールバック中に `EditorRect` / `EditorIdle` へ再入しても同じ mutex を再取得しない。
+- 検証: `runtime/pluginhost/clap_gui_test.go` に `TestCLAPHostedOpenEditorSizeWindowReentry` と `TestCLAPHostedEditorIdleResizeReentry` を追加した。`SizeWindow` 内で `clapHosted.mu.TryLock` が成功すること（ロック非保持）と、`EditorRect` / `EditorIdle` へ再入できることを確認する。変異テストでコールバックをロック内へ戻すと両テストが失敗することを確認した。
+- 残スコープ: VST2 ラッパー自身の `p.mu` を保持したまま `audioMaster(hostSizeWindow, ...)` を呼ぶ経路と、`runtime/pluginhost/inner_vst3.go` の同型の `SizeWindow` 呼び出しは本項目の対象外で未修正。実 VST2 ホストからの同期再入は未検証。
+
 ### CL-04 `Open` 後に `Info` が能力情報を埋めない（Low / Medium・解決済み）
 
 - 問題だった点: `format/clap.Open` が `lib/clap` のインスタンスを持っているのに、`Info` の Inputs / Outputs / MIDI / NumParams / HasEditor を descriptor のままにしていた。
@@ -923,12 +927,6 @@
 - 根拠: `format/vst2/preflight.go` は Linux 以外でディレクトリを含む任意のパスを許可するが、`lib/vst2.Open` は Linux 以外で `ErrUnsupported` を返す。`lib/clap/preflight.go` は Linux 以外で通常ファイルなら許可するが、`lib/clap.openModuleEntry` は `runtime.GOOS != "linux"` で `ErrUnsupported` を返す。`lib/vst3/preflight.go` は Linux 以外を `ErrUnsupported` で拒否する。
 - 影響: 非 Linux で形式判定が VST2 / CLAP を選び、その後のロードで初めて未対応が分かる。エラーメッセージが不正確になる。
 - 対応案: `Preflight` で `Open` と同じプラットフォーム判定を行い、非 Linux では `ErrUnsupported` を返す。X-01 の形式判定共通化と合わせて整理する。
-
-#### X-30 CLAP GUI の外側ホストコールバックが `clapHosted.mu` 保持中に呼ばれる（Medium・新規）
-
-- 根拠: `runtime/pluginhost/inner_clap.go` の `OpenEditor` と `EditorIdle` は `a.mu` を保持したまま `a.callbacks.SizeWindow(...)` を呼ぶ。VST2 ラッパーの `SizeWindow` は `audioMaster(hostSizeWindow, ...)` で外側ホストへ同期コールバックする。
-- 影響: 外側ホストが `sizeWindow` から同期的に wrapper の dispatch / editor 操作へ再入すると、`a.mu` または外側ラッパーの mutex を再取得しようとしてデッドロックし得る。VST3 ホストでも `IPlugFrame::resizeView` の処理によっては同様の再入があり得る。
-- 対応案: コールバックを `a.mu` の外へ出す。サイズ変更をキューに積み、`EditorIdle` のロック解放後に通知する。再入を模したテストを追加する。
 
 #### X-31 オーディオスレッドから `mainThreadHosted` のディスパッチが呼ばれ得る（Medium・新規）
 

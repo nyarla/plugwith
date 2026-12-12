@@ -647,8 +647,21 @@ func (a *clapHosted) EditorRect() (width, height int, ok bool) {
 }
 
 func (a *clapHosted) OpenEditor(parent uintptr) error {
+	var (
+		sizeWindow func(width, height int)
+		width      int
+		height     int
+	)
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	// The outer host may synchronously re-enter the wrapper from
+	// SizeWindow (for example by querying the editor size). Release a.mu
+	// before the callback so that re-entry cannot deadlock on this mutex.
+	defer func() {
+		a.mu.Unlock()
+		if sizeWindow != nil {
+			sizeWindow(width, height)
+		}
+	}()
 	if a.editorOpen {
 		// The outer host may ask again after the plugin hid the window.
 		a.showEditorLocked()
@@ -671,8 +684,8 @@ func (a *clapHosted) OpenEditor(parent uintptr) error {
 		a.inst.DestroyGUI()
 		return err
 	}
-	if width, height, ok := a.inst.GUISize(); ok {
-		a.width, a.height = width, height
+	if w, h, ok := a.inst.GUISize(); ok {
+		a.width, a.height = w, h
 	}
 	a.editorOpen = true
 	a.editorShown = false
@@ -683,9 +696,8 @@ func (a *clapHosted) OpenEditor(parent uintptr) error {
 	// chance to map the parent. This is the same fallback used by the JACK
 	// client's GUI path.
 	a.showEditorLocked()
-	if a.callbacks.SizeWindow != nil {
-		a.callbacks.SizeWindow(a.width, a.height)
-	}
+	sizeWindow = a.callbacks.SizeWindow
+	width, height = a.width, a.height
 	return nil
 }
 
@@ -696,8 +708,21 @@ func (a *clapHosted) CloseEditor() {
 }
 
 func (a *clapHosted) EditorIdle() {
+	var (
+		sizeWindow   func(width, height int)
+		resizeWidth  int
+		resizeHeight int
+	)
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	// SizeWindow is an outer host callback and may re-enter the wrapper. Run
+	// it after releasing a.mu to keep the plugin state machine and the host
+	// callback from deadlocking on this mutex.
+	defer func() {
+		a.mu.Unlock()
+		if sizeWindow != nil {
+			sizeWindow(resizeWidth, resizeHeight)
+		}
+	}()
 	if a.inst == nil {
 		return
 	}
@@ -726,9 +751,8 @@ func (a *clapHosted) EditorIdle() {
 						}
 					} else {
 						a.width, a.height = width, height
-						if a.callbacks.SizeWindow != nil {
-							a.callbacks.SizeWindow(width, height)
-						}
+						sizeWindow = a.callbacks.SizeWindow
+						resizeWidth, resizeHeight = width, height
 					}
 				}
 			}

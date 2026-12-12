@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -598,5 +599,110 @@ func TestCLAPHostedEditorCloseWhileOpenHidesThenDestroys(t *testing.T) {
 	last := events[len(events)-1]
 	if last.Event != "destroy" {
 		t.Errorf("last trace event = %+v, want plugin destroy", last)
+	}
+}
+
+// clapGUIReentry installs a SizeWindow callback that checks clapHosted.mu is
+// already released and then re-enters the wrapper. Re-entering while the lock
+// is held would deadlock, so TryLock is used to fail the test instead of
+// hanging it. The callback only re-enters once.
+type clapGUIReentry struct {
+	mu      sync.Mutex
+	calls   int
+	entered bool
+	locked  bool
+}
+
+func (r *clapGUIReentry) callback(t *testing.T, host *clapHosted) func(width, height int) {
+	t.Helper()
+	return func(width, height int) {
+		r.mu.Lock()
+		r.calls++
+		reenter := !r.entered
+		r.entered = true
+		r.mu.Unlock()
+		if !reenter {
+			return
+		}
+		// SizeWindow must run with clapHosted.mu released (X-30).
+		if !host.mu.TryLock() {
+			r.mu.Lock()
+			r.locked = true
+			r.mu.Unlock()
+			return
+		}
+		host.mu.Unlock()
+		// EditorRect and EditorIdle both take clapHosted.mu. A real outer
+		// host can re-enter the wrapper from sizeWindow; this must not
+		// deadlock now that the callback runs outside the lock.
+		if w, h, ok := host.EditorRect(); !ok || w <= 0 || h <= 0 {
+			t.Errorf("EditorRect in SizeWindow = %d/%d/%v, want a valid size", w, h, ok)
+		}
+		host.EditorIdle()
+	}
+}
+
+func (r *clapGUIReentry) result(t *testing.T) (calls int, entered, locked bool) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls, r.entered, r.locked
+}
+
+func TestCLAPHostedOpenEditorSizeWindowReentry(t *testing.T) {
+	fixture := openCLAPGUIFixture(t)
+	host := fixture.host
+
+	reentry := &clapGUIReentry{}
+	host.SetCallbacks(Callbacks{SizeWindow: reentry.callback(t, host)})
+
+	if err := host.OpenEditor(0x1234); err != nil {
+		t.Fatalf("OpenEditor: %v", err)
+	}
+	calls, entered, locked := reentry.result(t)
+	if locked {
+		t.Fatal("OpenEditor called SizeWindow while clapHosted.mu was held")
+	}
+	if calls == 0 {
+		t.Fatal("OpenEditor did not call SizeWindow")
+	}
+	if !entered {
+		t.Fatal("the SizeWindow callback did not re-enter the host")
+	}
+	if !host.editorOpen || !host.editorShown {
+		t.Fatalf("OpenEditor left state open=%v shown=%v", host.editorOpen, host.editorShown)
+	}
+}
+
+func TestCLAPHostedEditorIdleResizeReentry(t *testing.T) {
+	fixture := openCLAPGUIFixture(t)
+	host := fixture.host
+
+	if err := host.OpenEditor(0x1234); err != nil {
+		t.Fatalf("OpenEditor: %v", err)
+	}
+	// Consume the resize and show requests emitted by the initial show().
+	host.EditorIdle()
+	host.EditorIdle()
+
+	reentry := &clapGUIReentry{}
+	host.SetCallbacks(Callbacks{SizeWindow: reentry.callback(t, host)})
+
+	// show() queues request_resize again. EditorIdle applies it through
+	// SetGUISize and must notify the outer host after releasing a.mu.
+	if err := host.inst.ShowGUI(); err != nil {
+		t.Fatalf("fixture ShowGUI: %v", err)
+	}
+	host.EditorIdle()
+
+	calls, entered, locked := reentry.result(t)
+	if locked {
+		t.Fatal("EditorIdle called SizeWindow while clapHosted.mu was held")
+	}
+	if calls == 0 {
+		t.Fatal("EditorIdle did not call SizeWindow for the resize request")
+	}
+	if !entered {
+		t.Fatal("the SizeWindow callback did not re-enter the host")
 	}
 }
