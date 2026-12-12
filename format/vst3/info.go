@@ -24,7 +24,9 @@ type Parameter struct {
 	FlagNames    []string `json:"flagNames,omitempty"`
 }
 
-// ProgramList describes one program list of the edit controller.
+// ProgramList describes one program list of the edit controller. Programs is
+// filled by Probe; Instance.ProgramLists returns the list metadata and leaves
+// ProgramNames / ProgramName to fetch the names on demand.
 type ProgramList struct {
 	ID       int32    `json:"id"`
 	Name     string   `json:"name"`

@@ -375,8 +375,9 @@ float32 のみ、または float64 のみの場合は、ラッパーが変換し
 
 VST2 の state chunk には内部プラグインのパス・ID、内部プラグインの完全な
 state（VST2 は bank / program chunk、VST3 は component / controller、
-CLAP は `clap.state`）、正規化パラメータ値を保存します。VST3 / CLAP の
-プログラム切り替えには未対応です。
+CLAP は `clap.state`）、正規化パラメータ値を保存します。VST3 内部の
+プログラム一覧と切り替え（program change パラメータ経由）に対応します。
+CLAP にはプログラムの概念がないため、プログラム操作はありません。
 
 state はホストのプロジェクトファイルに保存されるため、読み込む側では
 中身を信頼しません。state に記録された内部プラグインのパス・ID は、
@@ -466,8 +467,11 @@ pressure / MIDI CC / SysEx は内部プラグインの MIDI 入力へ変換し�
 
 パラメータは VST3 の ParamID として 0 から始まるインデックスを公開し、
 `IEditController` の表示文字列・ステップ数・オートメーション可否を内部
-プラグインから取得します。VST2 内部プラグインのプログラム一覧は
-`IUnitInfo` の program list として公開します。
+プラグインから取得します。内部プラグインのプログラム一覧は `IUnitInfo` の
+program list として公開します。VST3 内部は program change パラメータ経由で
+切り替え、VST2 内部は `SetProgram` 経由で切り替えます。CLAP にはプログラムの
+概念がありません。VST3 が複数の program list を持つ場合は先頭のリストだけを
+公開します。
 
 state は VST3 の `IComponent::getState` / `setState` と
 `IEditController::getState` / `setState` に保存します。ラッパーの設定、
@@ -630,6 +634,9 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `ParameterCount` / `Parameter` / `ParameterValue` / `SetParameterValue` /
   `ParameterString` — パラメータの参照と設定。`Parameter` は lib/vst3 の
   値に plain 値・表示文字列・フラグ名を付加する。
+- `ProgramLists` / `ProgramNames` / `ProgramName` / `CurrentProgram` /
+  `SetProgram` — program list の参照と、program change パラメータによる
+  プログラム切り替え。
 - `Preflight` / `ModulePath` / `LooksLikeVST3` — `lib/vst3` へ委譲する。
 - `Info` / `Details` — CLI 表示用の共通情報と、VST3 固有の category /
   sub-category / SDK version など。
@@ -711,7 +718,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   読み込みは未検証です。
 - パラメータ・プログラムの一覧は 4096 件で打ち切ります。
 - `plugwith-vst2` の VST3 / CLAP state は完全 state として保存されます。
-  VST3 / CLAP のプログラム切り替えは未対応です。
+  VST3 内部のプログラム一覧と切り替え（program change パラメータ経由）に
+  対応します。CLAP にはプログラムの概念がありません。
 - `plugwith-vst2` は内部 VST3 / CLAP の process 中オートメーションを
   `audioMasterAutomate` として VST2 ホストへ転送します。VST2 ホスト側から
   `setParameter` で設定した値は内部プラグインへ渡ります。
@@ -730,7 +738,10 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   CLAP から VST2 ホストへの `audioMaster` 相当のコールバックも、この
   専用スレッドから発行されます。
 - `plugwith-vst3` の VST3 / CLAP state は完全 state として保存されます。
-  VST3 / CLAP のプログラム切り替えは未対応です。
+  内部 VST3 の program list と program change パラメータを `IUnitInfo` と
+  パラメータとして VST3 ホストへ公開します。内部 VST2 の program list も
+  `IUnitInfo` に公開します。CLAP にはプログラムの概念がありません。
+  VST3 が複数の program list を持つ場合は先頭のリストだけを公開します。
 - `plugwith-vst3` の内部 VST3 / CLAP は、factory probe で作られる template
   インスタンスを含め、`runtime/pluginhost` の専用メインスレッド 1 本に固定
   されます。VST3 ホストが component / controller / GUI の操作をどの OS

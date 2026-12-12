@@ -68,6 +68,21 @@ var fixtureSpecs = []fixtureSpec{
 		include: filepath.Join("..", "..", "lib", "vst3", "include"),
 	},
 	{
+		name:    "programchange",
+		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
+		include: filepath.Join("..", "..", "lib", "vst3", "include"),
+		flags:   []string{"-DPW_VST3_FIXTURE_PROGRAM_CHANGE=1"},
+	},
+	{
+		name:    "emptyprogram",
+		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
+		include: filepath.Join("..", "..", "lib", "vst3", "include"),
+		flags: []string{
+			"-DPW_VST3_FIXTURE_PROGRAM_CHANGE=1",
+			"-DPW_VST3_FIXTURE_EMPTY_PROGRAM_LIST=1",
+		},
+	},
+	{
 		name:    "noentry",
 		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "noentry.cpp"),
 		include: filepath.Join("..", "..", "lib", "vst3", "include"),

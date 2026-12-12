@@ -48,8 +48,8 @@
 | JACK MIDI 入力 | 対応（SysEx 含む） | 対応（MIDI 1.0 に変換できるイベントのみ） | 生 `clap_event_midi` のみ（note dialect 変換なし） |
 | JACK MIDI 出力 | 対応 | 対応（MIDI 1.0 に変換できるイベントのみ） | MIDI 1.0 に変換できるイベントのみ |
 | `info` のパラメータ一覧 | 対応 | 対応 | `Open` 後は取得可能。`info` / `Probe` は不明（`unknown`） |
-| プログラム一覧 | 対応 | `Probe` で表示。`Open` インスタンスからは未公開 | 概念なし（`NumPrograms` は常に nil） |
-| プログラム切り替え | VST2 ホスト / ラッパーで対応 | `lib/vst3` は program list を持つが、CLI / JACK / ラッパーに UI・選択経路なし | 未対応（概念なし） |
+| プログラム一覧 | 対応 | `Probe` と `Open` 後の `Instance.ProgramLists` / `ProgramNames` で取得可能。`Info` には含まれない | 概念なし（`NumPrograms` は常に nil） |
+| プログラム切り替え | VST2 ホスト / ラッパーで対応 | `format/vst3.Instance.SetProgram` と `Hosted` 経由で VST2 / VST3 ラッパーが対応。CLI / JACK に UI はない | 未対応（概念なし） |
 | パラメータ操作 UI | なし | なし | なし |
 | CLI / JACK の state 保存・復元 | JACK は `-state` / `-save-state` に対応。CLI はなし | JACK は `-state` / `-save-state` に対応。CLI はなし | JACK は `-state` / `-save-state` に対応。CLI はなし |
 | ラッパー経由の state | VST2 内部は bank / program chunk、VST3 / CLAP 内部は完全 state | VST2 内部は bank / program chunk、VST3 / CLAP 内部は完全 state | VST2 内部は bank / program chunk、VST3 / CLAP 内部は完全 state |
@@ -142,7 +142,7 @@
 - CLI には state の保存・復元、プリセット管理、セッション復元、パラメータ操作 UI がない。JACK は `-state` / `-save-state` で state を保存・復元する。
 - ラッパーの state chunk は、ラッパー設定、内部プラグインの完全 state（VST2 は bank / program、VST3 は component / controller、CLAP は `clap.state`）、正規化パラメータ値を保存する。古いラッパーが保存した VST2 の生 chunk は、完全 state のデコードに失敗したときだけフォールバックとして適用する。
 - ラッパーの state は内部プラグインのパス・ID を含む。復元時はこのパス・ID を設定済みの値と照合し、一致しない state はパラメータも内部 chunk も適用せず拒否する。state からの内部プラグイン切り替えはできない。
-- VST3 / CLAP のプログラム一覧・切り替えは、ラッパーでは未対応。VST2 ホストにはプログラム数 0 として見える。
+- VST3 の program list は `format/vst3.Instance.ProgramLists` / `ProgramNames` で取得し、`SetProgram` が unit の program change パラメータを設定する。program change パラメータを持たないプラグインは一覧のみで、切り替えと現在プログラムは不明になる。VST3 が複数の program list を持つ場合、ラッパーは先頭のリストだけを公開する。VST2 ラッパーは `AEffect.numPrograms` / `effSetProgram`、VST3 ラッパーは `IUnitInfo` と `kIsProgramChange` パラメータで見える。`Hosted.Program` は不明を 0 で表すため、program change パラメータを持たないプラグインをラッパー経由で見ると現在プログラムは 0 に見える。CLAP にはプログラムの概念がない。
 - VST3 / CLAP のエディタで変更したパラメータは、VST3 ラッパーでは controller の `performEdit` として通知する。VST3 / CLAP 内部の process 中オートメーションは、VST2 ラッパーでは `audioMasterAutomate`、VST3 ラッパーでは `outputParameterChanges` へ転送する。ホストからのパラメータ変更は内部プラグインへ渡る。
 - VST3 ラッパーは内部 VST2 の `Automate` を output parameter changes 用キューへ、`BeginEdit` / `EndEdit` / `UpdateDisplay` を controller の `IComponentHandler` 用キューへ分けて渡す。両キューは 4096 件のリングバッファで、あふれた新規イベントだけを捨てる（V2-11 対応）。control キューの配信は `Controller::flushEdits` が呼ばれるエディタ idle に依存するため、エディタを開かないホストでは配信されない（X-20）。
 - VST3 の MIDI CC は `IMidiMapping` が返すパラメータに変換し、マップされていない CC は破棄する。note expression / chord / scale など MIDI 1.0 に変換できないイベントは破棄する。
@@ -172,6 +172,7 @@
 | VST2 パラメータ / プログラム一覧 | 4096 件 | `format/vst2/inspect.go` |
 | VST2 state chunk | 64 MiB | `lib/vst2/plugin.go` |
 | VST3 パラメータ / program list | 4096 件 | `lib/vst3/shim.h` |
+| VST3 unit（program list の対応付け） | 4096 件 | `lib/vst3/shim.h` |
 | VST3 probe の 1 ブロック出力イベント | 256 件 | `lib/vst3/shim.h` |
 | VST3 ラッパーの 1 ブロック出力イベント | 4096 件 | `runtime/vst3plugin/shim.cpp` |
 | VST3 の MIDI / event data | 1024 バイト | `lib/vst3/shim.h`, `runtime/vst3plugin/shim.h` |
@@ -324,12 +325,12 @@
 - [x] **V3-06** `format/vst3` に component / controller state を公開する（新規）。`format/vst3.State` / `SetState` と `Hosted` 接続を追加し、ラッパー state と JACK の `-state` / `-save-state` で使用する。CLI は音声処理を行わないため state 永続化の対象外。
 - [x] **V3-07** `format/vst3` に `OutputParameterChanges` を公開し、JACK / ラッパーへ伝える（新規）。`format/vst3.OutputParameterChanges` と `Hosted.TakeOutputParameterChanges` を追加し、VST2 ラッパーは `audioMasterAutomate`、VST3 ラッパーは `outputParameterChanges` へ転送する。JACK はパラメータホストを持たないため通知先がない。
 - [x] **V3-08** `format/vst3` に `ProcessContext` / transport を公開し、JACK transport から設定する（新規）。JACK の transport を `ProcessContext` へ変換して process 前に設定し、VST3 ラッパーは外側 VST3 ホストの `ProcessContext` を `Hosted.SetTimeInfo` へ転送する。
-- [ ] **V3-09** `format/vst3.Instance` に program list / program 名取得を公開し、`Hosted` のプログラム API へ接続する（新規）。
+- [x] **V3-09** `format/vst3.Instance` に program list / program 名 / current program / SetProgram を公開し、`Hosted` のプログラム API へ接続する（新規）。program change パラメータの unit と stepCount から index を求め、`SetProgram` は正規化値 `index / stepCount` を設定する。
 - [ ] **V3-10** `format/vst3` に bus 一覧を公開する。現状はチャンネル数の合計だけを保持する（新規）。
 - [ ] **X-12** `Probe` / `Open` のパスを絶対化し、`Info.Path` と state のパスを統一する。
 - [ ] **X-13** VST3 の `Info.Version` とラッパーの class ID をパス非依存にする。
 - [ ] **X-22** VST3 の `KeepModuleLoaded` / `KeepProbeAlive` を共通オプションにする。
-- [ ] **X-24** VST3 の state / output changes / context / program / bus のテストを追加する。
+- [ ] **X-24** VST3 の state / output changes / context / program / bus のテストを追加する。state / output changes / context / program は実フィクスチャで検証済み。bus のテストが残る。
 
 #### 2.3.2 スタンドアロン CLI
 
@@ -337,7 +338,7 @@
 - [ ] **X-04** JSON / エラー表示を修正する。
 - [ ] **X-12** `Probe` のパスを正規化する。
 - [ ] **V3-01** `info` の `Editor: no` と `Open` 後の `HasEditor` の差を仕様として明記する。
-- [ ] **V3-09** `info` のプログラム表示と `Open` 後の program list API の差を整理する。
+- [x] **V3-09** `info` のプログラム表示と `Open` 後の program list API の差を整理する。`info` は `Probe` のスナップショット、`Open` 後は `Instance.ProgramLists` / `ProgramNames` / `CurrentProgram` / `SetProgram` を使う。`Open` の `Info` にプログラム一覧を詰めない方針は維持する。
 - [ ] **DOC-09** `HasEditor` の意味を README と `info` で統一する。
 
 #### 2.3.3 JACK クライアント
@@ -359,7 +360,7 @@
 - [ ] **V3-01** 内部 VST3 の `HasEditor` で VST2 ホストの editor フラグが誤らないようにする。
 - [x] **V3-03** 内部 VST3 のレイテンシ・テールを VST2 ホストへ伝える。`effGetTailSize` は `Hosted.Tail()`、`AEffect.initialDelay` は `Hosted.Latency()` を使う。
 - [x] **V3-06 / V3-07 / V3-08** 内部 VST3 の state / output changes / process context を `Hosted` 経由で VST2 ラッパーへ接続する。3 項目とも接続済み。
-- [ ] **V3-09** 内部 VST3 の program list を `Hosted` 経由で VST2 ラッパーへ接続する。program list が残る。
+- [x] **V3-09** 内部 VST3 の program list を `Hosted` 経由で VST2 ラッパーへ接続する。`Hosted.NumPrograms` / `ProgramName` / `Program` / `SetProgram` が内部 VST3 の値を返し、VST2 の `AEffect.numPrograms` / `effSetProgram` / `effGetProgramName` から見える。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 VST3 のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドが component / controller の生成から破棄までを扱う。
@@ -377,7 +378,7 @@
 - [x] **V3-03** 内部 VST3 のレイテンシ・テール・output parameter changes を VST3 ホストへ伝える。latency / tail は内部値へ接続し、未知テールは `kNoTail`、無限テールは `kInfiniteTail` を返す。output changes は `outputParameterChanges` へ転送する。
 - [ ] **V3-05** `SetState` で内部プラグインのロード失敗をパススルーで隠さない。
 - [x] **V3-06 / V3-07 / V3-08** 内部 VST3 の state / output changes / process context を VST3 ホストへ伝える。3 項目とも接続済み。
-- [ ] **V3-09** 内部 VST3 の program list を VST3 ホストへ伝える。program list が残る。
+- [x] **V3-09** 内部 VST3 の program list を VST3 ホストへ伝える。`Hosted` のプログラム API を `IUnitInfo` と `getProgramName` へ接続し、内部 VST3 の program change パラメータを `kIsProgramChange` として外側 VST3 ホストへ公開する。
 - [ ] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う（新規）。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [ ] **X-15 / X-16** state の ID/index、前方互換性を修正する。
@@ -565,11 +566,16 @@
 - 影響: テンポ同期、再生位置、ループ、拍子、トランスポート停止が VST3 プラグインへ伝わる。
 - 対応案: JACK transport と外側 VST3 の process context を共通の `vst2.TimeInfo` 経由で `Hosted.SetTimeInfo` / `SetProcessContext` に接続する。
 
-#### V3-09 VST3 の program list が `Open` インスタンスから使えない（Medium）
+#### V3-09 VST3 の program list が `Open` インスタンスから使えない（Medium・対応済み）
 
-- 根拠: `lib/vst3.Instance.ProgramLists` / `ProgramName` / `ProgramNames` はあるが、`format/vst3.Instance` は公開していない。`format/vst3.Probe` だけが `ProgramLists` を `Info` に詰める。`runtime/pluginhost/inner_vst3.go` の `NumPrograms` / `Program` / `SetProgram` は 0 / no-op。
-- 影響: VST3 ラッパーの VST2 / VST3 ホストにはプログラムが 0 として見える。プログラム切り替えができない。
-- 対応案: `format/vst3.Instance` に program list / name / current program を公開し、`Hosted` の programs API へ接続する。VST3 には「プログラム番号を直接選ぶ」汎用 API がないため、program change パラメータ（`ParameterProgramChange`）経由の切り替えを実装する。
+- 根拠（V3-09 前）: `lib/vst3.Instance.ProgramLists` / `ProgramName` / `ProgramNames` はあったが、`format/vst3.Instance` は公開していなかった。`format/vst3.Probe` だけが `ProgramLists` を `Info` に詰め、`runtime/pluginhost/inner_vst3.go` の `NumPrograms` / `Program` / `SetProgram` は 0 / no-op だった。
+- 対応:
+  - `lib/vst3.Parameter` に `UnitID`、`lib/vst3.ProgramList` に `UnitID` を追加した。C++ shim は `ParameterInfo::unitId` と、`IUnitInfo::getUnitInfo` から program list を参照する unit を返す。
+  - `format/vst3.Instance` に `ProgramLists` / `ProgramNames` / `ProgramName` / `CurrentProgram` / `SetProgram` を追加した。`SetProgram` は list の unit に対応する `kIsProgramChange` パラメータを探し、`index / stepCount` の正規化値を設定する。program change パラメータがないプラグインは一覧のみを返し、`CurrentProgram` は unknown、`SetProgram` は false になる。空 list では `ProgramName` / `CurrentProgram` / `SetProgram` はすべて失敗する。同一 unit に複数の program change パラメータがある場合や unit 未対応で候補が複数ある場合は、誤バインドを避けるため切り替えを行わない。
+  - `runtime/pluginhost/inner_vst3.go` は `Hosted` の programs API をこの実装へ接続した。`Hosted` は単一のプログラム一覧しか持たないため、複数の program list がある場合は最初の非空リストを使う。`ParamInfo.ProgramChange` を追加し、`runtime/vst3plugin` は `kIsProgramChange` を外側 VST3 ホストへ渡す。
+  - VST2 ラッパーは `AEffect.numPrograms` / `effSetProgram` / `effGetProgramNameIndexed` 経路が内部 VST3 の値を使う。`effSetProgram` は VST2 の規約どおり `value` のプログラム番号を使うよう `runtime/vst2plugin/plugin.go` を修正した。
+- 影響: VST2 / VST3 ラッパーから内部 VST3 の program list が見え、program change パラメータを持つプラグインは切り替えできる。CLI / JACK にはプログラム選択 UI を追加していない。
+- 検証: `lib/vst3` の program list unit ID と program change パラメータ、`format/vst3` の一覧・名前・current program・切り替え・program change パラメータなし・空 list・close 後・境界値、`runtime/pluginhost` の VST3 programs（program change あり / なし、空 list はラッパーから 0）、`runtime/vst2plugin` / `runtime/vst3plugin` の c-shared ラッパー経由の program list / 選択を実フィクスチャで確認する。Caster の独立検証で VST2 `effSetProgram` の value 渡しと空 list の `CurrentProgram` を修正し、最終的に合格。
 
 #### V3-10 VST3 の bus 一覧が `format` にない（Low / Medium）
 
@@ -892,7 +898,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 #### X-24 テスト・検証ギャップ（Medium）
 
 - **T-01**: `runtime/standalone` は VST2 表示関数のテストのみ。`reorderArgs`、`probePlugin` の timeout / 子プロセス失敗 / JSON 形状 / `decodeProbeResponses` の不明 format が未検証。
-- **T-02**: `runtime/pluginhost` は VST2 / VST3 / CLAP の state・latency・tail・transport・output changes を検証済み。`detectFormat`、`ApplyConfig`、`VersionNumber`、`UniqueIDFor`、`selectVST3Info` / `selectCLAPInfo` の異常系、VST3 / CLAP の programs / bus が未検証。
+- **T-02**: `runtime/pluginhost` は VST2 / VST3 / CLAP の state・latency・tail・transport・output changes と VST3 の programs を検証済み。`detectFormat`、`ApplyConfig`、`VersionNumber`、`UniqueIDFor`、`selectVST3Info` / `selectCLAPInfo` の異常系、VST2 / CLAP の programs（CLAP は概念なし）と bus が未検証。
 - **T-03**: `runtime/jack` はポート計画・イベントスライス・クライアント名の単体テストに加え、VST3 の state envelope と実フィクスチャの component / controller round-trip を検証済み。実 JACK サーバを必要とする process / buffer / sample rate / shutdown と `-state` / `-save-state` の起動経路の結合テストがない。
 - **T-04**: `gui/x11` はサイズ計算程度のテストのみ。X11 接続、XEmbed、フォーカス、`PollForEvent` エラー、リサイズのテストがない。
 - **T-05**: ラッパーのテストは VST2 / VST3 / CLAP の正常系が中心。X-18（sidecar + 環境変数）、X-15（state の ID/index）、V3-05（ロード失敗時の state 復元）、V2-10（time info）、V3-12（ParamID）の回帰テストがない。

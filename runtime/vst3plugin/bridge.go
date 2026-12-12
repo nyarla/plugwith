@@ -1284,6 +1284,9 @@ func goVST3ParamInfo(id C.uint64_t, index C.int32_t, out *C.pw_vst3_param_info) 
 		if info.StepCount > 0 {
 			flags |= 1 << 3 // ParameterInfo::kIsList
 		}
+		if info.ProgramChange {
+			flags |= 1 << 15 // ParameterInfo::kIsProgramChange
+		}
 		out.flags = flags
 		copyCCharArray(&out.name[0], len(out.name), info.Name)
 		copyCCharArray(&out.short_name[0], len(out.short_name), firstNonEmpty(info.Short, info.Name))

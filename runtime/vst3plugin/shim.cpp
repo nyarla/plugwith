@@ -1096,6 +1096,9 @@ public:
 		info.stepCount = param.step_count;
 		info.defaultNormalizedValue = param.default_normalized;
 		info.flags = param.flags;
+		// The wrapper flattens the inner unit map to a single root unit and
+		// a single program list. Every parameter therefore belongs to unit
+		// 0, matching getUnitInfo below.
 		info.unitId = 0;
 		setString(info.title, fixedString(param.name));
 		setString(info.shortTitle, fixedString(param.short_name));

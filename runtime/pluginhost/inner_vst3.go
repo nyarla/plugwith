@@ -34,6 +34,13 @@ type vst3Hosted struct {
 
 	paramIndexes  map[uint32]int
 	outputChanges []ParamChange
+
+	// Program list exposed to the wrapper. Hosted has one flat program
+	// list, so the first non-empty VST3 program list is used.
+	hasProgramList bool
+	programListID  int32
+	programCount   int
+	programNames   []string
 }
 
 // openVST3Hosted creates the inner plugin on the shared main thread and wraps
@@ -92,6 +99,7 @@ func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error)
 	// first process call that emits automation does not have to query every
 	// parameter on the audio thread.
 	a.buildParamIndexesLocked()
+	a.buildProgramCacheLocked()
 	return a, nil
 }
 
@@ -145,16 +153,17 @@ func (a *vst3Hosted) ParamInfo(index int) ParamInfo {
 		return ParamInfo{}
 	}
 	p := ParamInfo{
-		ID:          parameter.ID,
-		Name:        parameter.Name,
-		Short:       parameter.ShortName,
-		Unit:        parameter.Unit,
-		Value:       a.ParamValue(index),
-		Default:     float32(parameter.DefaultValue),
-		StepCount:   parameter.StepCount,
-		Flags:       parameter.Flags,
-		Automatable: parameter.CanAutomate(),
-		ReadOnly:    parameter.ReadOnly(),
+		ID:            parameter.ID,
+		Name:          parameter.Name,
+		Short:         parameter.ShortName,
+		Unit:          parameter.Unit,
+		Value:         a.ParamValue(index),
+		Default:       float32(parameter.DefaultValue),
+		StepCount:     parameter.StepCount,
+		Flags:         parameter.Flags,
+		Automatable:   parameter.CanAutomate(),
+		ReadOnly:      parameter.ReadOnly(),
+		ProgramChange: parameter.IsProgramChange(),
 	}
 	if parameter.StepCount > 0 {
 		p.IntegerRange = true
@@ -219,15 +228,76 @@ func (a *vst3Hosted) CanAutomate(index int) bool {
 	return false
 }
 
-// VST3 program selection needs IUnitInfo. The wrapper reports no programs
-// until that bridge exists; parameter state still round-trips through the
-// wrapper chunk.
-func (a *vst3Hosted) NumPrograms() int             { return 0 }
-func (a *vst3Hosted) Program() int                 { return 0 }
-func (a *vst3Hosted) SetProgram(index int)         {}
-func (a *vst3Hosted) ProgramName(index int) string { return "" }
-func (a *vst3Hosted) CurrentProgramName() string   { return "" }
+// buildProgramCacheLocked caches the program list exposed to the wrapper.
+// Hosted has a single flat program list while VST3 can expose several, so the
+// first non-empty list wins. The list IDs are not exposed by Hosted; the
+// cached programListID is used for every program call.
+func (a *vst3Hosted) buildProgramCacheLocked() {
+	a.hasProgramList = false
+	a.programListID = 0
+	a.programCount = 0
+	a.programNames = nil
+	for _, list := range a.inst.ProgramLists() {
+		if list.Count <= 0 {
+			continue
+		}
+		names := a.inst.ProgramNames(list.ID)
+		count := list.Count
+		// ProgramNames returns one entry per program the bridge could read.
+		// Use its length when it is lower than the reported count so a plugin
+		// that lies about its program count cannot index past the names.
+		if len(names) > 0 && len(names) < count {
+			count = len(names)
+		}
+		if count <= 0 {
+			continue
+		}
+		a.hasProgramList = true
+		a.programListID = list.ID
+		a.programCount = count
+		a.programNames = append([]string(nil), names...)
+		return
+	}
+}
 
+func (a *vst3Hosted) NumPrograms() int {
+	if !a.hasProgramList {
+		return 0
+	}
+	return a.programCount
+}
+
+func (a *vst3Hosted) Program() int {
+	if !a.hasProgramList {
+		return 0
+	}
+	index, ok := a.inst.CurrentProgram(a.programListID)
+	if !ok || index < 0 || index >= a.programCount {
+		return 0
+	}
+	return index
+}
+
+func (a *vst3Hosted) SetProgram(index int) {
+	if !a.hasProgramList {
+		return
+	}
+	a.inst.SetProgram(a.programListID, index)
+}
+
+func (a *vst3Hosted) ProgramName(index int) string {
+	if !a.hasProgramList || index < 0 || index >= a.programCount || index >= len(a.programNames) {
+		return ""
+	}
+	return a.programNames[index]
+}
+
+func (a *vst3Hosted) CurrentProgramName() string {
+	return a.ProgramName(a.Program())
+}
+
+// SetCurrentProgramName has no VST3 equivalent. Program names are defined by
+// the plugin's program list and cannot be renamed by the host.
 func (a *vst3Hosted) SetCurrentProgramName(name string) {}
 
 func (a *vst3Hosted) CanReceiveMIDI() bool { return a.inst.HasMIDIInput() }

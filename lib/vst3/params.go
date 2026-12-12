@@ -56,6 +56,9 @@ type Parameter struct {
 	StepCount    int32
 	DefaultValue float64
 	Flags        int32
+	// UnitID is the IUnitInfo unit the parameter belongs to. It is used to
+	// associate a program change parameter with a program list.
+	UnitID int32
 }
 
 // CanAutomate reports whether the parameter can be automated.
@@ -145,6 +148,7 @@ func (i *Instance) Parameter(index int) (Parameter, bool) {
 		StepCount:    int32(info.step_count),
 		DefaultValue: float64(info.default_normalized),
 		Flags:        int32(info.flags),
+		UnitID:       int32(info.unit_id),
 	}
 	if value, ok := i.parameterValueLocked(parameter.ID); ok {
 		parameter.Value = value

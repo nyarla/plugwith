@@ -17,6 +17,10 @@ type ProgramList struct {
 	ID           int32
 	Name         string
 	ProgramCount int
+	// UnitID is the IUnitInfo unit that references this list, or -1 when
+	// the controller does not map the list to a unit. Program selection is
+	// controlled by the program change parameter of this unit.
+	UnitID int32
 	// Programs is filled by Module.Probe and Instance.Describe. ProgramLists
 	// leaves it nil because fetching every name is comparatively expensive.
 	Programs []string
@@ -48,6 +52,7 @@ func (i *Instance) ProgramLists() []ProgramList {
 			ID:           int32(info.id),
 			Name:         C.GoString(&info.name[0]),
 			ProgramCount: int(info.program_count),
+			UnitID:       int32(info.unit_id),
 		})
 	}
 	return lists

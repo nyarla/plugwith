@@ -102,6 +102,9 @@ type ParamInfo struct {
 	LargeStep    float32
 	ReadOnly     bool
 	Automatable  bool
+	// ProgramChange reports whether the parameter selects a program of the
+	// inner plugin's program list. VST2 and CLAP do not expose this flag.
+	ProgramChange bool
 }
 
 // Hosted is one VST2, VST3 or CLAP plugin loaded inside a wrapper plugin.
@@ -127,6 +130,10 @@ type Hosted interface {
 	ParamName(index int) string
 	CanAutomate(index int) bool
 
+	// Program returns the current program index. It returns 0 when the
+	// inner format cannot report one, for example a VST3 program list
+	// without a program change parameter. The wrapper formats cannot
+	// represent "unknown", so 0 is also what they expose in that case.
 	NumPrograms() int
 	Program() int
 	SetProgram(index int)

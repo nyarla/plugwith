@@ -30,6 +30,7 @@ var fixtureModules = []struct {
 	{name: "gain-floatonly", flags: []string{"-DPW_VST3_FIXTURE_FLOAT_ONLY=1"}},
 	{name: "gain-nocontroller", flags: []string{"-DPW_VST3_FIXTURE_NO_CONTROLLER=1"}},
 	{name: "gain-multibus", flags: []string{"-DPW_VST3_FIXTURE_MULTI_BUS=1"}},
+	{name: "gain-programchange", flags: []string{"-DPW_VST3_FIXTURE_PROGRAM_CHANGE=1"}},
 	{name: "badfactory"},
 	{name: "badentry"},
 	{name: "noentry"},

@@ -32,7 +32,7 @@ type OpenOptions struct {
 type Instance struct {
 	// Info is the information collected while the instance was opened. It
 	// intentionally has no parameter or program list: use Parameter for
-	// controller parameters, and Probe when the program list is needed.
+	// controller parameters, and ProgramLists / ProgramNames for programs.
 	Info Info
 
 	mu   sync.Mutex
@@ -47,8 +47,10 @@ type MIDIEvent = core.MIDIEvent
 // Open loads the VST3 module at path and opens the selected audio module
 // class. The class is selected by opts.PluginID; when the module exposes only
 // one audio module class, an empty PluginID selects it. Info contains the
-// class and bus information needed for processing; parameter and program
-// lists are collected by Probe instead.
+// class and bus information needed for processing. Parameter and program
+// lists are not collected eagerly: use Parameter, ProgramLists and
+// ProgramNames on the opened instance, or Probe when a complete snapshot is
+// needed.
 func Open(path string, opts OpenOptions) (*Instance, error) {
 	module, err := core.Open(path, core.Options{
 		Debug:            opts.Debug,

@@ -190,6 +190,9 @@ func TestPrograms(t *testing.T) {
 	if lists[0].ID != 0 || lists[0].Name != "Programs" || lists[0].ProgramCount != 2 {
 		t.Errorf("program list = %+v", lists[0])
 	}
+	if lists[0].UnitID != 0 {
+		t.Errorf("program list unit = %d, want 0", lists[0].UnitID)
+	}
 	names := instance.ProgramNames(lists[0].ID)
 	if !slices.Equal(names, []string{"Init", "Loud"}) {
 		t.Errorf("ProgramNames = %v", names)
@@ -202,6 +205,34 @@ func TestPrograms(t *testing.T) {
 	}
 	if names := instance.ProgramNames(99); names != nil {
 		t.Errorf("ProgramNames(99) = %v", names)
+	}
+}
+
+func TestProgramChangeParameter(t *testing.T) {
+	module, err := Open(fixtureBundle(t, "gain-programchange"), Options{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer module.Close()
+	instance, err := module.Open("", OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open instance: %v", err)
+	}
+	defer instance.Close()
+
+	lists := instance.ProgramLists()
+	if len(lists) != 1 {
+		t.Fatalf("ProgramLists = %+v", lists)
+	}
+	if lists[0].UnitID != 0 {
+		t.Errorf("ProgramList.UnitID = %d, want 0", lists[0].UnitID)
+	}
+	parameter, ok := instance.Parameter(4)
+	if !ok {
+		t.Fatal("Parameter(4) failed")
+	}
+	if !parameter.IsProgramChange() || parameter.UnitID != 0 || parameter.StepCount != 1 {
+		t.Errorf("program change parameter = %+v", parameter)
 	}
 }
 

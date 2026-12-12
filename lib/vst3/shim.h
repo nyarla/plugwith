@@ -39,7 +39,9 @@ enum
 	PWVST3_MAX_OUTPUT_EVENTS = 256,
 	PWVST3_MAX_PARAMETER_CHANGES = 4096,
 	PWVST3_MAX_PARAMETERS = 4096,
-	PWVST3_MAX_PROGRAM_LISTS = 4096
+	PWVST3_MAX_PROGRAM_LISTS = 4096,
+	/* Unit enumeration is only used to map a program list to its unit. */
+	PWVST3_MAX_UNITS = 4096
 };
 
 /* pwvst3_midi_event is one raw MIDI 1.0 message at a sample offset. */
@@ -96,6 +98,7 @@ typedef struct pwvst3_parameter_info
 	int32_t index;
 	int32_t flags;
 	int32_t step_count;
+	int32_t unit_id;
 	double default_normalized;
 	char name[PWVST3_NAME_SIZE];
 	char short_name[PWVST3_SHORT_NAME_SIZE];
@@ -105,6 +108,9 @@ typedef struct pwvst3_parameter_info
 typedef struct pwvst3_program_list_info
 {
 	int32_t id;
+	/* unit_id is the IUnitInfo unit that references this program list, or
+	 * -1 when the controller does not associate the list with a unit. */
+	int32_t unit_id;
 	int32_t program_count;
 	char name[PWVST3_NAME_SIZE];
 } pwvst3_program_list_info;
