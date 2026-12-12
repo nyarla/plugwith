@@ -423,17 +423,26 @@ func TestSetStateNeverLoadsFromState(t *testing.T) {
 		t.Errorf("log = %q, want a refusal", logs.String())
 	}
 
-	// A matching state is allowed to fall back to the configured plugin,
-	// which is missing here, so the bridge ends up with its pass-through
-	// instance instead of the path named by the state.
-	if !b.SetState(vst3StateFor(t, config{Plugin: configured}, []stateParam{{Index: 0, Value: 0.5}}, nil)) {
-		t.Fatalf("SetState rejected a state for the configured plugin: %q", logs.String())
+	// A matching state may initialize the configured plugin, which is missing
+	// here. The wrapper keeps a pass-through instance for safety, but the
+	// load failure must be reported instead of claiming the state was restored
+	// (V3-05).
+	logs.Reset()
+	if b.SetState(vst3StateFor(t, config{Plugin: configured}, []stateParam{{Index: 0, Value: 0.5}}, nil)) {
+		t.Fatal("SetState reported success after the configured inner plugin failed to load")
 	}
 	if b.host == nil {
 		t.Fatal("SetState did not initialize the configured plugin")
 	}
 	if name := b.host.Describe().Name; !strings.Contains(name, "load failed") {
 		t.Errorf("hosted plugin = %q, want the pass-through instance", name)
+	}
+	message := logs.String()
+	if !strings.Contains(message, "cannot restore wrapper state") {
+		t.Errorf("log = %q, want the load failure", message)
+	}
+	if strings.Contains(message, foreign) {
+		t.Errorf("log = %q, want no attempt to open the foreign path", message)
 	}
 }
 

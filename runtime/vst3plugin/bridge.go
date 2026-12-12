@@ -75,10 +75,15 @@ type Bridge struct {
 	logger *log.Logger
 	debug  bool
 
-	mu               sync.Mutex
-	resizeMu         sync.Mutex
-	cfg              config
-	host             pluginhost.Hosted
+	mu       sync.Mutex
+	resizeMu sync.Mutex
+	cfg      config
+	host     pluginhost.Hosted
+	// hostErr is set when the configured inner plugin could not be loaded.
+	// host is then a pass-through placeholder so every export stays safe, but
+	// Initialize and SetState must report the failure instead of presenting
+	// the placeholder as the requested plugin (V3-05).
+	hostErr          error
 	initialized      bool
 	closed           bool
 	refs             int
@@ -237,9 +242,12 @@ func (b *Bridge) ensureHostLocked() {
 	if b.host != nil {
 		return
 	}
-	if host := takeTemplateHost(b.cfg); host != nil {
+	if host, loadErr := takeTemplateHost(b.cfg); host != nil {
 		host.SetCallbacks(b.callbacks())
 		b.host = host
+		// The factory already logged the load failure; carry the reason so
+		// Initialize / SetState can reject the instance (V3-05).
+		b.hostErr = loadErr
 		if width, height, ok := b.host.EditorRect(); ok {
 			b.width, b.height = width, height
 		}
@@ -261,6 +269,7 @@ func (b *Bridge) ensureHostLocked() {
 		if err != nil {
 			b.logger.Printf("cannot load %s: %v", b.cfg.Plugin, err)
 			host = pluginhost.NewNull("plugwith-vst3 (load failed)")
+			b.hostErr = fmt.Errorf("cannot load %s: %w", b.cfg.Plugin, err)
 		}
 		b.host = host
 	}
@@ -326,7 +335,10 @@ func (b *Bridge) Initialize() bool {
 	}
 	b.ensureHostLocked()
 	b.initialized = true
-	return b.host != nil
+	// A pass-through placeholder keeps the exports safe, but it is not the
+	// plugin the host asked for. Report the load failure so the host can
+	// reject the instance instead of silently running 2-in/2-out silence.
+	return b.host != nil && b.hostErr == nil
 }
 
 func (b *Bridge) Close() {
@@ -701,6 +713,14 @@ func (b *Bridge) SetState(data []byte) bool {
 	if !b.acceptStateSelection(state.Config) {
 		return false
 	}
+	b.ensureHostLocked()
+	if b.hostErr != nil {
+		// The state cannot be restored into a plugin that never loaded. Do
+		// not apply the parameter fallback or the display metadata: a
+		// rejected state must leave the bridge untouched (V3-05).
+		b.logger.Printf("cannot restore wrapper state: %v", b.hostErr)
+		return false
+	}
 	// Only the display metadata follows the state: it is written back by a
 	// later GetState. The class information the host already queried stays as
 	// it is, and the plugin selection never changes.
@@ -713,7 +733,6 @@ func (b *Bridge) SetState(data []byte) bool {
 	if state.Config.Product != "" {
 		b.cfg.Product = state.Config.Product
 	}
-	b.ensureHostLocked()
 	for _, param := range state.Params {
 		if b.host != nil && int(param.Index) < b.host.NumParams() {
 			b.host.SetParamValue(int(param.Index), param.Value)
@@ -1730,6 +1749,10 @@ var templateState struct {
 	once sync.Once
 	mu   sync.Mutex
 	host pluginhost.Hosted
+	// err is the failure that produced the pass-through placeholder in host.
+	// The first component / controller that adopts the host must not report a
+	// successful initialization (V3-05).
+	err  error
 	cfg  config
 	desc pluginhost.Description
 }
@@ -1753,6 +1776,7 @@ func globalDescription() pluginhost.Description {
 		desc = pluginhost.ApplyConfig(desc, cfg)
 		templateState.mu.Lock()
 		templateState.host = host
+		templateState.err = err
 		templateState.cfg = cfg
 		templateState.desc = desc
 		templateState.mu.Unlock()
@@ -1760,19 +1784,21 @@ func globalDescription() pluginhost.Description {
 	return templateState.desc
 }
 
-func takeTemplateHost(cfg config) pluginhost.Hosted {
+func takeTemplateHost(cfg config) (pluginhost.Hosted, error) {
 	globalDescription()
 	templateState.mu.Lock()
 	defer templateState.mu.Unlock()
 	if templateState.host == nil {
-		return nil
+		return nil, nil
 	}
 	if templateState.cfg.Plugin != cfg.Plugin || templateState.cfg.PluginID != cfg.PluginID {
-		return nil
+		return nil, nil
 	}
 	host := templateState.host
+	err := templateState.err
 	templateState.host = nil
-	return host
+	templateState.err = nil
+	return host, err
 }
 
 func copyCCharArray(dst *C.char, capacity int, value string) {

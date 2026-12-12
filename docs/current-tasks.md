@@ -215,9 +215,9 @@
 
 ### P0: 誤動作・ハング・セッション破壊を止める
 
-1. **V3-05 + X-11 + X-33（VST3 ラッパー / `lib/vst3` の失敗時 state と `Close` 状態）**
-   - 内部プラグインのロード失敗が `NewNull` のパススルーで隠れ、`SetState` / `Initialize` が成功を返す。`Bridge.Close` は `closed` を立てないため、閉じたはずのブリッジが再初期化され得る。`lib/vst3.SetState` は失敗時に保留オートメーションを残す。
-   - 完了条件: ロード失敗を呼び出し元へ返し、`Close` 後の全 export が拒否される。state 復元失敗時は既存の保留編集を保持しつつ、`lib/vst3.SetState` の失敗後は保留値を破棄する。
+1. **X-11 + X-33（VST3 ラッパー / `lib/vst3` の `Close` 状態と失敗時 state）**
+   - `Bridge.Close` は `closed` を立てないため、閉じたはずのブリッジが再初期化され得る。`lib/vst3.SetState` は失敗時に保留オートメーションを残す。V3-05（ロード失敗の隠蔽）は解決済み。
+   - 完了条件: `Close` 後の全 export が拒否される。state 復元失敗時は既存の保留編集を保持しつつ、`lib/vst3.SetState` の失敗後は保留値を破棄する。
 2. **X-30（CLAP GUI コールバックのロック保持）**
    - `clapHosted.EditorIdle` / `OpenEditor` が `a.mu` を保持したまま `SizeWindow` などの外側ホストコールバックを呼ぶ。外側ホストが再入するとデッドロックし得る。
    - 完了条件: コールバックをロック外へ出すか、キュー経由にして再入テストを追加する。
@@ -387,7 +387,7 @@
 - [ ] **V3-02** `ModulePath` のアーキテクチャ・補助ライブラリ選択を修正する。現状は優先アーキテクチャの後、他アーキテクチャや任意の `.so` へフォールバックする。
 - [x] **V3-03** ラッパーが内部プラグインのレイテンシ・テール・output parameter changes を伝えるようにする。VST3 ラッパーの latency / tail / output changes、VST2 ラッパーの `initialDelay` / tail / output changes を内部値へ接続した。
 - [ ] **V3-04** 再 activate 失敗後に無音のまま復帰しない状態を修正する。
-- [ ] **V3-05** `SetState` で内部プラグインのロード失敗をパススルーで隠さない。
+- [x] **V3-05** `SetState` / `Initialize` で内部プラグインのロード失敗をパススルーで隠さない。`Bridge.hostErr` と `templateState.err` が失敗を保持し、`SetState` は表示名・パラメータ・chunk を適用せず false を返す。
 - [x] **V3-06** `format/vst3` に component / controller state を公開する。`format/vst3.State` / `SetState` と `Hosted` 接続を追加し、ラッパー state と JACK の `-state` / `-save-state` で使用する。
 - [x] **V3-07** `format/vst3` に `OutputParameterChanges` を公開し、JACK / ラッパーへ伝える。`format/vst3.OutputParameterChanges` と `Hosted.TakeOutputParameterChanges` を追加した。
 - [x] **V3-08** `format/vst3` に `ProcessContext` / transport を公開し、JACK transport から設定する。外側 VST3 ホストの `ProcessContext` は `Hosted.SetTimeInfo` へ転送する。
@@ -445,7 +445,7 @@
 
 - [ ] **V3-01** 内部 VST3 の `HasEditor` を X11 view の有無で判定する。
 - [x] **V3-03** 内部 VST3 のレイテンシ・テール・output parameter changes を VST3 ホストへ伝える。
-- [ ] **V3-05** `SetState` で内部プラグインのロード失敗をパススルーで隠さない。
+- [x] **V3-05** `SetState` / `Initialize` で内部プラグインのロード失敗をパススルーで隠さない。未設定のパススルーのみ成功扱いを維持する。
 - [x] **V3-06 / V3-07 / V3-08** 内部 VST3 の state / output changes / process context を VST3 ホストへ伝える。
 - [x] **V3-09** 内部 VST3 の program list を VST3 ホストへ伝える。`Hosted` のプログラム API を `IUnitInfo` と `getProgramName` へ接続し、内部 VST3 の program change パラメータを `kIsProgramChange` として外側 VST3 ホストへ公開する。
 - [ ] **V3-11** 内部 VST3 の restart flag をホストへ反映する。
@@ -744,6 +744,12 @@
 - 問題だった点: 内部 VST3 / CLAP の latency / tail / output automation が `Hosted` から外側ホストへ届かず、VST3 ホストの遅延補償・テール処理・オートメーションが機能しなかった。
 - 解決した手法: `Hosted.Latency` / `Tail` / `TakeOutputParameterChanges` を追加し、VST3 ラッパーの `getLatencySamples` / `getTailSamples` / `outputParameterChanges`、VST2 ラッパーの `AEffect.initialDelay` / `effGetTailSize` / `audioMasterAutomate` へ接続した。無限テールは VST3 `kInfiniteTail`、VST2 の unknown `1` に変換する。
 
+### V3-05 VST3 ラッパーの `SetState` / `Initialize` が内部プラグインのロード失敗を隠す（Medium・解決済み）
+
+- 問題だった点: `ensureHostLocked` が `pluginhost.Open` の失敗時に `NewNull` を設定するだけでエラーを保持せず、`Initialize` は `b.host != nil` だけで true、`SetState` は `NewNull.SetChunk` が nil を返すため true を返していた。ファクトリ照会用の `templateState` も同じくロード失敗を捨てていた。
+- 解決した手法: `Bridge.hostErr` と `templateState.err` にロード失敗を保持し、フォールバックの `NewNull` は export を安全に保つためだけに残した。`Initialize` は `hostErr == nil` のときだけ true、`SetState` は state 選択の検証後・表示名 / パラメータ / chunk の適用前に `hostErr` を確認して false を返す。未設定（`Plugin == ""`）の意図的なパススルーは失敗ではないため、従来どおり `Initialize` は true。
+- 検証: `runtime/vst3plugin/load_failure_test.go` で直接ロード失敗、未設定、既存 host、state 拒否時の無変更（表示名・パラメータ・chunk・automation / control キュー・`lastParamChanges`）を確認した。`load_failure_integration_test.go` は c-shared ラッパーをビルドし、内部プラグインが存在しない場合に `vst3host.Open` が `failed to initialize component` で失敗することを確認する。
+
 ### CL-04 `Open` 後に `Info` が能力情報を埋めない（Low / Medium・解決済み）
 
 - 問題だった点: `format/clap.Open` が `lib/clap` のインスタンスを持っているのに、`Info` の Inputs / Outputs / MIDI / NumParams / HasEditor を descriptor のままにしていた。
@@ -1003,12 +1009,6 @@
 - 影響: JACK は process callback を呼び続けるが、プラグインは inactive のため無音またはエラーになる。ユーザーには原因が分からない。
 - 対応案: 再 activate 失敗を致命的状態として扱い、JACK クライアントを停止するか UI / ログで明示する。変更前のレート復帰に失敗した場合は処理を再開しない。
 
-#### V3-05 VST3 ラッパーの `SetState` / `Initialize` が内部プラグインのロード失敗を隠す（Medium）
-
-- 根拠: `runtime/vst3plugin/bridge.go` の `ensureHostLocked` は `pluginhost.Open` の失敗時に `NewNull` を設定してエラーを返さない。`SetState` は `ensureHostLocked` の後、`NewNull` の `SetChunk` が nil を返しても true を返す。`Initialize` も `b.host != nil` だけで true を返す。
-- 影響: state が要求した内部プラグイン（設定パスは一致しているがロードに失敗）でも、VST3 ホストには state 復元成功 / 初期化成功と見える。実際は 2 in / 2 out のパススルーで動作し、音が変わらない。
-- 対応案: `ensureHostLocked` に「ロード失敗を保持する」状態を追加し、`Initialize` / `SetState` で false を返す。初回ロードのフォールバックと state 復元を分離する。
-
 #### V3-11 VST3 の `restartComponent` フラグが種類別に処理されない（Medium）
 
 - 根拠: `runtime/jack/vst3.go` の `service` は `TakeRestartFlags` の値をログに出すだけで、`RestartLatencyChanged` / `RestartIOChanged` / `RestartParamValuesChanged` / `RestartMIDICCAssignmentChanged` などを区別しない。`lib/vst3.Instance.RefreshInfo` は呼ばれない。`inner_vst3.EditorIdle` はどのフラグでも deactivate / activate するだけ。
@@ -1128,7 +1128,7 @@
 - `runtime/pluginhost`: `detectFormat`、`ApplyConfig`、`VersionNumber`、`UniqueIDFor`、`selectVST3Info` / `selectCLAPInfo` の異常系がない。state / transport / output changes / programs / buses / main thread はテスト済み。
 - `runtime/jack`: 実 JACK の process / buffer / sample rate / shutdown と `-state` / `-save-state` 起動経路の結合テストがない。state envelope / transport / port plan / VST3 state はテスト済み。
 - `gui/x11`: 接続、XEmbed、フォーカス、`PollForEvent` エラー、リサイズのテストがない。
-- ラッパー: X-18（sidecar + 環境変数）、X-15（state の ID/index）、V3-05（ロード失敗時の state 復元）、V2-10（time info）、V3-12（ParamID）の回帰テストがない。
+- ラッパー: X-18（sidecar + 環境変数）、X-15（state の ID/index）、V2-10（time info）、V3-12（ParamID）の回帰テストがない。V3-05 のロード失敗はユニットテストと c-shared 結合テストで検証済み。
 - c-shared: VST2 / VST3 ラッパーの programs と main thread は実フィクスチャで確認済みだが、state / editor / 複数インスタンスは未検証。
 - fuzz: state デコーダ、CLAP descriptor、VST2 event byteSize、MIDI メッセージ長の fuzz がない。
 - CI に `go test -race` がない。
