@@ -1,6 +1,7 @@
 package jack
 
 import (
+	"reflect"
 	"testing"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
@@ -32,13 +33,35 @@ func TestMakeVST3PortPlan(t *testing.T) {
 			info: &vst3host.Info{Inputs: 4, Outputs: 2},
 			want: portPlan{audioIn: 4, audioOut: 2},
 		},
+		{
+			name: "buses with sidechain and event ports",
+			info: &vst3host.Info{Buses: []vst3host.Bus{
+				{MediaType: vst3host.BusMediaAudio, Direction: vst3host.BusDirectionInput, BusType: vst3host.BusTypeMain, Index: 0, Channels: 2, Name: "Stereo"},
+				{MediaType: vst3host.BusMediaAudio, Direction: vst3host.BusDirectionInput, BusType: vst3host.BusTypeAux, Index: 1, Channels: 1, Name: "Mono Side"},
+				{MediaType: vst3host.BusMediaAudio, Direction: vst3host.BusDirectionOutput, BusType: vst3host.BusTypeMain, Index: 0, Channels: 2},
+				{MediaType: vst3host.BusMediaEvent, Direction: vst3host.BusDirectionInput, BusType: vst3host.BusTypeMain, Index: 0, Channels: 1},
+				{MediaType: vst3host.BusMediaEvent, Direction: vst3host.BusDirectionOutput, BusType: vst3host.BusTypeMain, Index: 0, Channels: 1},
+			}},
+			want: portPlan{
+				audioIn: 3, audioOut: 2, midiIn: true, midiOut: true,
+				audioInSidechain: []bool{false, false, true},
+			},
+		},
+		{
+			name: "buses ignore zero-channel event buses",
+			info: &vst3host.Info{Buses: []vst3host.Bus{
+				{MediaType: vst3host.BusMediaAudio, Direction: vst3host.BusDirectionOutput, BusType: vst3host.BusTypeMain, Index: 0, Channels: 2},
+				{MediaType: vst3host.BusMediaEvent, Direction: vst3host.BusDirectionInput, BusType: vst3host.BusTypeMain, Index: 0, Channels: 0},
+			}},
+			want: portPlan{audioOut: 2},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := makeVST3PortPlan(tc.info)
 			if err != nil {
 				t.Fatalf("makeVST3PortPlan: %v", err)
 			}
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("makeVST3PortPlan = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -50,10 +73,40 @@ func TestMakeVST3PortPlanErrors(t *testing.T) {
 		nil,
 		{Inputs: -1, Outputs: 2},
 		{},
+		{Buses: []vst3host.Bus{
+			{MediaType: vst3host.BusMediaAudio, Direction: vst3host.BusDirectionInput, Channels: -1},
+		}},
+		{Buses: []vst3host.Bus{
+			{MediaType: "video", Direction: vst3host.BusDirectionInput, Channels: 1},
+		}},
+		{Buses: []vst3host.Bus{
+			{MediaType: vst3host.BusMediaAudio, Direction: "sideways", Channels: 1},
+		}},
 	} {
 		if _, err := makeVST3PortPlan(info); err == nil {
 			t.Errorf("makeVST3PortPlan(%+v) returned no error", info)
 		}
+	}
+}
+
+func TestVST3AudioInputPortNames(t *testing.T) {
+	plan := portPlan{
+		audioIn:          3,
+		audioInSidechain: []bool{false, false, true},
+	}
+	for channel, want := range map[int]string{
+		1: "audio_in_1",
+		2: "audio_in_2",
+		3: "sidechain_in_1",
+	} {
+		if got := plan.audioInPortName(channel); got != want {
+			t.Errorf("audioInPortName(%d) = %q, want %q", channel, got, want)
+		}
+	}
+	// Without bus information every channel keeps the original flat name.
+	flat := portPlan{audioIn: 2}
+	if got := flat.audioInPortName(2); got != "audio_in_2" {
+		t.Errorf("flat audioInPortName(2) = %q", got)
 	}
 }
 

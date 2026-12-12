@@ -57,6 +57,12 @@ var fixtureSpecs = []fixtureSpec{
 		flags:   []string{"-DPW_VST3_FIXTURE_FLOAT_ONLY=1"},
 	},
 	{
+		name:    "multibus",
+		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
+		include: filepath.Join("..", "..", "lib", "vst3", "include"),
+		flags:   []string{"-DPW_VST3_FIXTURE_MULTI_BUS=1"},
+	},
+	{
 		name:    "nocontroller",
 		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
 		include: filepath.Join("..", "..", "lib", "vst3", "include"),

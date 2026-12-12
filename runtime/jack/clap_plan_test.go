@@ -1,6 +1,7 @@
 package jack
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/nyarla/plugwith/format/clap"
@@ -17,7 +18,7 @@ func TestMakeCLAPPortPlan(t *testing.T) {
 		t.Fatalf("makeCLAPPortPlan: %v", err)
 	}
 	want := portPlan{audioIn: 2, audioOut: 2, midiIn: true, midiOut: false}
-	if plan != want {
+	if !reflect.DeepEqual(plan, want) {
 		t.Errorf("plan = %+v, want %+v", plan, want)
 	}
 }

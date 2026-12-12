@@ -533,6 +533,7 @@ func (i *Instance) readInfo() Info {
 			info.Buses = append(info.Buses, Bus{
 				MediaType: MediaType(bus.media_type),
 				Direction: BusDirection(bus.direction),
+				Type:      BusType(bus.bus_type),
 				Index:     int(bus.index),
 				Channels:  int(bus.channels),
 				Name:      C.GoString(&bus.name[0]),

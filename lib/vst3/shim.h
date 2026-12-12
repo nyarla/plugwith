@@ -87,6 +87,7 @@ typedef struct pwvst3_bus_info
 {
 	int32_t media_type; /* 0 = audio, 1 = event */
 	int32_t direction;  /* 0 = input, 1 = output */
+	int32_t bus_type;   /* 0 = main, 1 = aux */
 	int32_t index;      /* index within media_type/direction */
 	int32_t channels;
 	char name[PWVST3_BUS_NAME_SIZE];

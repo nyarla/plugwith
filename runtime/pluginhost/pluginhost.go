@@ -68,8 +68,12 @@ type Description struct {
 	// SourcePath and SourceID identify the file and class the description
 	// was collected from. They are not shown by the wrappers; they are used
 	// to derive stable wrapper class ids.
-	SourcePath   string
-	SourceID     string
+	SourcePath string
+	SourceID   string
+	// Inputs and Outputs are the total channel counts exposed to the outer
+	// wrapper. Hosted has no bus vocabulary: VST3 auxiliary / sidechain and
+	// event buses are flattened into this single layout, so the wrapper
+	// cannot pass the per-bus distinction to its host.
 	Inputs       int
 	Outputs      int
 	IsInstrument bool

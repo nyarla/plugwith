@@ -146,7 +146,7 @@ func (r *vst3Runtime) signalDone() {
 
 func (r *vst3Runtime) registerPorts() error {
 	for i := 1; i <= r.plan.audioIn; i++ {
-		name := fmt.Sprintf("audio_in_%d", i)
+		name := r.plan.audioInPortName(i)
 		port := r.client.PortRegister(name, jacklib.DEFAULT_AUDIO_TYPE, jacklib.PortIsInput, 0)
 		if port == nil {
 			return fmt.Errorf("cannot register JACK port %s", name)
@@ -447,7 +447,11 @@ func vst3EventSlice(events []vst3host.MIDIEvent, offset, frames int) []vst3host.
 }
 
 // makeVST3PortPlan builds the JACK ports that reflect a VST3 plugin's
-// declared audio and event buses.
+// declared audio and event buses. When the bus list is available it is used
+// as the source of truth, so auxiliary audio inputs become sidechain_in_*
+// ports and the event buses decide the MIDI ports. The channel order stays
+// the flat VST3 bus order used by process. A plugin without buses falls back
+// to the channel totals.
 func makeVST3PortPlan(info *vst3host.Info) (portPlan, error) {
 	if info == nil {
 		return portPlan{}, errors.New("plugin information is missing")
@@ -461,6 +465,41 @@ func makeVST3PortPlan(info *vst3host.Info) (portPlan, error) {
 		audioOut: info.Outputs,
 		midiIn:   info.MIDIInputChannels > 0,
 		midiOut:  info.MIDIOutputChannels > 0,
+	}
+	if len(info.Buses) > 0 {
+		plan = portPlan{}
+		var sidechain []bool
+		for index, bus := range info.Buses {
+			if bus.Channels < 0 {
+				return portPlan{}, fmt.Errorf("bus %d has invalid channel count %d", index, bus.Channels)
+			}
+			switch bus.MediaType {
+			case vst3host.BusMediaAudio:
+				switch bus.Direction {
+				case vst3host.BusDirectionInput:
+					plan.audioIn += bus.Channels
+					for channel := 0; channel < bus.Channels; channel++ {
+						sidechain = append(sidechain, bus.IsSidechain())
+					}
+				case vst3host.BusDirectionOutput:
+					plan.audioOut += bus.Channels
+				default:
+					return portPlan{}, fmt.Errorf("bus %d has invalid direction %q", index, bus.Direction)
+				}
+			case vst3host.BusMediaEvent:
+				switch bus.Direction {
+				case vst3host.BusDirectionInput:
+					plan.midiIn = plan.midiIn || bus.Channels > 0
+				case vst3host.BusDirectionOutput:
+					plan.midiOut = plan.midiOut || bus.Channels > 0
+				default:
+					return portPlan{}, fmt.Errorf("bus %d has invalid direction %q", index, bus.Direction)
+				}
+			default:
+				return portPlan{}, fmt.Errorf("bus %d has invalid media type %q", index, bus.MediaType)
+			}
+		}
+		plan.audioInSidechain = sidechain
 	}
 	if plan.audioIn == 0 && plan.audioOut == 0 && !plan.midiIn && !plan.midiOut {
 		return portPlan{}, errors.New("plugin exposes no usable JACK ports")

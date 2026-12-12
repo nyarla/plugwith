@@ -60,7 +60,9 @@ reported by the plugin decides which ports are created:
   other          audio inputs/outputs the plugin declares
 
 For VST3 the audio and event buses declared by the component decide the
-ports. A component without audio buses or event buses gets no matching ports.
+ports. Auxiliary (sidechain) audio inputs get sidechain_in_* ports instead of
+audio_in_*. A component without audio buses or event buses gets no matching
+ports.
 
 For CLAP the audio-ports and note-ports extensions are used. Plugins without
 the audio-ports extension get no audio ports.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
@@ -47,6 +48,7 @@ func writeVST3Info(w io.Writer, info *vst3host.Info, short bool) {
 	row("Unique ID:", "%s", orDash(info.UniqueID))
 	row("Inputs / outputs:", "%d in / %d out", info.Inputs, info.Outputs)
 	row("MIDI inputs / outputs:", "%d / %d", info.MIDIInputChannels, info.MIDIOutputChannels)
+	row("Buses:", "%s", vst3BusSummary(info.Buses))
 	row("Parameters:", "%s", intPtrString(info.NumParams))
 	row("Programs:", "%s", intPtrString(info.NumPrograms))
 	row("Latency:", "%s", vst3LatencyString(info.LatencySamples))
@@ -63,6 +65,16 @@ func writeVST3Info(w io.Writer, info *vst3host.Info, short bool) {
 	if short {
 		tw.Flush()
 		return
+	}
+
+	if len(info.Buses) > 0 {
+		fmt.Fprintln(tw)
+		fmt.Fprintln(tw, "Buses:")
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n", "#", "Media", "Direction", "Type", "Channels", "Name")
+		for index, bus := range info.Buses {
+			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\t%d\t%s\n",
+				index, bus.MediaType, bus.Direction, bus.BusType, bus.Channels, orDash(bus.Name))
+		}
 	}
 
 	if len(info.Parameters) > 0 {
@@ -101,6 +113,53 @@ func probeVST3InProcess(path string, opts options) []probeResponse {
 		responses = append(responses, probeResponse{Path: path, Format: vst3host.Format, Error: err.Error()})
 	}
 	return responses
+}
+
+// vst3BusSummary returns a one-line count of the audio and event buses. It
+// keeps the short info output useful without listing every bus.
+func vst3BusSummary(buses []vst3host.Bus) string {
+	if len(buses) == 0 {
+		return "none"
+	}
+	counts := map[string]int{
+		"audio in":  0,
+		"audio out": 0,
+		"event in":  0,
+		"event out": 0,
+	}
+	for _, bus := range buses {
+		if bus.Channels <= 0 {
+			continue
+		}
+		var key string
+		switch bus.MediaType {
+		case vst3host.BusMediaAudio:
+			key = "audio "
+		case vst3host.BusMediaEvent:
+			key = "event "
+		default:
+			continue
+		}
+		switch bus.Direction {
+		case vst3host.BusDirectionInput:
+			key += "in"
+		case vst3host.BusDirectionOutput:
+			key += "out"
+		default:
+			continue
+		}
+		counts[key]++
+	}
+	var parts []string
+	for _, key := range []string{"audio in", "audio out", "event in", "event out"} {
+		if counts[key] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[key], key))
+		}
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ", ")
 }
 
 func vst3ParameterKind(p vst3host.Parameter) string {

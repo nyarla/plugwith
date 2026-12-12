@@ -68,10 +68,37 @@ func (d BusDirection) String() string {
 	}
 }
 
+// BusType identifies whether a bus is the main signal path or an auxiliary
+// bus. Auxiliary audio inputs are the sidechain inputs of the plugin; auxiliary
+// audio outputs are the additional outputs some instruments expose.
+type BusType int
+
+const (
+	// BusMain is the VST3 kMain bus type.
+	BusMain BusType = 0
+	// BusAux is the VST3 kAux bus type.
+	BusAux BusType = 1
+)
+
+// String returns a stable name for the bus type.
+func (t BusType) String() string {
+	switch t {
+	case BusMain:
+		return "main"
+	case BusAux:
+		return "aux"
+	default:
+		return "unknown"
+	}
+}
+
 // Bus describes one audio or event bus of an instance.
 type Bus struct {
 	MediaType MediaType
 	Direction BusDirection
+	// Type is the main/aux classification reported by
+	// IComponent::getBusInfo. Auxiliary audio inputs are sidechain inputs.
+	Type BusType
 	// Index is the index within the media type and direction, matching the
 	// index passed to IComponent::getBusInfo by the plugin.
 	Index    int
@@ -85,7 +112,11 @@ func (b Bus) String() string {
 	if name == "" {
 		name = "-"
 	}
-	return b.MediaType.String() + " " + b.Direction.String() + " " + name
+	text := b.MediaType.String() + " " + b.Direction.String()
+	if b.Type != BusMain {
+		text += " " + b.Type.String()
+	}
+	return text + " " + name
 }
 
 // cString returns a C string that must be freed with C.free.

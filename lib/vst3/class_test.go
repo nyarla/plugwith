@@ -104,6 +104,9 @@ func TestMediaTypeAndDirectionStrings(t *testing.T) {
 		{BusInput, "input"},
 		{BusOutput, "output"},
 		{BusDirection(9), "unknown"},
+		{BusMain, "main"},
+		{BusAux, "aux"},
+		{BusType(9), "unknown"},
 	}
 	for _, tc := range cases {
 		if got := tc.value.String(); got != tc.want {
@@ -115,6 +118,9 @@ func TestMediaTypeAndDirectionStrings(t *testing.T) {
 	}
 	if got := (Bus{MediaType: MediaEvent, Direction: BusOutput}).String(); got != "event output -" {
 		t.Errorf("empty Bus.String() = %q", got)
+	}
+	if got := (Bus{MediaType: MediaAudio, Direction: BusInput, Type: BusAux, Name: "Mono Side"}).String(); got != "audio input aux Mono Side" {
+		t.Errorf("aux Bus.String() = %q", got)
 	}
 }
 

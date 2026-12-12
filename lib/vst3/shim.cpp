@@ -1151,6 +1151,7 @@ struct BusLayout
 {
 	MediaType mediaType = kAudio;
 	BusDirection direction = kInput;
+	BusType type = kMain;
 	int32 index = 0;
 	int32 channels = 0;
 	std::string name;
@@ -1608,6 +1609,7 @@ public:
 				std::memset(&out, 0, sizeof(out));
 				out.media_type = bus.mediaType == kAudio ? 0 : 1;
 				out.direction = bus.direction == kInput ? 0 : 1;
+				out.bus_type = bus.type == kAux ? 1 : 0;
 				out.index = bus.index;
 				out.channels = bus.channels;
 				copyText(out.name, sizeof(out.name), bus.name);
@@ -2242,6 +2244,7 @@ private:
 			layout.index = index;
 			if (component_->getBusInfo(type, direction, index, info) == kResultOk)
 			{
+				layout.type = info.busType;
 				layout.channels = std::max<int32>(0, info.channelCount);
 				layout.name = utf16String(info.name);
 			}

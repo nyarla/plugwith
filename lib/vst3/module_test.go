@@ -157,18 +157,14 @@ func TestProbe(t *testing.T) {
 		t.Errorf("program names = %q", got)
 	}
 	wantBuses := []Bus{
-		{MediaType: MediaAudio, Direction: BusInput, Index: 0, Channels: 2, Name: "Stereo"},
-		{MediaType: MediaAudio, Direction: BusOutput, Index: 0, Channels: 2, Name: "Stereo"},
-		{MediaType: MediaEvent, Direction: BusInput, Index: 0, Channels: 1, Name: "MIDI"},
-		{MediaType: MediaEvent, Direction: BusOutput, Index: 0, Channels: 1, Name: "MIDI"},
+		{MediaType: MediaAudio, Direction: BusInput, Type: BusMain, Index: 0, Channels: 2, Name: "Stereo"},
+		{MediaType: MediaAudio, Direction: BusOutput, Type: BusMain, Index: 0, Channels: 2, Name: "Stereo"},
+		{MediaType: MediaEvent, Direction: BusInput, Type: BusMain, Index: 0, Channels: 1, Name: "MIDI"},
+		{MediaType: MediaEvent, Direction: BusOutput, Type: BusMain, Index: 0, Channels: 1, Name: "MIDI"},
 	}
 	for index := range wantBuses {
 		got := info.Buses[index]
-		if got.MediaType != wantBuses[index].MediaType ||
-			got.Direction != wantBuses[index].Direction ||
-			got.Index != wantBuses[index].Index ||
-			got.Channels != wantBuses[index].Channels ||
-			got.Name != wantBuses[index].Name {
+		if got != wantBuses[index] {
 			t.Errorf("Bus[%d] = %+v, want %+v", index, got, wantBuses[index])
 		}
 	}

@@ -326,11 +326,11 @@
 - [x] **V3-07** `format/vst3` に `OutputParameterChanges` を公開し、JACK / ラッパーへ伝える（新規）。`format/vst3.OutputParameterChanges` と `Hosted.TakeOutputParameterChanges` を追加し、VST2 ラッパーは `audioMasterAutomate`、VST3 ラッパーは `outputParameterChanges` へ転送する。JACK はパラメータホストを持たないため通知先がない。
 - [x] **V3-08** `format/vst3` に `ProcessContext` / transport を公開し、JACK transport から設定する（新規）。JACK の transport を `ProcessContext` へ変換して process 前に設定し、VST3 ラッパーは外側 VST3 ホストの `ProcessContext` を `Hosted.SetTimeInfo` へ転送する。
 - [x] **V3-09** `format/vst3.Instance` に program list / program 名 / current program / SetProgram を公開し、`Hosted` のプログラム API へ接続する（新規）。program change パラメータの unit と stepCount から index を求め、`SetProgram` は正規化値 `index / stepCount` を設定する。
-- [ ] **V3-10** `format/vst3` に bus 一覧を公開する。現状はチャンネル数の合計だけを保持する（新規）。
+- [x] **V3-10** `format/vst3` に bus 一覧を公開する。`Info.Buses` に audio / event bus の media type・direction・main / aux・channel 数・名前を追加し、JACK の `sidechain_in_*` と `plugwith info` へ反映した（新規）。
 - [ ] **X-12** `Probe` / `Open` のパスを絶対化し、`Info.Path` と state のパスを統一する。
 - [ ] **X-13** VST3 の `Info.Version` とラッパーの class ID をパス非依存にする。
 - [ ] **X-22** VST3 の `KeepModuleLoaded` / `KeepProbeAlive` を共通オプションにする。
-- [ ] **X-24** VST3 の state / output changes / context / program / bus のテストを追加する。state / output changes / context / program は実フィクスチャで検証済み。bus のテストが残る。
+- [ ] **X-24** VST3 の state / output changes / context / program / bus のテストを追加する。state / output changes / context / program / bus は実フィクスチャで検証済み。JACK の sidechain ポート計画と `pluginhost` の multibus 平坦化は単体テストで検証する。X-24 全体としては JACK 結合・X11・ラッパー越しの回帰テストが残る。
 
 #### 2.3.2 スタンドアロン CLI
 
@@ -577,11 +577,17 @@
 - 影響: VST2 / VST3 ラッパーから内部 VST3 の program list が見え、program change パラメータを持つプラグインは切り替えできる。CLI / JACK にはプログラム選択 UI を追加していない。
 - 検証: `lib/vst3` の program list unit ID と program change パラメータ、`format/vst3` の一覧・名前・current program・切り替え・program change パラメータなし・空 list・close 後・境界値、`runtime/pluginhost` の VST3 programs（program change あり / なし、空 list はラッパーから 0）、`runtime/vst2plugin` / `runtime/vst3plugin` の c-shared ラッパー経由の program list / 選択を実フィクスチャで確認する。Caster の独立検証で VST2 `effSetProgram` の value 渡しと空 list の `CurrentProgram` を修正し、最終的に合格。
 
-#### V3-10 VST3 の bus 一覧が `format` にない（Low / Medium）
+#### V3-10 VST3 の bus 一覧が `format` にない（Low / Medium・対応済み）
 
-- 根拠: `lib/vst3.Info.Buses` は audio / event bus を持つが、`format/vst3.Info` は `Inputs` / `Outputs` の合計だけを保持する。JACK も複数 bus を平坦化する。
-- 影響: マルチバス構成のプラグインで bus ごとの意味（sidechain、aux、event bus）が失われる。
-- 対応案: `format/vst3.Info` に `[]Bus` を追加し、少なくとも sidechain / event bus を JACK のポート計画へ反映する。ラッパーは 1 bus に平坦化する現状を仕様として明記する。
+- 根拠（V3-10 前）: `lib/vst3.Info.Buses` は audio / event bus を持つが、`format/vst3.Info` は `Inputs` / `Outputs` の合計だけを保持していた。JACK も複数 bus を平坦化し、`plugwith info` は bus ごとの情報を表示しなかった。
+- 対応:
+  - `lib/vst3.Bus` に `Type`（`BusMain` / `BusAux`）を追加し、C++ shim の `pwvst3_bus_info` に `bus_type` を追加した。`kAux` の audio 入力 bus が sidechain 入力になる。
+  - `format/vst3.Bus` と `format/vst3.Info.Buses` を追加した。media type・direction・bus type は probe 子プロセスの JSON 境界でも安定する文字列（`audio` / `event`、`input` / `output`、`main` / `aux`）で表す。`Bus.IsSidechain` は aux audio 入力を判定する。
+  - JACK の `makeVST3PortPlan` は `Info.Buses` がある場合、audio / event bus からチャンネル合計・MIDI port・sidechain チャンネルを求める。aux audio 入力チャンネルは `sidechain_in_*`、それ以外は従来どおり `audio_in_*` として登録する。チャンネル順はプラグインへ渡す bus 順のまま変えない。`Info.Buses` が空の場合は従来の `Inputs` / `Outputs` / MIDI チャンネル数へフォールバックする。
+  - `plugwith info` は `Buses:` に有効な bus（channel 数が 1 以上）の本数の要約を表示し、`-short` 以外では bus ごとの media type・direction・type・channel 数・名前を表で表示する。
+  - ラッパーは `Hosted` が bus 語彙を持たないため、従来どおり合計チャンネルの 1 bus へ平坦化する。sidechain / aux / 複数 event bus の区別が外側ホストに残らないことを README と `pluginhost.Description` のコメントに明記した。
+- 影響: `plugwith info` と JACK クライアントからマルチバス構成を確認でき、sidechain 入力を main 入力と区別して patchbay に表示できる。ラッパー経由では平坦化が仕様として残る。
+- 検証: `format/vst3` の `multibus` フィクスチャ（`PW_VST3_FIXTURE_MULTI_BUS=1`）で `Open` / `Probe` の bus 一覧、sidechain 判定、JSON 往復、bus 変換のコピーを確認する。`lib/vst3` で `BusType` と実フィクスチャの main / aux を確認する。`runtime/jack` で bus 一覧からの channel / MIDI / sidechain 計画、bus なしのフォールバック、不正 bus、`sidechain_in_*` の命名を確認する。`runtime/standalone` で要約・詳細表示と 0 チャンネル bus の除外を確認する。`runtime/pluginhost` で multibus 内部 VST3 が 3 in / 2 out の 1 bus に平坦化されることを確認する。
 
 #### V3-11 VST3 の `restartComponent` フラグが種類別に処理されない（Medium）
 
@@ -1131,7 +1137,7 @@ X-28 / X-29 は今回の調査で見付かった新しい問題だが、形式�
 2. **形式パリティの中核**
    - `X-27`（`Hosted` の拡張）
    - `V2-13`（VST2 latency / tail、対応済み）
-   - `V3-06`〜`V3-10`（VST3 state / output changes / context / programs / bus）
+   - `V3-06`〜`V3-10`（VST3 state / output changes / context / programs / bus、対応済み）
    - `CL-11`〜`CL-16`（CLAP state / latency / transport / double / requests / keep-loaded）
    - `V3-12`（VST3 ラッパーの ParamID）
 3. **形式判定・scan・設定・state の整合性**
