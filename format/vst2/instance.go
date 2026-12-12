@@ -143,23 +143,15 @@ func (i *Instance) inspect(abs string, opts Options) (*Info, error) {
 		info.UniqueID = uniqueIDString(hdr.UniqueID)
 		info.UniqueIDValue = hdr.UniqueID
 		info.Version = hdr.Version
-		latency := plugin.InitialDelay()
-		if latency < 0 {
-			latency = 0
-		}
-		tail := plugin.TailSize()
-		if tail < 0 {
-			tail = 0
-		}
-		latencySamples := uint32(latency)
-		tailSamples := uint32(tail)
-		if tail == 1 {
-			// VST2 uses 1 for an unknown/unbounded tail.
-			tailSamples = ^uint32(0)
-		}
+		latencySamples := normalizeLatencySamples(int(hdr.InitialDelay))
 		info.LatencySamples = &latencySamples
-		info.TailSamples = &tailSamples
 	}
+
+	// effGetTailSize is a dispatch query, not an AEffect field, so it can be
+	// answered even when the platform layout does not expose the header. Keep
+	// it outside the EffectHeader block for that reason.
+	tailSamples := normalizeTailSamples(plugin.TailSize())
+	info.TailSamples = &tailSamples
 
 	info.MIDIInputChannels = midiChannelCount(int64(in.dispatch(vst2.PlugGetNumMidiInputChannels, 0, 0, nil, 0)))
 	info.MIDIOutputChannels = midiChannelCount(int64(in.dispatch(vst2.PlugGetNumMidiOutputChannels, 0, 0, nil, 0)))

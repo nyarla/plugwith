@@ -3,6 +3,7 @@ package vst2
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 )
 
 func TestProbe(t *testing.T) {
+	t.Setenv("PW_TEST_OVERRIDE", "")
 	path := buildFixture(t)
 
 	info, err := Probe(path)
@@ -113,6 +115,67 @@ func TestProbe(t *testing.T) {
 				t.Errorf("capability %s Supported() mismatch", c.Name)
 			}
 		}
+	}
+}
+
+func TestProbeLatencyTailEdgeCases(t *testing.T) {
+	path := buildFixture(t)
+	tests := []struct {
+		name        string
+		latency     int
+		tail        int
+		wantLatency uint32
+		wantTail    uint32
+	}{
+		{"negative values", -5, -1, 0, 0},
+		{"no latency and tail", 0, 0, 0, 0},
+		{"unknown tail", 42, 1, 42, ^uint32(0)},
+		{"one sample latency", 1, 2, 1, 2},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("PW_TEST_OVERRIDE", "1")
+			t.Setenv("PW_TEST_BAD_MAGIC", "")
+			t.Setenv("PW_TEST_INITIAL_DELAY", strconv.Itoa(test.latency))
+			t.Setenv("PW_TEST_TAIL_SIZE", strconv.Itoa(test.tail))
+			info, err := Probe(path)
+			if err != nil {
+				t.Fatalf("Probe: %v", err)
+			}
+			if info.LatencySamples == nil {
+				t.Fatal("LatencySamples = nil")
+			}
+			if *info.LatencySamples != test.wantLatency {
+				t.Errorf("LatencySamples = %d, want %d", *info.LatencySamples, test.wantLatency)
+			}
+			if info.TailSamples == nil {
+				t.Fatal("TailSamples = nil")
+			}
+			if *info.TailSamples != test.wantTail {
+				t.Errorf("TailSamples = %d, want %d", *info.TailSamples, test.wantTail)
+			}
+		})
+	}
+}
+
+func TestProbeUnavailableHeaderKeepsTail(t *testing.T) {
+	path := buildFixture(t)
+	t.Setenv("PW_TEST_OVERRIDE", "1")
+	t.Setenv("PW_TEST_BAD_MAGIC", "1")
+	t.Setenv("PW_TEST_INITIAL_DELAY", "42")
+	t.Setenv("PW_TEST_TAIL_SIZE", "321")
+	info, err := Probe(path)
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if info.HeaderAvailable {
+		t.Error("HeaderAvailable = true, want false for a bad magic value")
+	}
+	if info.LatencySamples != nil {
+		t.Errorf("LatencySamples = %d, want nil without a readable header", *info.LatencySamples)
+	}
+	if info.TailSamples == nil || *info.TailSamples != 321 {
+		t.Errorf("TailSamples = %v, want 321 from effGetTailSize", info.TailSamples)
 	}
 }
 

@@ -96,6 +96,8 @@ func TestVST2AnswerString(t *testing.T) {
 }
 
 func TestWriteVST2Info(t *testing.T) {
+	latency := uint32(42)
+	tail := uint32(321)
 	info := &vst2host.Info{
 		Path:               "/tmp/gain.so",
 		PluginName:         "Gain",
@@ -124,6 +126,8 @@ func TestWriteVST2Info(t *testing.T) {
 		Capabilities:       []vst2host.Capability{{Name: "supportsDouble", Answer: 1}},
 		Parameters:         []vst2host.Parameter{{Index: 0, Name: "Gain", Value: 0.5, Display: "+0.50", Unit: "db"}},
 		Programs:           []string{"Init", "Loud"},
+		LatencySamples:     &latency,
+		TailSamples:        &tail,
 	}
 	var buf bytes.Buffer
 	writeVST2Info(&buf, info, false)
@@ -137,8 +141,8 @@ func TestWriteVST2Info(t *testing.T) {
 		"Inputs / outputs:", "2 in / 2 out",
 		"MIDI inputs / outputs:", "1 / 0",
 		"Precision:", "float32, float64",
-		"Latency:", "unknown",
-		"Tail:", "unknown",
+		"Latency:", "42 samples",
+		"Tail:", "321 samples",
 		"Capabilities:",
 		"Parameters:",
 		"Programs:",
@@ -152,6 +156,42 @@ func TestWriteVST2Info(t *testing.T) {
 	writeVST2Info(&buf, info, true)
 	if strings.Contains(buf.String(), "\nCapabilities:") || strings.Contains(buf.String(), "\nParameters:\n") {
 		t.Errorf("short output contains the long sections:\n%s", buf.String())
+	}
+}
+
+func TestWriteVST2InfoUnknownLatencyTail(t *testing.T) {
+	info := &vst2host.Info{
+		Path:            "/tmp/gain.so",
+		PluginName:      "Gain",
+		HeaderAvailable: true,
+	}
+	var buf bytes.Buffer
+	writeVST2Info(&buf, info, false)
+	out := buf.String()
+	for _, want := range []string{"Latency:", "Tail:", "unknown"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestWriteVST2InfoInfiniteTail(t *testing.T) {
+	latency := uint32(0)
+	tail := ^uint32(0)
+	info := &vst2host.Info{
+		Path:            "/tmp/gain.so",
+		PluginName:      "Gain",
+		HeaderAvailable: true,
+		LatencySamples:  &latency,
+		TailSamples:     &tail,
+	}
+	var buf bytes.Buffer
+	writeVST2Info(&buf, info, false)
+	out := buf.String()
+	for _, want := range []string{"Latency:", "none", "Tail:", "infinite"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output does not contain %q:\n%s", want, out)
+		}
 	}
 }
 

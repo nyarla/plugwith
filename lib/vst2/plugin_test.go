@@ -42,6 +42,7 @@ const (
 )
 
 func TestPluginLifecycleAndMetadata(t *testing.T) {
+	t.Setenv("PW_TEST_OVERRIDE", "")
 	_, p := openFixture(t)
 
 	if got := p.NumParams(); got != 2 {

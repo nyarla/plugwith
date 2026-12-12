@@ -3,6 +3,7 @@ package vst2plugin
 import (
 	"io"
 	"log"
+	"strconv"
 	"testing"
 	"unsafe"
 
@@ -198,6 +199,34 @@ func TestGetTailSizeUsesInnerTail(t *testing.T) {
 			}
 			if got := plugin.dispatch(opGetTailSize, 0, 0, nil, 0); got != test.want {
 				t.Errorf("effGetTailSize = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestClampInitialDelay(t *testing.T) {
+	type testCase struct {
+		name    string
+		samples int
+		ok      bool
+		want    int32
+	}
+	tests := []testCase{
+		{"finite", 42, true, 42},
+		{"no latency", 0, true, 0},
+		{"unknown", 0, false, 0},
+		{"negative", -1, true, 0},
+		{"max int32", 1<<31 - 1, true, 1<<31 - 1},
+	}
+	if strconv.IntSize == 64 {
+		aboveMax64 := int64(1) << 31
+		aboveMax := int(aboveMax64)
+		tests = append(tests, testCase{"above max int32", aboveMax, true, 1<<31 - 1})
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := int32(clampInitialDelay(test.samples, test.ok)); got != test.want {
+				t.Errorf("clampInitialDelay(%d, %v) = %d, want %d", test.samples, test.ok, got, test.want)
 			}
 		})
 	}

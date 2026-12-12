@@ -305,7 +305,7 @@ func (a *clapHosted) Latency() (int, bool) {
 	if a == nil || a.inst == nil || a.inst.Info == nil || a.inst.Info.LatencySamples == nil {
 		return 0, false
 	}
-	return int(*a.inst.Info.LatencySamples), true
+	return samplesToInt(*a.inst.Info.LatencySamples), true
 }
 
 func (a *clapHosted) Tail() (int, bool) {
@@ -316,7 +316,7 @@ func (a *clapHosted) Tail() (int, bool) {
 	if value == ^uint32(0) {
 		return InfiniteTail, true
 	}
-	return int(value), true
+	return samplesToInt(value), true
 }
 
 func (a *clapHosted) SetTimeInfo(info *vst2.TimeInfo) {

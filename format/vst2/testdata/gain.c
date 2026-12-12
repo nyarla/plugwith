@@ -9,7 +9,18 @@
  *   cc -shared -fPIC -o gain.so gain.c
  */
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* Test-only overrides are ignored unless PW_TEST_OVERRIDE=1. This keeps an
+ * exported PW_TEST_* value in a developer shell from changing the defaults
+ * that the existing tests rely on. */
+static const char *testOverride(const char *name) {
+	const char *enabled = getenv("PW_TEST_OVERRIDE");
+	if (enabled == NULL || strcmp(enabled, "1") != 0)
+		return NULL;
+	return getenv(name);
+}
 
 typedef struct CPlugin CPlugin;
 
@@ -176,8 +187,14 @@ static int64_t dispatch(CPlugin *plugin, int32_t opcode, int32_t index,
 		return 1;
 	case effGetVendorVersion:
 		return 1234;
-	case effGetTailSize:
+	case effGetTailSize: {
+		/* PW_TEST_TAIL_SIZE lets tests exercise 0, 1 (unknown) and
+		 * negative tail answers with the same fixture. */
+		const char *tail = testOverride("PW_TEST_TAIL_SIZE");
+		if (tail != NULL)
+			return (int64_t)atoi(tail);
 		return 321;
+	}
 	case effCanDo:
 		if (strcmp(ptr, "supportsDouble") == 0)
 			return 1;
@@ -246,6 +263,14 @@ static CPlugin plugin = {
 
 CPlugin *VSTPluginMain(HostCallback host) {
 	(void)host;
+	/* PW_TEST_INITIAL_DELAY lets tests exercise invalid and zero
+	 * AEffect.InitialDelay values with the same fixture. */
+	const char *delay = testOverride("PW_TEST_INITIAL_DELAY");
+	plugin.initialDelay = delay != NULL ? (int32_t)atoi(delay) : 42;
+	plugin.magic = 0x56737450;
+	const char *badMagic = testOverride("PW_TEST_BAD_MAGIC");
+	if (badMagic != NULL && strcmp(badMagic, "1") == 0)
+		plugin.magic = 0x12345678;
 	parameterValues[0] = 0.5f;
 	parameterValues[1] = 1.0f;
 	currentProgram = 0;

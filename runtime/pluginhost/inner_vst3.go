@@ -292,7 +292,7 @@ func (a *vst3Hosted) Latency() (int, bool) {
 	if a == nil || a.info.LatencySamples == nil {
 		return 0, false
 	}
-	return int(*a.info.LatencySamples), true
+	return samplesToInt(*a.info.LatencySamples), true
 }
 
 func (a *vst3Hosted) Tail() (int, bool) {
@@ -305,7 +305,7 @@ func (a *vst3Hosted) Tail() (int, bool) {
 		// ordinary finite path below.
 		return InfiniteTail, true
 	}
-	return int(value), true
+	return samplesToInt(value), true
 }
 
 func (a *vst3Hosted) SetTimeInfo(info *vst2.TimeInfo) {

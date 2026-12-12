@@ -38,6 +38,15 @@ type Host struct {
 	SampleRate signal.Frequency
 	// BufferSize is returned for HostGetBufferSize.
 	BufferSize int
+	// InputLatency and OutputLatency are returned for
+	// HostGetInputLatency and HostGetOutputLatency. They describe the
+	// host's own processing delay before / after the plugin, in samples.
+	// They are not the plugin's AEffect.InitialDelay: the plugin reports
+	// its own latency through the AEffect header. The zero value is the
+	// correct answer for a standalone host with no upstream or downstream
+	// chain.
+	InputLatency  int
+	OutputLatency int
 	// ProcessLevel is returned for HostGetCurrentProcessLevel. It should
 	// be ProcessLevelRealtime while processing audio and
 	// ProcessLevelUser otherwise.
@@ -120,6 +129,16 @@ func (h *Host) Callback() vst2.HostCallbackFunc {
 				return DefaultBufferSize
 			}
 			return int64(h.BufferSize)
+		case vst2.HostGetInputLatency:
+			if h.InputLatency < 0 {
+				return 0
+			}
+			return int64(h.InputLatency)
+		case vst2.HostGetOutputLatency:
+			if h.OutputLatency < 0 {
+				return 0
+			}
+			return int64(h.OutputLatency)
 		case vst2.HostGetCurrentProcessLevel:
 			return int64(h.ProcessLevel)
 		case vst2.HostGetAutomationState:

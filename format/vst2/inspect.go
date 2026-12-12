@@ -105,9 +105,10 @@ type Info struct {
 	DoubleProcessing   bool                `json:"doubleProcessing"`
 	// LatencySamples and TailSamples come from AEffect.InitialDelay and
 	// effGetTailSize. A pointer to zero means "no latency/tail"; nil means
-	// the value could not be read. TailSamples uses ^uint32(0) for the VST2
-	// "unknown/unbounded" answer 1, matching VST3 kInfiniteTail and CLAP
-	// UINT32_MAX.
+	// the value could not be read. Latency is nil when the AEffect header is
+	// unavailable; TailSamples is filled from the dispatch result even then.
+	// TailSamples uses ^uint32(0) for the VST2 "unknown/unbounded" answer 1,
+	// matching VST3 kInfiniteTail and CLAP UINT32_MAX.
 	LatencySamples *uint32 `json:"latencySamples,omitempty"`
 	TailSamples    *uint32 `json:"tailSamples,omitempty"`
 

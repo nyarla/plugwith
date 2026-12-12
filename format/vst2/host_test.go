@@ -81,6 +81,12 @@ func TestHostCallbackDefaults(t *testing.T) {
 	if got := cb(vst2.HostGetBufferSize, 0, 0, nil, 0); got != int64(DefaultBufferSize) {
 		t.Errorf("buffer size = %d", got)
 	}
+	if got := cb(vst2.HostGetInputLatency, 0, 0, nil, 0); got != 0 {
+		t.Errorf("input latency = %d, want 0", got)
+	}
+	if got := cb(vst2.HostGetOutputLatency, 0, 0, nil, 0); got != 0 {
+		t.Errorf("output latency = %d, want 0", got)
+	}
 	if got := cb(vst2.HostGetCurrentProcessLevel, 0, 0, nil, 0); got != 0 {
 		t.Errorf("process level = %d", got)
 	}
@@ -105,11 +111,27 @@ func TestHostCallbackDefaults(t *testing.T) {
 	h.SampleRate = 48000
 	h.BufferSize = 1024
 	h.ProcessLevel = vst2.ProcessLevelUser
+	h.InputLatency = 128
+	h.OutputLatency = 256
 	if got := cb(vst2.HostGetSampleRate, 0, 0, nil, 0); got != 48000 {
 		t.Errorf("sample rate = %d", got)
 	}
 	if got := cb(vst2.HostGetBufferSize, 0, 0, nil, 0); got != 1024 {
 		t.Errorf("buffer size = %d", got)
+	}
+	if got := cb(vst2.HostGetInputLatency, 0, 0, nil, 0); got != 128 {
+		t.Errorf("input latency = %d, want 128", got)
+	}
+	if got := cb(vst2.HostGetOutputLatency, 0, 0, nil, 0); got != 256 {
+		t.Errorf("output latency = %d, want 256", got)
+	}
+	h.InputLatency = -1
+	h.OutputLatency = -1
+	if got := cb(vst2.HostGetInputLatency, 0, 0, nil, 0); got != 0 {
+		t.Errorf("negative input latency = %d, want 0", got)
+	}
+	if got := cb(vst2.HostGetOutputLatency, 0, 0, nil, 0); got != 0 {
+		t.Errorf("negative output latency = %d, want 0", got)
 	}
 	if got := cb(vst2.HostGetCurrentProcessLevel, 0, 0, nil, 0); got != int64(vst2.ProcessLevelUser) {
 		t.Errorf("process level = %d", got)
