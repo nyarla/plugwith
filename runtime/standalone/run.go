@@ -47,9 +47,9 @@ Options for info and scan:
   -timeout <dur>     give up on a plugin after this duration (default 30s)
                      0 disables the timeout
 
-CLAP plugins are recognized by their .clap extension and VST3 plugins by
-their .vst3 bundle or GetPluginFactory entry point. Scanning directories for
-CLAP and VST3 plugins is not implemented yet.
+The format is detected from the .clap / .vst3 extension, or from the
+VST2 / CLAP / VST3 entry points in that order for other paths. Scanning
+directories for CLAP and VST3 plugins is not implemented yet.
 
 Every plugin is inspected in a separate process, so a plugin that crashes
 or hangs is reported as an error instead of taking plugwith down.
@@ -206,12 +206,10 @@ func runScan(args []string) error {
 			results = append(results, vst2host.Result{Path: path, Err: err})
 			continue
 		}
-		if infos[0].VST2 == nil {
+		if infos[0].VST2 == nil && infos[0].CLAP != nil {
 			// Directory scanning only looks for VST2 plugins for now.
-			if isCLAPPath(path) {
-				results = append(results, vst2host.Result{Path: path, Err: errors.New("CLAP scanning is not implemented yet")})
-				continue
-			}
+			results = append(results, vst2host.Result{Path: path, Err: errors.New("CLAP scanning is not implemented yet")})
+			continue
 		}
 		for _, info := range infos {
 			if info.VST2 == nil {

@@ -13,13 +13,9 @@ func ModulePath(path string) (string, error) {
 	return core.ModulePath(path)
 }
 
-// LooksLikeVST3 reports whether path appears to be a VST3 plugin. It is used
-// by the CLI to tell VST3 from VST2 when the extension alone is not enough (a
-// VST3 module inside a bundle is an ordinary .so).
-//
-// A directory is accepted when it has the .vst3 extension or actually
-// contains a loadable module with the GetPluginFactory entry point, not merely
-// because it is a directory.
+// LooksLikeVST3 reports whether path appears to be a VST3 plugin. It is a
+// boolean helper for callers that do not need the reason. format.Detect is the
+// canonical detector used by the CLI, JACK and the wrappers.
 func LooksLikeVST3(path string) bool {
 	return core.LooksLikeVST3(path)
 }

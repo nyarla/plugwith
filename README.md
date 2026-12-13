@@ -172,7 +172,7 @@ Features:               audio-effect, stereo
 VST2 / VST3 / CLAP プラグインを読み込み、そのプラグインを JACK クライアント
 として公開します。形式はファイルから自動判定します（`.clap` / `.vst3`
 拡張子、または `VSTPluginMain` / `clap_entry` / `GetPluginFactory` シンボルの
-有無）。
+有無）。拡張子のないパスは VST2 → CLAP → VST3 の順に調べます。
 
 ```console
 $ plugwith-jack-client /usr/lib/vst/gain.so
@@ -549,6 +549,7 @@ gui/x11/                  X11 ウィンドウと VST2 / VST3 / CLAP エディタ
 lib/vst2/                VST2 ホスト側ライブラリ（ローダ、AEffect、ホストコールバック）
 lib/vst3/                VST3 ホスト側ライブラリ（C++ shim、ローダ、インスタンス、X11 editor）
 lib/clap/                CLAP ホスト側ライブラリ（C shim、ローダ、インスタンス、params/state/gui）
+format/                  全 runtime 共通のプラグイン形式判定（format.Detect）
 format/vst2/             lib/vst2 を使う VST2 ホスト側アダプタ
 format/vst3/             lib/vst3 を使う VST3 ホスト側アダプタ（CLI 用の Info / Parameter）
 format/clap/             lib/clap を使う CLAP ホスト側アダプタ（情報表示・音声処理・GUI ホスト）
@@ -569,7 +570,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 
 `runtime/jack` パッケージ:
 
-- `Main` / `Run` — JACK クライアントの起動、形式判定、ポート構成を実装する。
+- `Main` / `Run` — JACK クライアントの起動、形式判定（`format.Detect`）、
+  ポート構成を実装する。
 - `runVST2Client` / `runVST3Client` / `runCLAPClient` — 形式ごとの音声処理と
   MIDI 変換。VST2 / VST3 / CLAP の抽象化は未実施で、実装を並置している。
   X11 エディタは VST2 / VST3 / CLAP が `gui/x11` を利用する。
@@ -578,8 +580,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 
 - `Hosted` — VST2 / VST3 / CLAP の内部プラグインを同じ操作で扱う抽象。
   `inner_vst2.go` / `inner_vst3.go` / `inner_clap.go` が各形式を実装する。
-- `Open` — 形式判定、内部プラグインの読み込み、`Describe` による
-  ファクトリ表示用の情報収集。
+- `Open` — 形式判定（`format.Detect`）、内部プラグインの読み込み、
+  `Describe` によるファクトリ表示用の情報収集。
 - `mainThreadHosted` — 内部 VST3 / CLAP の非オーディオ呼び出しを、
   `runtime.LockOSThread` したプロセス共有のメインスレッドへ
   ディスパッチする。`ProcessFloat` / `ProcessDouble` は呼び出し元の
@@ -620,6 +622,13 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 
 - `Kind` — VST2 のカテゴリとフラグ、CLAP の features から決める
   プラグイン種別の共通語彙。
+
+`format` パッケージ:
+
+- `Detect` — パスの形式を VST2 / VST3 / CLAP から 1 つ選び、判定根拠
+  （拡張子・VST3 バンドル・ELF エントリポイント）を `Result` で返す。
+  `.clap` / `.vst3` 拡張子を優先し、それ以外は VST2 → CLAP → VST3 の
+  順に調べる。standalone / JACK / ラッパーはすべてこの関数を使う。
 
 `format/vst2` パッケージ:
 

@@ -16,17 +16,13 @@
 package pluginhost
 
 import (
-	"fmt"
 	"hash/fnv"
 	"log"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"unsafe"
 
-	"github.com/nyarla/plugwith/format/clap"
-	vst2host "github.com/nyarla/plugwith/format/vst2"
-	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/format"
 	"github.com/nyarla/plugwith/host"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
@@ -244,14 +240,14 @@ func Open(cfg Config, opts OpenOptions) (Hosted, error) {
 	if strings.TrimSpace(cfg.Plugin) == "" {
 		return NewNull(""), nil
 	}
-	format, err := detectFormat(cfg.Plugin)
+	detected, err := format.Detect(cfg.Plugin)
 	if err != nil {
 		return nil, err
 	}
-	switch format {
-	case formatCLAP:
+	switch detected.Format {
+	case format.CLAP:
 		return openCLAPHosted(cfg.Plugin, cfg.PluginID, opts)
-	case formatVST3:
+	case format.VST3:
 		return openVST3Hosted(cfg.Plugin, cfg.PluginID, opts)
 	default:
 		return openVST2Hosted(cfg.Plugin, opts)
@@ -271,45 +267,6 @@ func OpenVST3(path, pluginID string, opts OpenOptions) (Hosted, error) {
 // OpenCLAP opens a CLAP plugin without running format detection.
 func OpenCLAP(path, pluginID string, opts OpenOptions) (Hosted, error) {
 	return openCLAPHosted(path, pluginID, opts)
-}
-
-type hostedFormat int
-
-const (
-	formatVST2 hostedFormat = iota
-	formatVST3
-	formatCLAP
-)
-
-// detectFormat mirrors runtime/jack: extensions are authoritative, and other
-// files are checked for the VST2, CLAP and VST3 entry points in that order.
-func detectFormat(path string) (hostedFormat, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext == ".clap" {
-		if err := clap.Preflight(path); err != nil {
-			return 0, fmt.Errorf("CLAP plugin: %w", err)
-		}
-		return formatCLAP, nil
-	}
-	if ext == ".vst3" {
-		if err := vst3host.Preflight(path); err != nil {
-			return 0, fmt.Errorf("VST3 plugin: %w", err)
-		}
-		return formatVST3, nil
-	}
-	vst2Err := vst2host.Preflight(path)
-	if vst2Err == nil {
-		return formatVST2, nil
-	}
-	clapErr := clap.Preflight(path)
-	if clapErr == nil {
-		return formatCLAP, nil
-	}
-	vst3Err := vst3host.Preflight(path)
-	if vst3Err == nil {
-		return formatVST3, nil
-	}
-	return 0, fmt.Errorf("not a VST2, VST3 or CLAP plugin: %v; %v; %v", vst2Err, clapErr, vst3Err)
 }
 
 // ApplyConfig applies the wrapper's name/vendor/product overrides.
