@@ -13,6 +13,7 @@ import (
 
 type outputChangeHosted struct {
 	pluginhost.Hosted
+	infos    []pluginhost.ParamInfo
 	changes  []pluginhost.ParamChange
 	process  error
 	taken    int
@@ -20,6 +21,13 @@ type outputChangeHosted struct {
 }
 
 func (h *outputChangeHosted) NumParams() int { return 4 }
+
+func (h *outputChangeHosted) ParamInfo(index int) pluginhost.ParamInfo {
+	if index < 0 || index >= len(h.infos) {
+		return pluginhost.ParamInfo{}
+	}
+	return h.infos[index]
+}
 
 func (h *outputChangeHosted) ProcessFloat(int, [][]float32, [][]float32, []pluginhost.MIDIEvent) ([]pluginhost.MIDIEvent, error) {
 	return nil, h.process
@@ -157,5 +165,25 @@ func TestBridgeForwardsVST3ProcessContext(t *testing.T) {
 	bridge.setTransportContext(nil)
 	if host.timeInfo != nil {
 		t.Errorf("cleared transport = %+v, want nil", host.timeInfo)
+	}
+}
+
+func TestOutputParameterChangesUseStableParamIDs(t *testing.T) {
+	host := &outputChangeHosted{
+		infos: []pluginhost.ParamInfo{{ID: 100}, {ID: 101}, {ID: 102}, {ID: 103}},
+		changes: []pluginhost.ParamChange{
+			{Index: 2, ID: 102, Frame: 3, Value: 0.5},
+		},
+	}
+	bridge := newOutputChangeBridge(host)
+	bridge.mu.Lock()
+	if !bridge.processFloatLocked(64, nil, nil, nil) {
+		bridge.mu.Unlock()
+		t.Fatal("processFloatLocked failed")
+	}
+	paramID, ok := outputParameterIDAtLocked(bridge, 0)
+	bridge.mu.Unlock()
+	if !ok || paramID != 102 {
+		t.Fatalf("output parameter ID = %d/%v, want 102/true", paramID, ok)
 	}
 }

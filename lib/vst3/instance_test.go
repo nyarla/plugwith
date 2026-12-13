@@ -414,3 +414,24 @@ func TestActivateRejectsNonFiniteRate(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshLatencyTail(t *testing.T) {
+	instance := openFixtureInstance(t)
+	if err := instance.Activate(48000, 64, SampleFloat32); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PW_VST3_FIXTURE_LATENCY", "42")
+	latency, tail := instance.RefreshLatencyTail()
+	if latency != 42 {
+		t.Fatalf("RefreshLatencyTail latency = %d, want 42", latency)
+	}
+	if tail != instance.Info().TailSamples {
+		t.Errorf("RefreshLatencyTail tail = %d, Info tail = %d", tail, instance.Info().TailSamples)
+	}
+	if instance.Info().LatencySamples != 42 {
+		t.Errorf("Info.LatencySamples = %d, want 42", instance.Info().LatencySamples)
+	}
+	// The controller has no IMidiMapping; the call still has to refresh the
+	// cached null mapping without crashing.
+	instance.RefreshMidiMapping()
+}

@@ -69,6 +69,39 @@ func (i *Instance) RefreshInfo() Info {
 	return copyInfo(i.info)
 }
 
+// RefreshLatencyTail re-reads getLatencySamples and getTailSamples. Unlike
+// RefreshInfo it works while the instance is active, which is what a
+// kLatencyChanged restart request needs.
+func (i *Instance) RefreshLatencyTail() (latency, tail uint32) {
+	if i == nil {
+		return 0, 0
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.closed || i.ptr == nil {
+		return 0, 0
+	}
+	C.pwvst3_instance_refresh_latency_tail(i.ptr)
+	i.info.LatencySamples = uint32(C.pwvst3_instance_latency_samples(i.ptr))
+	i.info.TailSamples = uint32(C.pwvst3_instance_tail_samples(i.ptr))
+	return i.info.LatencySamples, i.info.TailSamples
+}
+
+// RefreshMidiMapping re-queries the controller's IMidiMapping interface after
+// a kMidiCCAssignmentChanged restart request. The shim uses the mapping to
+// turn incoming MIDI CC events into parameter changes.
+func (i *Instance) RefreshMidiMapping() {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.closed || i.ptr == nil {
+		return
+	}
+	C.pwvst3_instance_refresh_midi_mapping(i.ptr)
+}
+
 // Path returns the bundle or module path passed to Open.
 func (i *Instance) Path() string {
 	if i == nil {

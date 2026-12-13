@@ -391,7 +391,7 @@ func TestSetStateRejectionKeepsTheRunningPlugin(t *testing.T) {
 func TestSetStateRejectedWhenClosed(t *testing.T) {
 	host := newStateTestHosted(1)
 	b, _ := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
-	b.closed = true
+	b.closed.Store(true)
 
 	if b.SetState(vst3StateFor(t, config{Plugin: "/opt/plugins/one.vst3"}, []stateParam{{Index: 0, Value: 0.5}}, nil)) {
 		t.Fatal("SetState accepted a state on a closed bridge")
@@ -423,17 +423,26 @@ func TestSetStateNeverLoadsFromState(t *testing.T) {
 		t.Errorf("log = %q, want a refusal", logs.String())
 	}
 
-	// A matching state is allowed to fall back to the configured plugin,
-	// which is missing here, so the bridge ends up with its pass-through
-	// instance instead of the path named by the state.
-	if !b.SetState(vst3StateFor(t, config{Plugin: configured}, []stateParam{{Index: 0, Value: 0.5}}, nil)) {
-		t.Fatalf("SetState rejected a state for the configured plugin: %q", logs.String())
+	// A matching state may initialize the configured plugin, which is missing
+	// here. The wrapper keeps a pass-through instance for safety, but the
+	// load failure must be reported instead of claiming the state was restored
+	// (V3-05).
+	logs.Reset()
+	if b.SetState(vst3StateFor(t, config{Plugin: configured}, []stateParam{{Index: 0, Value: 0.5}}, nil)) {
+		t.Fatal("SetState reported success after the configured inner plugin failed to load")
 	}
 	if b.host == nil {
 		t.Fatal("SetState did not initialize the configured plugin")
 	}
 	if name := b.host.Describe().Name; !strings.Contains(name, "load failed") {
 		t.Errorf("hosted plugin = %q, want the pass-through instance", name)
+	}
+	message := logs.String()
+	if !strings.Contains(message, "cannot restore wrapper state") {
+		t.Errorf("log = %q, want the load failure", message)
+	}
+	if strings.Contains(message, foreign) {
+		t.Errorf("log = %q, want no attempt to open the foreign path", message)
 	}
 }
 
@@ -549,5 +558,69 @@ func TestSetStatePrefersCompleteStateAndFallsBack(t *testing.T) {
 	}
 	if len(base.chunks) != 1 || !bytes.Equal(base.chunks[0], []byte("complete-state")) {
 		t.Errorf("legacy fallback = %+v, want the inner chunk", base.chunks)
+	}
+}
+
+func TestSetStateRestoresParametersByStableID(t *testing.T) {
+	host := newStateTestHosted(3)
+	b, logs := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
+	ok := b.SetState(vst3StateFor(t, config{Plugin: "/opt/plugins/one.vst3"}, []stateParam{
+		// The ID wins over the recorded index (X-15).
+		{ID: 102, Index: 0, Value: 0.5},
+		// An unknown ID falls back to the index.
+		{ID: 999, Index: 1, Value: 0.25},
+		// VST2 parameters have no ID and are restored by index.
+		{Index: 0, Value: 0.75},
+	}, nil))
+	if !ok {
+		t.Fatalf("SetState rejected the state: %s", logs.String())
+	}
+	if got := host.params[2]; got != 0.5 {
+		t.Errorf("parameter 2 = %v, want the value restored by ID (0.5)", got)
+	}
+	if got := host.params[1]; got != 0.25 {
+		t.Errorf("parameter 1 = %v, want the index fallback (0.25)", got)
+	}
+	if got := host.params[0]; got != 0.75 {
+		t.Errorf("parameter 0 = %v, want the index restore (0.75)", got)
+	}
+	if output := logs.String(); output != "" {
+		t.Errorf("SetState logged %q, want no message", output)
+	}
+}
+
+func TestSetStateFallsBackToIndexForDuplicateIDs(t *testing.T) {
+	host := newStateTestHosted(3)
+	host.infos[0].ID = 100
+	host.infos[1].ID = 100
+	b, logs := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
+	ok := b.SetState(vst3StateFor(t, config{Plugin: "/opt/plugins/one.vst3"}, []stateParam{
+		{ID: 100, Index: 2, Value: 0.5},
+	}, nil))
+	if !ok {
+		t.Fatalf("SetState rejected the state: %s", logs.String())
+	}
+	if got := host.params[2]; got != 0.5 {
+		t.Errorf("parameter 2 = %v, want the index fallback (0.5)", got)
+	}
+	if got := host.params[0]; got != 0.1 {
+		t.Errorf("parameter 0 = %v, want the unchanged 0.1 for an ambiguous ID", got)
+	}
+}
+
+func TestSetStateSkipsOutOfRangeParameterIndexes(t *testing.T) {
+	host := newStateTestHosted(2)
+	b, logs := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
+	ok := b.SetState(vst3StateFor(t, config{Plugin: "/opt/plugins/one.vst3"}, []stateParam{
+		{Index: 0xFFFFFFFF, Value: 0.5},
+	}, nil))
+	if !ok {
+		t.Fatalf("SetState rejected the state: %s", logs.String())
+	}
+	if got := host.params[0]; got != 0.1 {
+		t.Errorf("parameter 0 = %v, want the unchanged 0.1", got)
+	}
+	if got := host.params[1]; got != 0.2 {
+		t.Errorf("parameter 1 = %v, want the unchanged 0.2", got)
 	}
 }

@@ -51,6 +51,17 @@ bool sameIID(const TUID a, const TUID b)
 	return FUnknownPrivate::iidEqual(a, b);
 }
 
+// envInt returns the integer value of an environment variable, or fallback
+// when the variable is unset or empty. Tests use it to make one call change
+// its answer between two host requests without rebuilding the fixture.
+int32 envInt(const char* name, int32 fallback)
+{
+	const char* value = std::getenv(name);
+	if (value == nullptr || value[0] == 0)
+		return fallback;
+	return static_cast<int32>(std::strtol(value, nullptr, 0));
+}
+
 class RefCounted
 {
 public:
@@ -185,7 +196,7 @@ public:
 		bus.busType = kMain;
 		if (type == kAudio)
 		{
-			bus.channelCount = 2;
+			bus.channelCount = static_cast<int32>(envInt("PW_VST3_FIXTURE_IO_CHANNELS", 2));
 			setString(bus.name, "Stereo");
 			return kResultOk;
 		}
@@ -269,7 +280,10 @@ public:
 #endif
 	}
 
-	uint32 PLUGIN_API getLatencySamples() override { return 7; }
+	uint32 PLUGIN_API getLatencySamples() override
+	{
+		return static_cast<uint32>(envInt("PW_VST3_FIXTURE_LATENCY", 7));
+	}
 	tresult PLUGIN_API setupProcessing(ProcessSetup&) override
 	{
 		if (std::getenv("PW_VST3_FIXTURE_FAIL_SETUP") != nullptr)
@@ -672,7 +686,8 @@ public:
 		if (index == 2)
 		{
 			info.id = 2;
-			setString(info.title, "Trigger");
+			const char* title = std::getenv("PW_VST3_FIXTURE_PARAM_TITLE");
+			setString(info.title, title != nullptr && title[0] != 0 ? title : "Trigger");
 			setString(info.shortTitle, "Trig");
 			info.stepCount = 1;
 			info.defaultNormalizedValue = 0.0;
@@ -767,7 +782,7 @@ public:
 		if (id == 2 && value >= 0.5 && handler_ != nullptr)
 		{
 			handler_->performEdit(0, 0.25);
-			handler_->restartComponent(kParamValuesChanged);
+			handler_->restartComponent(envInt("PW_VST3_FIXTURE_RESTART_FLAGS", kParamValuesChanged));
 		}
 		if (std::getenv("PW_VST3_FIXTURE_PARAM_FALSE") != nullptr)
 			return kResultFalse;

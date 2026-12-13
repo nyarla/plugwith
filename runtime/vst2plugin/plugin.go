@@ -178,12 +178,6 @@ func clampInitialDelay(samples int, ok bool) C.int32_t {
 	return C.int32_t(samples)
 }
 
-func (p *Plugin) debugf(format string, args ...any) {
-	if p.debug {
-		p.logger.Printf(format, args...)
-	}
-}
-
 func (p *Plugin) reportError(format string, args ...any) {
 	p.errorMu.Lock()
 	defer p.errorMu.Unlock()
@@ -260,6 +254,9 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 		return 0
 	case opEditIdle:
 		p.host.EditorIdle()
+		// The inner plugin may have reported a parameter rescan (CL-19).
+		// Refresh the AEffect counts so the outer host re-reads them.
+		p.writeEffect()
 		return 0
 	case opGetChunk:
 		return p.getChunk(index > 0, ptr)
@@ -323,6 +320,7 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 		return 1
 	case opIdle:
 		p.host.EditorIdle()
+		p.writeEffect()
 		return 0
 	case opGetParameterProperties:
 		if index < 0 || int(index) >= p.host.NumParams() {
@@ -503,10 +501,7 @@ func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
 	if ptr == nil {
 		return 0
 	}
-	state := wrapperState{
-		Config:   p.cfg,
-		HasInner: true,
-	}
+	state := wrapperState{Config: p.cfg}
 	if p.host.CanSaveState() {
 		if data, err := p.host.State(); err == nil {
 			state.InnerChunk = data
@@ -520,7 +515,6 @@ func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
 	if len(state.InnerChunk) > maxStateChunk {
 		p.reportError("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
 		state.InnerChunk = nil
-		state.HasInner = false
 	}
 	count := p.host.NumParams()
 	if count > maxStateParams {
@@ -587,12 +581,8 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 	if state.Config.Product != "" {
 		p.cfg.Product = state.Config.Product
 	}
-	for _, param := range state.Params {
-		if int(param.Index) < p.host.NumParams() {
-			p.host.SetParamValue(int(param.Index), param.Value)
-		}
-	}
-	if state.HasInner && len(state.InnerChunk) > 0 {
+	restoreStateParams(p.host, state.Params)
+	if len(state.InnerChunk) > 0 {
 		if p.host.CanRestoreState() {
 			err := p.host.SetState(state.InnerChunk)
 			if err == nil {

@@ -791,3 +791,23 @@ func TestProcessStatuses(t *testing.T) {
 		})
 	}
 }
+
+func TestRefreshLatencyTail(t *testing.T) {
+	inst := openFixture(t, "gain", OpenOptions{})
+	if latency, tail := inst.RefreshLatencyTail(); latency != 64 || tail != 128 {
+		t.Fatalf("default RefreshLatencyTail = %d/%d, want 64/128", latency, tail)
+	}
+	activateFixture(t, inst)
+	// The fixture reads both values from the environment on every call, so
+	// the active plugin can change its answer between two host requests.
+	t.Setenv("PWCLAP_LATENCY", "256")
+	t.Setenv("PWCLAP_TAIL", "512")
+	latency, tail := inst.RefreshLatencyTail()
+	if latency != 256 || tail != 512 {
+		t.Fatalf("RefreshLatencyTail = %d/%d, want 256/512", latency, tail)
+	}
+	info := inst.Info()
+	if info.LatencySamples != 256 || info.TailSamples != 512 {
+		t.Errorf("Info latency/tail = %d/%d, want 256/512", info.LatencySamples, info.TailSamples)
+	}
+}

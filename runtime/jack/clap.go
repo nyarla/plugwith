@@ -74,6 +74,11 @@ type clapRuntime struct {
 	pendingRate atomic.Uint32
 	sizeWarning atomic.Bool
 
+	// fatal holds a reactivation failure that stopped the plugin. The run
+	// loop reports it and exits instead of processing with an inactive
+	// plugin.
+	fatal fatalError
+
 	transport    jackTransport
 	hasTransport bool
 }
@@ -83,7 +88,7 @@ func newCLAPRuntime(inst *clap.Instance, plan portPlan, client *jacklib.Client, 
 		inst:        inst,
 		plan:        plan,
 		client:      client,
-		logger:      logger,
+		logger:      orDiscardLogger(logger),
 		inChannels:  plan.audioIn,
 		outChannels: plan.audioOut,
 		done:        make(chan struct{}),
@@ -247,6 +252,9 @@ func runCLAPClient(path string, cfg config) error {
 			logger.Printf("shutting down")
 			return nil
 		case <-r.done:
+			if err := r.fatal.load(); err != nil {
+				return err
+			}
 			logger.Printf("JACK server shut down")
 			return nil
 		case <-ticker.C:
@@ -336,18 +344,35 @@ func (r *clapRuntime) start() error {
 func (r *clapRuntime) stop() {
 	if r.client != nil {
 		r.paused.Store(true)
-		r.mu.Lock()
-		processing := r.inst.IsProcessing()
-		r.mu.Unlock()
-		if processing && !r.stopAudioProcessing(audioStopTimeout) {
-			r.logger.Printf("could not stop CLAP processing on the audio thread before shutdown")
-		}
+		r.stopProcessing(audioStopTimeout)
 		r.client.Close()
 		r.client = nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.inst.Deactivate()
+}
+
+// stopProcessing delivers stop_processing before a main-thread deactivation.
+// The JACK process callback gets timeout to run it on the audio thread; when no
+// callback arrives (the client is being shut down or JACK already stopped
+// calling us), it is delivered from a dedicated OS thread marked as the CLAP
+// audio thread so the plugin never misses the callback.
+func (r *clapRuntime) stopProcessing(timeout time.Duration) {
+	r.mu.Lock()
+	processing := r.inst.IsProcessing()
+	r.mu.Unlock()
+	if !processing {
+		return
+	}
+	if r.stopAudioProcessing(timeout) {
+		return
+	}
+	r.clearAudioStop()
+	orDiscardLogger(r.logger).Printf("JACK did not run stop_processing on the audio thread; delivering it from a host audio thread")
+	r.mu.Lock()
+	clap.RunOnAudioThread(r.inst.StopProcessing)
+	r.mu.Unlock()
 }
 
 // stopAudioProcessing asks the JACK process callback to call stop_processing.
@@ -381,14 +406,23 @@ func (r *clapRuntime) finishAudioStop() {
 	r.stopMu.Unlock()
 }
 
-// cancelAudioStop clears a stop request that timed out. The plugin is left in
-// its current state; no main-thread stop_processing is attempted.
-func (r *clapRuntime) cancelAudioStop() {
+// clearAudioStop drops a stop request without resuming processing, so the
+// process callback stays silent until the main thread finishes deactivating.
+func (r *clapRuntime) clearAudioStop() {
 	r.stopMu.Lock()
 	r.stopDone = nil
 	r.stopRequested.Store(false)
-	r.paused.Store(false)
 	r.stopMu.Unlock()
+}
+
+// fail records an unrecoverable processing failure and wakes the run loop.
+// Processing stays paused so the process callback returns silence until the
+// client is closed.
+func (r *clapRuntime) fail(err error) {
+	r.paused.Store(true)
+	r.fatal.set(err)
+	orDiscardLogger(r.logger).Printf("%v; stopping the JACK client", err)
+	r.signalDone()
 }
 
 func (r *clapRuntime) signalDone() {
@@ -445,6 +479,11 @@ func (r *clapRuntime) process(nframes uint32) int {
 	defer r.mu.Unlock()
 
 	if r.paused.Load() {
+		// Do not leave the previous block in the output ports while the
+		// plugin is stopped or failed; JACK keeps whatever the callback wrote.
+		for _, port := range r.audioOut {
+			clear(port.GetBuffer(nframes))
+		}
 		if r.stopRequested.Swap(false) {
 			r.inst.StopProcessing()
 			r.finishAudioStop()
@@ -490,7 +529,7 @@ func (r *clapRuntime) process(nframes uint32) int {
 	})
 	if err != nil {
 		if r.sizeWarning.CompareAndSwap(false, true) {
-			r.logger.Printf("CLAP process failed: %v", err)
+			orDiscardLogger(r.logger).Printf("CLAP process failed: %v", err)
 		}
 	} else {
 		r.sizeWarning.Store(false)
@@ -566,44 +605,97 @@ func (r *clapRuntime) service() {
 	// GUI toolkits (notably DPF/DGL) drive their UI from clap.timer-support.
 	r.inst.FireTimers()
 
+	r.handleRequests(true)
+	if rate := r.pendingRate.Swap(0); rate != 0 && int(rate) != r.sampleRate {
+		orDiscardLogger(r.logger).Printf("sample rate changed to %d Hz, reactivating the plugin", rate)
+		r.reactivate(int(rate))
+		// Activation re-arms the plugin's requests; consume them so the next
+		// tick does not restart the plugin again.
+		r.handleRequests(false)
+	}
+}
+
+// handleRequests answers one batch of clap_host requests. A restart is
+// followed by a drain with allowRestart=false, because activation commonly
+// makes the plugin re-request a restart; without the drain a plugin that does
+// so would be deactivated and activated on every service tick.
+func (r *clapRuntime) handleRequests(allowRestart bool) {
 	requests := r.inst.TakeRequests()
 	if requests.Callback {
 		r.inst.OnMainThread()
 	}
-	if requests.Restart {
-		r.logger.Printf("plugin requested a restart")
-		r.reactivate(r.sampleRate)
-	}
 	if requests.Process {
-		r.logger.Printf("plugin requested processing")
+		orDiscardLogger(r.logger).Printf("plugin requested processing")
 	}
-	if rate := r.pendingRate.Swap(0); rate != 0 && int(rate) != r.sampleRate {
-		r.logger.Printf("sample rate changed to %d Hz, reactivating the plugin", rate)
-		r.reactivate(int(rate))
+	if requests.ParameterRescan != 0 {
+		// JACK has no parameter UI; the request is consumed so it cannot
+		// accumulate, and the values are queried live by anyone that needs
+		// them.
+		orDiscardLogger(r.logger).Printf("plugin requested a parameter rescan (flags %#x)", requests.ParameterRescan)
+	}
+	if len(requests.ParameterClear) > 0 {
+		orDiscardLogger(r.logger).Printf("plugin cleared %d parameter references", len(requests.ParameterClear))
+	}
+	if requests.ParameterFlush {
+		// Pending host automation is delivered by the next process call.
+		// JACK has no main-thread flush path, so the request is only
+		// acknowledged here.
+		orDiscardLogger(r.logger).Printf("plugin requested a parameter flush")
+	}
+	if requests.StateDirty {
+		orDiscardLogger(r.logger).Printf("plugin marked its state dirty")
+	}
+	if requests.LatencyChanged || requests.TailChanged {
+		latency, tail := r.inst.RefreshLatencyTail()
+		applyLatency(r.audioOut, &latency)
+		orDiscardLogger(r.logger).Printf("plugin changed latency/tail: %d samples latency, %d samples tail", latency, tail)
+	}
+	if requests.AudioPortsRescan != 0 || requests.NotePortsRescan != 0 {
+		// A JACK client cannot change its registered port layout without
+		// dropping the connections that name those ports. The rescan is
+		// acknowledged in the log instead of resizing the client in place.
+		orDiscardLogger(r.logger).Printf("plugin requested a port rescan (audio %#x, note %#x); restart the client to apply it",
+			requests.AudioPortsRescan, requests.NotePortsRescan)
+	}
+	if requests.Restart {
+		if allowRestart {
+			orDiscardLogger(r.logger).Printf("plugin requested a restart")
+			r.reactivate(r.sampleRate)
+			// Drain the requests the plugin made from the activate callback.
+			r.handleRequests(false)
+		} else {
+			orDiscardLogger(r.logger).Printf("consumed a restart request generated by the last activation")
+		}
 	}
 }
 
 func (r *clapRuntime) reactivate(sampleRate int) {
-	if sampleRate <= 0 {
+	if sampleRate <= 0 || r.fatal.load() != nil {
 		return
 	}
+	oldRate := r.sampleRate
 	r.paused.Store(true)
-	r.mu.Lock()
-	processing := r.inst.IsProcessing()
-	r.mu.Unlock()
-	if processing && !r.stopAudioProcessing(audioStopTimeout) {
-		r.logger.Printf("cannot stop CLAP processing on the audio thread; deferring reactivation")
-		r.cancelAudioStop()
-		return
-	}
+	r.stopProcessing(audioStopTimeout)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.inst.Deactivate()
 	if err := r.inst.Activate(float64(sampleRate), 1, uint32(r.maxFrames)); err != nil {
-		r.logger.Printf("cannot reactivate the CLAP plugin: %v", err)
-		r.paused.Store(false)
+		reactivateErr := fmt.Errorf("cannot reactivate the CLAP plugin at %d Hz: %w", sampleRate, err)
+		// A failed activation leaves the plugin inactive. Try the previous
+		// sample rate once; when that fails too the client cannot process
+		// any more and has to stop instead of running silently.
+		if oldRate > 0 && oldRate != sampleRate {
+			if retryErr := r.inst.Activate(float64(oldRate), 1, uint32(r.maxFrames)); retryErr != nil {
+				r.fail(fmt.Errorf("%v; cannot restore %d Hz: %w", reactivateErr, oldRate, retryErr))
+				return
+			}
+			orDiscardLogger(r.logger).Printf("%v; continuing at %d Hz", reactivateErr, oldRate)
+			r.paused.Store(false)
+			return
+		}
+		r.fail(reactivateErr)
 		return
 	}
 	r.sampleRate = sampleRate

@@ -160,3 +160,22 @@ func (i *Instance) ParameterString(id uint32, value float64) string {
 	}
 	return i.core.ParameterString(id, value)
 }
+
+// IComponentHandler::restartComponent flags from
+// pluginterfaces/vst/ivsteditcontroller.h. They are aliases of the lib/vst3
+// values so hosts and adapters can compare the flag word without importing
+// the library package.
+const (
+	RestartReloadComponent            = core.RestartReloadComponent
+	RestartIOChanged                  = core.RestartIOChanged
+	RestartParamValuesChanged         = core.RestartParamValuesChanged
+	RestartLatencyChanged             = core.RestartLatencyChanged
+	RestartParamTitlesChanged         = core.RestartParamTitlesChanged
+	RestartMIDICCAssignmentChanged    = core.RestartMIDICCAssignmentChanged
+	RestartNoteExpressionChanged      = core.RestartNoteExpressionChanged
+	RestartIOTitlesChanged            = core.RestartIOTitlesChanged
+	RestartPrefetchableSupportChanged = core.RestartPrefetchableSupportChanged
+	RestartRoutingInfoChanged         = core.RestartRoutingInfoChanged
+	RestartKeyswitchChanged           = core.RestartKeyswitchChanged
+	RestartParamIDMappingChanged      = core.RestartParamIDMappingChanged
+)

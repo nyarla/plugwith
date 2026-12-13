@@ -532,26 +532,44 @@ func TestBridgeFailedInnerChunkKeepsPendingEdits(t *testing.T) {
 	}
 }
 
-func TestBridgeAutomationDoesNotRewriteParameterIDs(t *testing.T) {
-	// The inner plugin's index space is authoritative. The wrapper records
-	// the index verbatim so a host that understands out-of-range or negative
-	// IDs keeps seeing what the plugin asked for.
-	bridge, _ := newEditTestBridge(t)
+func TestBridgeAutomationUsesStableParameterIDs(t *testing.T) {
+	host := newStateTestHosted(3)
+	bridge, _ := newStateTestBridge(t, config{}, host)
 	callbacks := bridge.callbacks()
 	callbacks.Automate(-1, 0.1)
+	callbacks.Automate(2, 0.3)
 	callbacks.Automate(0, 0.2)
-	callbacks.Automate(9999, 0.3)
+	callbacks.Automate(9999, 0.4)
 
+	// Indices outside the host parameter list are dropped; the rest are
+	// translated to the stable ParamID the outer VST3 host knows (V3-12).
 	want := []struct {
-		param int32
+		param uint32
 		value float32
 	}{
-		{-1, 0.1}, {0, 0.2}, {9999, 0.3},
+		{102, 0.3}, {100, 0.2},
 	}
 	for index, expected := range want {
 		param, value, ok := takeAutomateEvent(bridge)
 		if !ok || param != expected.param || value != expected.value {
 			t.Fatalf("automation[%d] = %d/%v/%v, want %d/%v", index, param, value, ok, expected.param, expected.value)
+		}
+	}
+	if param, value, ok := takeAutomateEvent(bridge); ok || param != 0 || value != 0 {
+		t.Fatalf("extra automation = %d/%v/%v, want zero/false", param, value, ok)
+	}
+}
+
+func TestBridgeAutomationUsesIndexWithoutHost(t *testing.T) {
+	bridge, _ := newEditTestBridge(t)
+	callbacks := bridge.callbacks()
+	callbacks.Automate(0, 0.2)
+	callbacks.Automate(9999, 0.3)
+
+	for index, expected := range []uint32{0, 9999} {
+		param, value, ok := takeAutomateEvent(bridge)
+		if !ok || param != expected || value != float32(index+2)/10 {
+			t.Fatalf("automation[%d] = %d/%v/%v, want %d", index, param, value, ok, expected)
 		}
 	}
 }
@@ -593,7 +611,7 @@ func TestTakeEventCoreOrderIsFIFO(t *testing.T) {
 	}
 	for index := 0; index < 8; index++ {
 		param, value, ok := takeAutomateEvent(bridge)
-		if !ok || param != int32(index) || value != float32(index)/8 {
+		if !ok || param != uint32(index) || value != float32(index)/8 {
 			t.Fatalf("takeAutomateEvent(%d) = %d/%v/%v", index, param, value, ok)
 		}
 	}

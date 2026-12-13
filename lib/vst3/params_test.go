@@ -308,3 +308,32 @@ func TestSetParameterValueRejectsNaN(t *testing.T) {
 		t.Errorf("value changed after rejected inputs: %v", value)
 	}
 }
+
+func TestRestartFlagValues(t *testing.T) {
+	// The values are kReloadComponent .. kParamIDMappingChanged from
+	// pluginterfaces/vst/ivsteditcontroller.h. A bit that drifts here would
+	// classify the wrong restart action.
+	want := []struct {
+		name string
+		got  int32
+		bit  uint
+	}{
+		{"ReloadComponent", RestartReloadComponent, 0},
+		{"IOChanged", RestartIOChanged, 1},
+		{"ParamValuesChanged", RestartParamValuesChanged, 2},
+		{"LatencyChanged", RestartLatencyChanged, 3},
+		{"ParamTitlesChanged", RestartParamTitlesChanged, 4},
+		{"MIDICCAssignmentChanged", RestartMIDICCAssignmentChanged, 5},
+		{"NoteExpressionChanged", RestartNoteExpressionChanged, 6},
+		{"IOTitlesChanged", RestartIOTitlesChanged, 7},
+		{"PrefetchableSupportChanged", RestartPrefetchableSupportChanged, 8},
+		{"RoutingInfoChanged", RestartRoutingInfoChanged, 9},
+		{"KeyswitchChanged", RestartKeyswitchChanged, 10},
+		{"ParamIDMappingChanged", RestartParamIDMappingChanged, 11},
+	}
+	for _, test := range want {
+		if test.got != 1<<test.bit {
+			t.Errorf("%s = %#x, want %#x", test.name, test.got, 1<<test.bit)
+		}
+	}
+}

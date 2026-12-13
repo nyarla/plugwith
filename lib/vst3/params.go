@@ -39,6 +39,7 @@ const (
 	RestartPrefetchableSupportChanged int32 = 1 << 8
 	RestartRoutingInfoChanged         int32 = 1 << 9
 	RestartKeyswitchChanged           int32 = 1 << 10
+	RestartParamIDMappingChanged      int32 = 1 << 11
 )
 
 // Parameter describes one parameter of the edit controller.

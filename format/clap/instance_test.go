@@ -414,7 +414,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 	if _, _, ok := inst.GUISize(); ok {
 		t.Error("GUISize succeeded after Close")
 	}
-	if requests := inst.TakeRequests(); requests != (Requests{}) {
+	if requests := inst.TakeRequests(); !requests.Empty() {
 		t.Errorf("TakeRequests = %+v after Close", requests)
 	}
 	if requests := inst.TakeGUIRequests(); requests != (GUIRequests{}) {
@@ -464,7 +464,7 @@ func TestNilInstance(t *testing.T) {
 	}
 	inst.OnMainThread()
 	inst.FireTimers()
-	if requests := inst.TakeRequests(); requests != (Requests{}) {
+	if requests := inst.TakeRequests(); !requests.Empty() {
 		t.Errorf("TakeRequests = %+v", requests)
 	}
 	inst.QueueParameter(1, 1)

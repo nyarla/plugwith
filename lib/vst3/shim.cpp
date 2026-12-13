@@ -1352,7 +1352,7 @@ public:
 			if (controller_->queryInterface(IMidiMapping_iid, reinterpret_cast<void**>(&mapping)) ==
 			        kResultOk &&
 			    mapping != nullptr)
-				midiMapping_ = mapping;
+				midiMapping_.store(mapping);
 		}
 
 		floatProcessing_ = processor_->canProcessSampleSize(kSample32) == kResultOk;
@@ -1397,11 +1397,12 @@ public:
 			units_->release();
 			units_ = nullptr;
 		}
-		if (midiMapping_ != nullptr)
-		{
-			midiMapping_->release();
-			midiMapping_ = nullptr;
-		}
+		if (IMidiMapping* mapping = midiMapping_.exchange(nullptr))
+			mapping->release();
+		for (IMidiMapping* retired : retiredMidiMappings_)
+			if (retired != nullptr)
+				retired->release();
+		retiredMidiMappings_.clear();
 		if (controllerCP_ != nullptr && componentCP_ != nullptr)
 		{
 			controllerCP_->disconnect(componentCP_);
@@ -1639,6 +1640,37 @@ public:
 			latencySamples_ = processor_->getLatencySamples();
 			tailSamples_ = processor_->getTailSamples();
 		}
+	}
+
+	// refreshLatencyTail re-reads kLatencyChanged / tail values without a
+	// deactivate / activate cycle. IAudioProcessor exposes both values on the
+	// main thread and they are valid while the component is active.
+	void refreshLatencyTail()
+	{
+		if (processor_ == nullptr)
+			return;
+		latencySamples_ = processor_->getLatencySamples();
+		tailSamples_ = processor_->getTailSamples();
+	}
+
+	// refreshMidiMapping re-queries IMidiMapping after
+	// kMidiCCAssignmentChanged. The controller may add, remove or retarget
+	// MIDI CC assignments without replacing the edit controller itself.
+	void refreshMidiMapping()
+	{
+		// Keep the previous interface alive until close: a process call that
+		// loaded it just before the exchange may still be inside
+		// getMidiControllerAssignment. Releasing it here would be a
+		// use-after-free.
+		if (IMidiMapping* previous = midiMapping_.exchange(nullptr))
+			retiredMidiMappings_.push_back(previous);
+		if (controller_ == nullptr)
+			return;
+		IMidiMapping* mapping = nullptr;
+		if (controller_->queryInterface(IMidiMapping_iid, reinterpret_cast<void**>(&mapping)) ==
+		        kResultOk &&
+		    mapping != nullptr)
+			midiMapping_.store(mapping);
 	}
 
 	void setProcessContext(const ProcessContext& context)
@@ -2354,10 +2386,11 @@ private:
 
 	void addParameterForMIDI(int16 channel, CtrlNumber controller, int32 frame, double value)
 	{
-		if (midiMapping_ == nullptr)
+		IMidiMapping* mapping = midiMapping_.load();
+		if (mapping == nullptr)
 			return;
 		ParamID id = 0;
-		if (midiMapping_->getMidiControllerAssignment(0, channel, controller, id) != kResultOk)
+		if (mapping->getMidiControllerAssignment(0, channel, controller, id) != kResultOk)
 			return;
 		int32 queueIndex = 0;
 		IParamValueQueue* queue = inputChanges_.addParameterData(id, queueIndex);
@@ -2635,7 +2668,8 @@ private:
 	IAudioProcessor* processor_ = nullptr;
 	IConnectionPoint* componentCP_ = nullptr;
 	IConnectionPoint* controllerCP_ = nullptr;
-	IMidiMapping* midiMapping_ = nullptr;
+	std::atomic<IMidiMapping*> midiMapping_{nullptr};
+	std::vector<IMidiMapping*> retiredMidiMappings_;
 	bool controllerIsComponent_ = false;
 	bool componentInitialized_ = false;
 	bool controllerInitialized_ = false;
@@ -2985,6 +3019,18 @@ extern "C" void pwvst3_instance_refresh_info(pwvst3_instance* instance)
 {
 	if (instance != nullptr)
 		instance->impl.refreshInfo();
+}
+
+extern "C" void pwvst3_instance_refresh_latency_tail(pwvst3_instance* instance)
+{
+	if (instance != nullptr)
+		instance->impl.refreshLatencyTail();
+}
+
+extern "C" void pwvst3_instance_refresh_midi_mapping(pwvst3_instance* instance)
+{
+	if (instance != nullptr)
+		instance->impl.refreshMidiMapping();
 }
 
 extern "C" int pwvst3_instance_activate(pwvst3_instance* instance, double sample_rate,

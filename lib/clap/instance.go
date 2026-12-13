@@ -204,6 +204,25 @@ func (i *Instance) RefreshInfo() Info {
 	return copyInfo(i.info)
 }
 
+// RefreshLatencyTail re-reads the values reported by clap.latency and
+// clap.tail. Both extensions may report new values while the plugin is
+// active, so the caller can answer a latency_changed / tail_changed request
+// without deactivating the plugin. The returned values are also stored in the
+// cached Info.
+func (i *Instance) RefreshLatencyTail() (latency, tail uint32) {
+	if i == nil {
+		return 0, 0
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.plugin == nil || i.closed {
+		return 0, 0
+	}
+	i.info.LatencySamples = uint32(C.pwclap_plugin_latency(i.plugin))
+	i.info.TailSamples = uint32(C.pwclap_plugin_tail(i.plugin))
+	return i.info.LatencySamples, i.info.TailSamples
+}
+
 // Path returns the path passed to Open.
 func (i *Instance) Path() string {
 	if i == nil {
@@ -464,6 +483,15 @@ func (i *Instance) Reset() {
 // until the returned function is called. It makes clap.thread-check report the
 // truth around Process and the other audio-thread calls.
 func (i *Instance) EnterAudioThread() func() {
+	return EnterAudioThread()
+}
+
+// EnterAudioThread marks the calling OS thread as a CLAP audio thread until the
+// returned function is called. Unlike Instance.EnterAudioThread it does not
+// need an open plugin, so a host can finish the audio-thread protocol
+// (stop_processing) on a dedicated thread after its own audio thread stopped
+// calling Process.
+func EnterAudioThread() func() {
 	previous := int(C.pwclap_audio_thread_enter())
 	return func() {
 		C.pwclap_audio_thread_leave(C.int(previous))

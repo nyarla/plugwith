@@ -16,6 +16,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
@@ -75,13 +76,20 @@ type Bridge struct {
 	logger *log.Logger
 	debug  bool
 
-	mu               sync.Mutex
-	resizeMu         sync.Mutex
-	cfg              config
-	host             pluginhost.Hosted
-	initialized      bool
-	closed           bool
-	refs             int
+	mu       sync.Mutex
+	resizeMu sync.Mutex
+	cfg      config
+	host     pluginhost.Hosted
+	// hostErr is set when the configured inner plugin could not be loaded.
+	// host is then a pass-through placeholder so every export stays safe, but
+	// Initialize and SetState must report the failure instead of presenting
+	// the placeholder as the requested plugin (V3-05).
+	hostErr error
+	refs    int
+	// closed is set by Close and never cleared. It is atomic because host
+	// callbacks and cgo exports may observe it after the bridge registry
+	// entry is gone, without taking mu.
+	closed           atomic.Bool
 	sampleRate       float64
 	blockSize        int
 	active           bool
@@ -90,6 +98,16 @@ type Bridge struct {
 	height           int
 	lastEvents       []pluginhost.MIDIEvent
 	lastParamChanges []pluginhost.ParamChange
+
+	// paramIDs maps the inner parameter index to the ParamID the outer VST3
+	// host sees, and paramIndexes is the inverse. The inner plugin's stable
+	// ID is used when the format provides one (VST3 / CLAP). VST2 parameters
+	// have no ID, so the index is used for the whole parameter list. The map
+	// is built on Initialize and after a successful SetState; a live
+	// restart/rescan (V3-11 / CL-19) must invalidate it.
+	paramIDs      []uint32
+	paramIndexes  map[uint32]int
+	paramMapValid bool
 
 	pendingResize bool
 	resizeWidth   int
@@ -135,7 +153,7 @@ func retainBridge(id uint64) *Bridge {
 	bridgeRegistry.Lock()
 	defer bridgeRegistry.Unlock()
 	b := bridgeRegistry.items[id]
-	if b == nil {
+	if b == nil || b.isClosed() {
 		return nil
 	}
 	b.refs++
@@ -193,6 +211,10 @@ func bridgeValue[T any](id uint64, name string, fn func(*Bridge) T) T {
 		return zero
 	}
 	return panicguard.Value(name, bridgePanicReport(b), func() T {
+		if b.isClosed() {
+			var zero T
+			return zero
+		}
 		return fn(b)
 	})
 }
@@ -203,8 +225,19 @@ func bridgeVoid(id uint64, name string, fn func(*Bridge)) {
 		return
 	}
 	panicguard.Void(name, bridgePanicReport(b), func() {
+		if b.isClosed() {
+			return
+		}
 		fn(b)
 	})
+}
+
+// isClosed reports whether Close has started shutting the bridge down. The
+// host pointer is still only read or written under b.mu; closed is atomic so
+// a recovered export or a late host callback can reject itself without
+// blocking behind a long-running bridge operation.
+func (b *Bridge) isClosed() bool {
+	return b.closed.Load()
 }
 
 func (b *Bridge) debugf(format string, args ...any) {
@@ -234,12 +267,15 @@ func (b *Bridge) callbacks() pluginhost.Callbacks {
 }
 
 func (b *Bridge) ensureHostLocked() {
-	if b.host != nil {
+	if b.closed.Load() || b.host != nil {
 		return
 	}
-	if host := takeTemplateHost(b.cfg); host != nil {
+	if host, loadErr := takeTemplateHost(b.cfg); host != nil {
 		host.SetCallbacks(b.callbacks())
 		b.host = host
+		// The factory already logged the load failure; carry the reason so
+		// Initialize / SetState can reject the instance (V3-05).
+		b.hostErr = loadErr
 		if width, height, ok := b.host.EditorRect(); ok {
 			b.width, b.height = width, height
 		}
@@ -261,6 +297,7 @@ func (b *Bridge) ensureHostLocked() {
 		if err != nil {
 			b.logger.Printf("cannot load %s: %v", b.cfg.Plugin, err)
 			host = pluginhost.NewNull("plugwith-vst3 (load failed)")
+			b.hostErr = fmt.Errorf("cannot load %s: %w", b.cfg.Plugin, err)
 		}
 		b.host = host
 	}
@@ -272,7 +309,15 @@ func (b *Bridge) ensureHostLocked() {
 // queueAutomationEdit records a value change. Automations always take the
 // audio path so they reach the host as output parameter changes even when no
 // editor (and therefore no controller flush timer) is active.
+//
+// The closed check happens before the queue lock. A callback that passed the
+// check just before Close may therefore append one event after Close reset the
+// queue, but the export and take paths reject closed bridges, so the event is
+// never observed.
 func (b *Bridge) queueAutomationEdit(param int32, value float32) {
+	if b.closed.Load() {
+		return
+	}
 	_, firstDrop := b.automationEdits.push(editEvent{kind: editAutomate, param: param, value: value})
 	if firstDrop && b.logger != nil {
 		b.logger.Printf("parameter automation queue overflow; dropping new events")
@@ -283,6 +328,9 @@ func (b *Bridge) queueAutomationEdit(param int32, value float32) {
 // are only consumed by the controller and are never drained by the audio
 // thread.
 func (b *Bridge) queueControlEdit(kind, param int32, value float32) {
+	if b.closed.Load() {
+		return
+	}
 	_, firstDrop := b.controlEdits.push(editEvent{kind: kind, param: param, value: value})
 	if firstDrop && b.logger != nil {
 		b.logger.Printf("parameter control queue overflow; dropping new events")
@@ -297,8 +345,11 @@ func (b *Bridge) takeControlEdit() (editEvent, bool) {
 	return b.controlEdits.pop()
 }
 
+// queueResize records an editor resize. The same late-callback race as the
+// edit queues applies: takeEditorResize rejects a closed bridge before it
+// consults pendingResize.
 func (b *Bridge) queueResize(width, height int) {
-	if width <= 0 || height <= 0 {
+	if width <= 0 || height <= 0 || b.closed.Load() {
 		return
 	}
 	b.resizeMu.Lock()
@@ -318,23 +369,56 @@ func (b *Bridge) takeResize() (int, int, bool) {
 	return b.resizeWidth, b.resizeHeight, true
 }
 
+// takeEditorResize rejects a queued resize after Close. The pending resize is
+// kept outside the host, so the export needs its own closed check instead of
+// relying on ensureHostLocked.
+func (b *Bridge) takeEditorResize() (int, int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return 0, 0, false
+	}
+	return b.takeResize()
+}
+
 func (b *Bridge) Initialize() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return false
 	}
 	b.ensureHostLocked()
-	b.initialized = true
-	return b.host != nil
+	// Build the parameter ID map on the host's main thread so the audio
+	// thread never has to call back into the inner plugin to translate
+	// automation (V3-12 / X-31).
+	b.ensureParamMapLocked()
+	// A pass-through placeholder keeps the exports safe, but it is not the
+	// plugin the host asked for. Report the load failure so the host can
+	// reject the instance instead of silently running 2-in/2-out silence.
+	return b.host != nil && b.hostErr == nil
 }
 
+// Close releases the inner plugin and marks the bridge unusable. Close is
+// idempotent; after it returns every cgo export rejects without recreating the
+// host, which could otherwise happen through a concurrent export that looked
+// the bridge up just before the last reference was released.
 func (b *Bridge) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Swap(true) {
+		return
+	}
 	b.automationEdits.reset()
 	b.controlEdits.reset()
+	b.lastEvents = nil
+	b.lastParamChanges = nil
+	b.resizeMu.Lock()
+	b.pendingResize = false
+	b.resizeMu.Unlock()
 	if b.host == nil {
+		b.active = false
+		b.editorOpen = false
+		b.hostErr = nil
 		return
 	}
 	if b.editorOpen {
@@ -349,6 +433,7 @@ func (b *Bridge) Close() {
 		b.logger.Printf("%v", err)
 	}
 	b.host = nil
+	b.hostErr = nil
 }
 
 func (b *Bridge) SetSampleRate(rate float64) {
@@ -357,7 +442,7 @@ func (b *Bridge) SetSampleRate(rate float64) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return
 	}
 	b.sampleRate = rate
@@ -372,7 +457,7 @@ func (b *Bridge) SetBlockSize(frames int) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return
 	}
 	b.blockSize = frames
@@ -384,7 +469,7 @@ func (b *Bridge) SetBlockSize(frames int) {
 func (b *Bridge) SetActive(state bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return false
 	}
 	b.ensureHostLocked()
@@ -407,7 +492,7 @@ func (b *Bridge) SetActive(state bool) bool {
 func (b *Bridge) SetProcessing(state bool) bool {
 	// Activation is driven by IComponent::setActive; VST3 hosts normally
 	// call setActive(true) before setProcessing(true).
-	return !b.closed
+	return !b.closed.Load()
 }
 
 func (b *Bridge) AudioInputs() int {
@@ -490,6 +575,178 @@ func (b *Bridge) TailSamples() uint32 {
 	return uint32(samples)
 }
 
+// maxWrapperParams bounds the parameter table the wrapper exposes to the
+// outer host. It matches the limit used by ParamCount and the VST3 shim.
+const maxWrapperParams = 4096
+
+// ensureParamMapLocked maps the inner parameter space to the ParamIDs the
+// outer VST3 host sees. VST3 and CLAP parameters have a stable ID; VST2
+// parameters have none, so a plugin that reports 0 (or duplicates) falls back
+// to the index space for every parameter (V3-12).
+func (b *Bridge) ensureParamMapLocked() {
+	if b.paramMapValid {
+		return
+	}
+	b.buildParamMapLocked(b.clampedParamCountLocked())
+}
+
+func (b *Bridge) clampedParamCountLocked() int {
+	if b.host == nil {
+		return 0
+	}
+	count := b.host.NumParams()
+	if count < 0 {
+		count = 0
+	}
+	if count > maxWrapperParams {
+		count = maxWrapperParams
+	}
+	return count
+}
+
+func (b *Bridge) buildParamMapLocked(count int) {
+	ids := make([]uint32, count)
+	indexes := make(map[uint32]int, count)
+	useIDs := true
+	for index := 0; index < count; index++ {
+		id := b.host.ParamInfo(index).ID
+		if id == 0 {
+			useIDs = false
+			break
+		}
+		ids[index] = id
+	}
+	if useIDs {
+		for index, id := range ids {
+			if _, exists := indexes[id]; exists {
+				useIDs = false
+				break
+			}
+			indexes[id] = index
+		}
+	}
+	if !useIDs {
+		clear(indexes)
+		for index := 0; index < count; index++ {
+			ids[index] = uint32(index)
+			indexes[uint32(index)] = index
+		}
+	}
+	b.paramIDs = ids
+	b.paramIndexes = indexes
+	b.paramMapValid = true
+}
+
+// paramIDLocked returns the outer ParamID for an inner parameter index. A
+// host-less bridge is used by unit tests and mirrors the index space.
+func (b *Bridge) paramIDLocked(index int) (uint32, bool) {
+	if index < 0 {
+		return 0, false
+	}
+	if b.host == nil {
+		return uint32(index), true
+	}
+	b.ensureParamMapLocked()
+	if index < len(b.paramIDs) {
+		return b.paramIDs[index], true
+	}
+	return 0, false
+}
+
+func (b *Bridge) paramIndexByIDLocked(paramID uint32) (int, bool) {
+	b.ensureParamMapLocked()
+	index, ok := b.paramIndexes[paramID]
+	return index, ok
+}
+
+// HostParamInfo is the parameter description the outer VST3 host consumes.
+// The returned ParamID is the stable inner ID, not the index (V3-12).
+func (b *Bridge) HostParamInfo(index int) (pluginhost.ParamInfo, uint32, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.closed.Load() || b.host == nil || index < 0 || index >= b.host.NumParams() {
+		return pluginhost.ParamInfo{}, 0, false
+	}
+	paramID, ok := b.paramIDLocked(index)
+	if !ok {
+		return pluginhost.ParamInfo{}, 0, false
+	}
+	return b.host.ParamInfo(index), paramID, true
+}
+
+func (b *Bridge) HostParamValue(paramID uint32) float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.closed.Load() || b.host == nil {
+		return 0
+	}
+	index, ok := b.paramIndexByIDLocked(paramID)
+	if !ok {
+		return 0
+	}
+	return float64(b.host.ParamValue(index))
+}
+
+func (b *Bridge) HostSetParamValue(paramID uint32, value float64) {
+	if value < 0 {
+		value = 0
+	}
+	if value > 1 {
+		value = 1
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.closed.Load() || b.host == nil {
+		return
+	}
+	index, ok := b.paramIndexByIDLocked(paramID)
+	if !ok {
+		return
+	}
+	b.host.SetParamValue(index, float32(value))
+}
+
+func (b *Bridge) HostParamDisplay(paramID uint32, value float64) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.closed.Load() || b.host == nil {
+		return ""
+	}
+	index, ok := b.paramIndexByIDLocked(paramID)
+	if !ok {
+		return ""
+	}
+	if value < 0 {
+		value = 0
+	}
+	if value > 1 {
+		value = 1
+	}
+	return b.host.ParamDisplayAt(index, float32(value))
+}
+
+func (b *Bridge) HostCanAutomate(paramID uint32) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureHostLocked()
+	if b.closed.Load() || b.host == nil {
+		return false
+	}
+	index, ok := b.paramIndexByIDLocked(paramID)
+	if !ok {
+		return false
+	}
+	return b.host.CanAutomate(index)
+}
+
+// ParamCount and the parameter methods below address the inner index space
+// (for state, programs and tests). The outer VST3 host must use HostParamInfo
+// and the other Host* methods so the stable ParamID translation is not
+// bypassed (V3-12).
 func (b *Bridge) ParamCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -498,8 +755,8 @@ func (b *Bridge) ParamCount() int {
 		return 0
 	}
 	count := b.host.NumParams()
-	if count > 4096 {
-		count = 4096
+	if count > maxWrapperParams {
+		count = maxWrapperParams
 	}
 	return count
 }
@@ -625,11 +882,11 @@ func (b *Bridge) CurrentProgramName() string {
 func (b *Bridge) GetState() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.ensureHostLocked()
-	state := wrapperState{
-		Config:   b.cfg,
-		HasInner: true,
+	if b.closed.Load() {
+		return nil
 	}
+	b.ensureHostLocked()
+	state := wrapperState{Config: b.cfg}
 	if b.host != nil {
 		if b.host.CanSaveState() {
 			if data, err := b.host.State(); err == nil {
@@ -644,7 +901,6 @@ func (b *Bridge) GetState() []byte {
 		if len(state.InnerChunk) > maxStateChunk {
 			b.logger.Printf("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
 			state.InnerChunk = nil
-			state.HasInner = false
 		}
 	}
 	count := 0
@@ -695,10 +951,18 @@ func (b *Bridge) SetState(data []byte) bool {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return false
 	}
 	if !b.acceptStateSelection(state.Config) {
+		return false
+	}
+	b.ensureHostLocked()
+	if b.hostErr != nil {
+		// The state cannot be restored into a plugin that never loaded. Do
+		// not apply the parameter fallback or the display metadata: a
+		// rejected state must leave the bridge untouched (V3-05).
+		b.logger.Printf("cannot restore wrapper state: %v", b.hostErr)
 		return false
 	}
 	// Only the display metadata follows the state: it is written back by a
@@ -713,19 +977,16 @@ func (b *Bridge) SetState(data []byte) bool {
 	if state.Config.Product != "" {
 		b.cfg.Product = state.Config.Product
 	}
-	b.ensureHostLocked()
-	for _, param := range state.Params {
-		if b.host != nil && int(param.Index) < b.host.NumParams() {
-			b.host.SetParamValue(int(param.Index), param.Value)
-		}
-	}
-	if state.HasInner && len(state.InnerChunk) > 0 && b.host != nil {
+	restoreStateParams(b.host, state.Params)
+	if len(state.InnerChunk) > 0 && b.host != nil {
 		if b.host.CanRestoreState() {
 			err := b.host.SetState(state.InnerChunk)
 			if err == nil {
 				b.automationEdits.reset()
 				b.controlEdits.reset()
 				b.lastParamChanges = nil
+				b.paramMapValid = false
+				b.ensureParamMapLocked()
 				return true
 			}
 			// State saved by an older wrapper contains the raw VST2 chunk
@@ -747,6 +1008,8 @@ func (b *Bridge) SetState(data []byte) bool {
 	b.automationEdits.reset()
 	b.controlEdits.reset()
 	b.lastParamChanges = nil
+	b.paramMapValid = false
+	b.ensureParamMapLocked()
 	return true
 }
 
@@ -1254,12 +1517,12 @@ func goVST3ParamInfo(id C.uint64_t, index C.int32_t, out *C.pw_vst3_param_info) 
 		if out == nil {
 			return 0
 		}
-		info, ok := b.ParamInfo(int(index))
+		info, paramID, ok := b.HostParamInfo(int(index))
 		if !ok {
 			return 0
 		}
 		*out = C.pw_vst3_param_info{}
-		out.id = C.uint32_t(index)
+		out.id = C.uint32_t(paramID)
 		out.step_count = C.int32_t(info.StepCount)
 		out.default_normalized = C.double(info.Default)
 		out.automatable = 0
@@ -1296,35 +1559,35 @@ func goVST3ParamInfo(id C.uint64_t, index C.int32_t, out *C.pw_vst3_param_info) 
 }
 
 //export goVST3ParamValue
-func goVST3ParamValue(id C.uint64_t, index C.int32_t) C.double {
+func goVST3ParamValue(id C.uint64_t, paramID C.uint32_t) C.double {
 	return bridgeValue(uint64(id), "goVST3ParamValue", func(b *Bridge) C.double {
-		return C.double(b.ParamValue(int(index)))
+		return C.double(b.HostParamValue(uint32(paramID)))
 	})
 }
 
 //export goVST3SetParamValue
-func goVST3SetParamValue(id C.uint64_t, index C.int32_t, value C.double) {
+func goVST3SetParamValue(id C.uint64_t, paramID C.uint32_t, value C.double) {
 	bridgeVoid(uint64(id), "goVST3SetParamValue", func(b *Bridge) {
-		b.SetParamValue(int(index), float64(value))
+		b.HostSetParamValue(uint32(paramID), float64(value))
 	})
 }
 
 //export goVST3ParamDisplay
-func goVST3ParamDisplay(id C.uint64_t, index C.int32_t, value C.double, out *C.char, capacity C.int32_t) C.int {
+func goVST3ParamDisplay(id C.uint64_t, paramID C.uint32_t, value C.double, out *C.char, capacity C.int32_t) C.int {
 	return bridgeValue(uint64(id), "goVST3ParamDisplay", func(b *Bridge) C.int {
 		if out == nil || capacity <= 0 {
 			return 0
 		}
-		text := b.ParamDisplay(int(index), float64(value))
+		text := b.HostParamDisplay(uint32(paramID), float64(value))
 		copyCString(unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capacity)), text)
 		return 1
 	})
 }
 
 //export goVST3CanAutomate
-func goVST3CanAutomate(id C.uint64_t, index C.int32_t) C.int {
+func goVST3CanAutomate(id C.uint64_t, paramID C.uint32_t) C.int {
 	return bridgeValue(uint64(id), "goVST3CanAutomate", func(b *Bridge) C.int {
-		if b.CanAutomate(int(index)) {
+		if b.HostCanAutomate(uint32(paramID)) {
 			return 1
 		}
 		return 0
@@ -1508,7 +1771,7 @@ func goVST3TakeEditorResize(id C.uint64_t, width, height *C.int32_t) C.int {
 		if width == nil || height == nil {
 			return 0
 		}
-		w, h, ok := b.takeResize()
+		w, h, ok := b.takeEditorResize()
 		if !ok {
 			return 0
 		}
@@ -1579,6 +1842,9 @@ func goVST3OutputEventCount(id C.uint64_t) C.int32_t {
 	return bridgeValue(uint64(id), "goVST3OutputEventCount", func(b *Bridge) C.int32_t {
 		b.mu.Lock()
 		defer b.mu.Unlock()
+		if b.closed.Load() {
+			return 0
+		}
 		return C.int32_t(len(b.lastEvents))
 	})
 }
@@ -1586,12 +1852,22 @@ func goVST3OutputEventCount(id C.uint64_t) C.int32_t {
 func outputParameterChangeCount(b *Bridge) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return 0
+	}
 	return len(b.lastParamChanges)
 }
 
 func outputParameterChangeAt(b *Bridge, index int) (pluginhost.ParamChange, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return pluginhost.ParamChange{}, false
+	}
+	return outputParameterChangeAtLocked(b, index)
+}
+
+func outputParameterChangeAtLocked(b *Bridge, index int) (pluginhost.ParamChange, bool) {
 	if index < 0 || index >= len(b.lastParamChanges) {
 		return pluginhost.ParamChange{}, false
 	}
@@ -1602,9 +1878,32 @@ func outputParameterChangeAt(b *Bridge, index int) (pluginhost.ParamChange, bool
 	return change, true
 }
 
+// outputParameterIDAtLocked returns the outer ParamID for a queued output
+// parameter change. The change carries the inner index and, when the inner
+// format has one, the stable ID (V3-12).
+func outputParameterIDAtLocked(b *Bridge, index int) (uint32, bool) {
+	_, paramID, ok := outputParameterChangeIDAtLocked(b, index)
+	return paramID, ok
+}
+
+func outputParameterChangeIDAtLocked(b *Bridge, index int) (pluginhost.ParamChange, uint32, bool) {
+	change, ok := outputParameterChangeAtLocked(b, index)
+	if !ok {
+		return pluginhost.ParamChange{}, 0, false
+	}
+	paramID, ok := b.paramIDLocked(change.Index)
+	if !ok {
+		return pluginhost.ParamChange{}, 0, false
+	}
+	return change, paramID, true
+}
+
 func clearOutputParameterChanges(b *Bridge) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return
+	}
 	b.lastParamChanges = nil
 }
 
@@ -1616,16 +1915,21 @@ func goVST3OutputParameterChangeCount(id C.uint64_t) C.int32_t {
 }
 
 //export goVST3OutputParameterChange
-func goVST3OutputParameterChange(id C.uint64_t, index C.int32_t, param, frame *C.int32_t, value *C.float) C.int {
+func goVST3OutputParameterChange(id C.uint64_t, index C.int32_t, param *C.uint32_t, frame *C.int32_t, value *C.float) C.int {
 	return bridgeValue(uint64(id), "goVST3OutputParameterChange", func(b *Bridge) C.int {
 		if param == nil || frame == nil || value == nil {
 			return 0
 		}
-		change, ok := outputParameterChangeAt(b, int(index))
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.closed.Load() {
+			return 0
+		}
+		change, paramID, ok := outputParameterChangeIDAtLocked(b, int(index))
 		if !ok {
 			return 0
 		}
-		*param = C.int32_t(change.Index)
+		*param = C.uint32_t(paramID)
 		*frame = C.int32_t(change.Frame)
 		*value = C.float(change.Value)
 		return 1
@@ -1648,7 +1952,7 @@ func goVST3OutputEvent(id C.uint64_t, index C.int32_t, frame *C.uint32_t, buffer
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if index < 0 || int(index) >= len(b.lastEvents) {
+		if b.closed.Load() || index < 0 || int(index) >= len(b.lastEvents) {
 			return 0
 		}
 		event := b.lastEvents[index]
@@ -1668,27 +1972,59 @@ func goVST3OutputEvent(id C.uint64_t, index C.int32_t, frame *C.uint32_t, buffer
 }
 
 // takeAutomateEvent is the testable core of goVST3TakeAutomateEvent. It
-// returns the oldest automation edit, if any.
-func takeAutomateEvent(b *Bridge) (param int32, value float32, ok bool) {
-	event, ok := b.takeAutomationEdit()
-	if !ok {
+// returns the oldest automation edit with the ParamID the outer host knows.
+// Events for an index that no longer exists are skipped (V3-12).
+func takeAutomateEvent(b *Bridge) (param uint32, value float32, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
 		return 0, 0, false
 	}
-	return event.param, event.value, true
+	for {
+		event, ok := b.takeAutomationEdit()
+		if !ok {
+			return 0, 0, false
+		}
+		paramID, ok := b.paramIDLocked(int(event.param))
+		if !ok {
+			continue
+		}
+		return paramID, event.value, true
+	}
 }
 
 // takeControlEvent is the testable core of goVST3TakeControlEvent. It returns
-// the oldest controller notification, if any.
-func takeControlEvent(b *Bridge) (kind, param int32, value float32, ok bool) {
-	event, ok := b.takeControlEdit()
-	if !ok {
+// the oldest controller notification with the outer ParamID. The update
+// display notification has no parameter and is always delivered.
+func takeControlEvent(b *Bridge) (kind int32, param uint32, value float32, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
 		return 0, 0, 0, false
 	}
-	return event.kind, event.param, event.value, true
+	for {
+		event, ok := b.takeControlEdit()
+		if !ok {
+			return 0, 0, 0, false
+		}
+		if event.kind == editUpdateDisplay {
+			// The inner plugin changed its parameter list, titles or
+			// values. Rebuild the index <-> ParamID map before the shim
+			// forwards restartComponent to the outer host, so a synchronous
+			// getParameterInfo sees the new table.
+			b.paramMapValid = false
+			return event.kind, 0, event.value, true
+		}
+		paramID, ok := b.paramIDLocked(int(event.param))
+		if !ok {
+			continue
+		}
+		return event.kind, paramID, event.value, true
+	}
 }
 
 //export goVST3TakeAutomateEvent
-func goVST3TakeAutomateEvent(id C.uint64_t, param *C.int32_t, value *C.float) C.int {
+func goVST3TakeAutomateEvent(id C.uint64_t, param *C.uint32_t, value *C.float) C.int {
 	return bridgeValue(uint64(id), "goVST3TakeAutomateEvent", func(b *Bridge) C.int {
 		if param == nil || value == nil {
 			return 0
@@ -1697,14 +2033,14 @@ func goVST3TakeAutomateEvent(id C.uint64_t, param *C.int32_t, value *C.float) C.
 		if !ok {
 			return 0
 		}
-		*param = C.int32_t(eventParam)
+		*param = C.uint32_t(eventParam)
 		*value = C.float(eventValue)
 		return 1
 	})
 }
 
 //export goVST3TakeControlEvent
-func goVST3TakeControlEvent(id C.uint64_t, kind, param *C.int32_t, value *C.float) C.int {
+func goVST3TakeControlEvent(id C.uint64_t, kind *C.int32_t, param *C.uint32_t, value *C.float) C.int {
 	return bridgeValue(uint64(id), "goVST3TakeControlEvent", func(b *Bridge) C.int {
 		if kind == nil || param == nil || value == nil {
 			return 0
@@ -1714,7 +2050,7 @@ func goVST3TakeControlEvent(id C.uint64_t, kind, param *C.int32_t, value *C.floa
 			return 0
 		}
 		*kind = C.int32_t(eventKind)
-		*param = C.int32_t(eventParam)
+		*param = C.uint32_t(eventParam)
 		*value = C.float(eventValue)
 		return 1
 	})
@@ -1730,6 +2066,10 @@ var templateState struct {
 	once sync.Once
 	mu   sync.Mutex
 	host pluginhost.Hosted
+	// err is the failure that produced the pass-through placeholder in host.
+	// The first component / controller that adopts the host must not report a
+	// successful initialization (V3-05).
+	err  error
 	cfg  config
 	desc pluginhost.Description
 }
@@ -1753,6 +2093,7 @@ func globalDescription() pluginhost.Description {
 		desc = pluginhost.ApplyConfig(desc, cfg)
 		templateState.mu.Lock()
 		templateState.host = host
+		templateState.err = err
 		templateState.cfg = cfg
 		templateState.desc = desc
 		templateState.mu.Unlock()
@@ -1760,19 +2101,21 @@ func globalDescription() pluginhost.Description {
 	return templateState.desc
 }
 
-func takeTemplateHost(cfg config) pluginhost.Hosted {
+func takeTemplateHost(cfg config) (pluginhost.Hosted, error) {
 	globalDescription()
 	templateState.mu.Lock()
 	defer templateState.mu.Unlock()
 	if templateState.host == nil {
-		return nil
+		return nil, nil
 	}
 	if templateState.cfg.Plugin != cfg.Plugin || templateState.cfg.PluginID != cfg.PluginID {
-		return nil
+		return nil, nil
 	}
 	host := templateState.host
+	err := templateState.err
 	templateState.host = nil
-	return host
+	templateState.err = nil
+	return host, err
 }
 
 func copyCCharArray(dst *C.char, capacity int, value string) {

@@ -13,6 +13,21 @@ import (
 
 const vst3MaxBlock = 8192
 
+// allVST3RestartFlags is every restartComponent flag the adapter knows. Bits
+// outside the mask are logged so a new SDK flag is not silently dropped.
+const allVST3RestartFlags = vst3host.RestartReloadComponent |
+	vst3host.RestartIOChanged |
+	vst3host.RestartParamValuesChanged |
+	vst3host.RestartLatencyChanged |
+	vst3host.RestartParamTitlesChanged |
+	vst3host.RestartMIDICCAssignmentChanged |
+	vst3host.RestartNoteExpressionChanged |
+	vst3host.RestartIOTitlesChanged |
+	vst3host.RestartPrefetchableSupportChanged |
+	vst3host.RestartRoutingInfoChanged |
+	vst3host.RestartKeyswitchChanged |
+	vst3host.RestartParamIDMappingChanged
+
 // vst3Hosted adapts format/vst3.Instance to the Hosted interface.
 type vst3Hosted struct {
 	inst      *vst3host.Instance
@@ -34,6 +49,11 @@ type vst3Hosted struct {
 
 	paramIndexes  map[uint32]int
 	outputChanges []ParamChange
+
+	// fatalErr records a failed reactivation. The plugin is inactive from
+	// then on and the adapter keeps reporting the error instead of
+	// resuming with silence.
+	fatalErr error
 
 	// Program list exposed to the wrapper. Hosted has one flat program
 	// list, so the first non-empty VST3 program list is used.
@@ -465,8 +485,9 @@ func (a *vst3Hosted) SetSampleRate(rate float64) {
 		return
 	}
 	a.mu.Lock()
+	oldRate, oldBlockSize := a.sampleRate, a.blockSize
 	a.sampleRate = rate
-	a.reconfigureLocked()
+	a.reconfigureLocked(oldRate, oldBlockSize)
 	a.mu.Unlock()
 }
 
@@ -475,14 +496,18 @@ func (a *vst3Hosted) SetBlockSize(frames int) {
 		return
 	}
 	a.mu.Lock()
+	oldRate, oldBlockSize := a.sampleRate, a.blockSize
 	a.blockSize = frames
-	a.reconfigureLocked()
+	a.reconfigureLocked(oldRate, oldBlockSize)
 	a.mu.Unlock()
 }
 
 func (a *vst3Hosted) Resume() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.fatalErr != nil {
+		return a.fatalErr
+	}
 	return a.activateLocked()
 }
 
@@ -495,14 +520,42 @@ func (a *vst3Hosted) Suspend() {
 	}
 }
 
-func (a *vst3Hosted) reconfigureLocked() {
+// failLocked records a failed reactivation. The error is sticky: Resume keeps
+// failing and Process returns the error instead of silence until the wrapper
+// is reloaded.
+func (a *vst3Hosted) failLocked(err error) {
+	if a.fatalErr != nil {
+		return
+	}
+	a.fatalErr = err
+	a.logger.Printf("inner VST3 plugin stopped: %v; processing will not resume until the wrapper is reloaded", err)
+}
+
+func (a *vst3Hosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 	if !a.active {
 		return
 	}
 	a.inst.Deactivate()
 	a.active = false
 	if err := a.activateLocked(); err != nil {
-		a.logger.Printf("VST3 reactivate failed: %v", err)
+		reactivateErr := fmt.Errorf("cannot reactivate the VST3 plugin: %w", err)
+		newRate, newBlockSize := a.sampleRate, a.blockSize
+		changed := oldRate > 0 && oldBlockSize > 0 && (oldRate != newRate || oldBlockSize != newBlockSize)
+		if changed {
+			// Roll back to the previous setup once. A plugin that rejected
+			// the new rate or block size usually still accepts the old one.
+			a.sampleRate, a.blockSize = oldRate, oldBlockSize
+			if retryErr := a.activateLocked(); retryErr != nil {
+				a.sampleRate, a.blockSize = newRate, newBlockSize
+				a.failLocked(fmt.Errorf("%v; cannot restore %v Hz / %d frames: %w",
+					reactivateErr, oldRate, oldBlockSize, retryErr))
+				return
+			}
+			a.logger.Printf("%v; continuing with %v Hz / %d frames",
+				reactivateErr, oldRate, oldBlockSize)
+			return
+		}
+		a.failLocked(reactivateErr)
 	}
 }
 
@@ -530,6 +583,9 @@ func (a *vst3Hosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 	defer a.mu.Unlock()
 	a.outputChanges = a.outputChanges[:0]
 	if !a.active {
+		if a.fatalErr != nil {
+			return nil, a.fatalErr
+		}
 		return nil, nil
 	}
 	if !a.doubleMode {
@@ -567,6 +623,9 @@ func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, even
 	defer a.mu.Unlock()
 	a.outputChanges = a.outputChanges[:0]
 	if !a.active {
+		if a.fatalErr != nil {
+			return nil, a.fatalErr
+		}
 		return nil, nil
 	}
 	if a.doubleMode {
@@ -704,16 +763,18 @@ func (a *vst3Hosted) CloseEditor() {
 
 func (a *vst3Hosted) EditorIdle() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	updateDisplay := false
+	defer func() {
+		a.mu.Unlock()
+		if updateDisplay && a.callbacks.UpdateDisplay != nil {
+			a.callbacks.UpdateDisplay()
+		}
+	}()
 	if a.inst == nil {
 		return
 	}
-	if flags := a.inst.TakeRestartFlags(); flags != 0 && a.active {
-		a.inst.Deactivate()
-		a.active = false
-		if err := a.activateLocked(); err != nil {
-			a.logger.Printf("VST3 restart failed: %v", err)
-		}
+	if a.handleRestartFlagsLocked() {
+		updateDisplay = true
 	}
 	if !a.editorOpen {
 		return
@@ -734,6 +795,61 @@ func (a *vst3Hosted) EditorIdle() {
 			a.callbacks.SizeWindow(width, height)
 		}
 	}
+}
+
+// handleRestartFlagsLocked applies one IComponentHandler::restartComponent
+// request by kind. Parameter-only changes rebuild the main-thread caches; IO,
+// routing and full reloads also deactivate, re-read the buses and activate
+// again. It reports whether the outer host should refresh its parameter
+// display.
+func (a *vst3Hosted) handleRestartFlagsLocked() bool {
+	flags := a.inst.TakeRestartFlags()
+	if flags == 0 {
+		return false
+	}
+	if unknown := flags &^ allVST3RestartFlags; unknown != 0 {
+		a.logger.Printf("inner VST3 plugin requested an unknown restart flag %#x", unknown)
+	}
+	if flags&vst3host.RestartMIDICCAssignmentChanged != 0 {
+		a.inst.RefreshMidiMapping()
+	}
+	latencyOnly := flags&vst3host.RestartLatencyChanged != 0 &&
+		flags&(vst3host.RestartIOChanged|vst3host.RestartReloadComponent|vst3host.RestartRoutingInfoChanged) == 0
+	if latencyOnly {
+		latency, tail := a.inst.RefreshLatencyTail()
+		a.info.LatencySamples = &latency
+		a.info.TailSamples = &tail
+	}
+	infoRefresh := flags&(vst3host.RestartReloadComponent|vst3host.RestartIOChanged|
+		vst3host.RestartIOTitlesChanged|vst3host.RestartPrefetchableSupportChanged|
+		vst3host.RestartRoutingInfoChanged) != 0
+	paramsChanged := flags&(vst3host.RestartReloadComponent|vst3host.RestartParamValuesChanged|
+		vst3host.RestartParamTitlesChanged|vst3host.RestartNoteExpressionChanged|
+		vst3host.RestartKeyswitchChanged|vst3host.RestartParamIDMappingChanged) != 0
+	if infoRefresh {
+		resume := a.active
+		if resume || a.inst.IsActive() {
+			a.inst.Deactivate()
+			a.active = false
+		}
+		info := a.inst.RefreshInfo()
+		if info.Path != "" || info.PluginName != "" {
+			a.info = info
+		}
+		if resume {
+			if err := a.activateLocked(); err != nil {
+				a.failLocked(fmt.Errorf("cannot reactivate the VST3 plugin after a restart: %w", err))
+			}
+		}
+		if flags&vst3host.RestartIOChanged != 0 || flags&vst3host.RestartRoutingInfoChanged != 0 {
+			a.logger.Printf("inner VST3 plugin changed its audio routing; the outer bus layout is fixed until the wrapper is reloaded")
+		}
+	}
+	if paramsChanged || infoRefresh {
+		a.buildParamIndexesLocked()
+		a.buildProgramCacheLocked()
+	}
+	return paramsChanged || infoRefresh
 }
 
 func (a *vst3Hosted) dispatchRunLoopLocked() {

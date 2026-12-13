@@ -20,15 +20,36 @@ type NotePort = core.NotePort
 // lib/clap.Parameter: values are plain values in the [Min, Max] range.
 type ParamInfo = core.Parameter
 
-// Requests reports the host requests a plugin made since the last call.
-// lib/clap reports additional request kinds (parameter rescan/flush, state
-// dirty, latency/tail changes and port rescans); this adapter keeps the
-// original comparable three-flag shape used by the JACK client and the
-// wrappers.
+// ParameterClear is one clap_host_params.clear request. It is an alias of
+// lib/clap.ParameterClear so callers do not have to import the library
+// package to inspect Requests.ParameterClear.
+type ParameterClear = core.ParameterClear
+
+// Requests reports the host requests a plugin made since the last call. It
+// mirrors lib/clap.Requests so the JACK client and the wrappers can answer
+// every clap_host request kind instead of only the three legacy flags. The
+// ParameterClear slice makes the value non-comparable; use Empty to test for
+// a drained request set.
 type Requests struct {
-	Restart  bool
-	Process  bool
-	Callback bool
+	Restart          bool
+	Process          bool
+	Callback         bool
+	ParameterRescan  uint32
+	ParameterClear   []core.ParameterClear
+	ParameterFlush   bool
+	StateDirty       bool
+	LatencyChanged   bool
+	TailChanged      bool
+	AudioPortsRescan uint32
+	NotePortsRescan  uint32
+}
+
+// Empty reports whether no request is pending.
+func (r Requests) Empty() bool {
+	return !r.Restart && !r.Process && !r.Callback &&
+		r.ParameterRescan == 0 && len(r.ParameterClear) == 0 &&
+		!r.ParameterFlush && !r.StateDirty && !r.LatencyChanged &&
+		!r.TailChanged && r.AudioPortsRescan == 0 && r.NotePortsRescan == 0
 }
 
 // GUIRequests reports the GUI requests a plugin sent to the host since the
@@ -59,4 +80,19 @@ const (
 	ParamIsBypass      = core.ParamIsBypass
 	ParamIsAutomatable = core.ParamIsAutomatable
 	ParamIsEnum        = core.ParamIsEnum
+)
+
+// Parameter rescan flags from clap/ext/params.h.
+const (
+	ParamRescanValues = core.ParamRescanValues
+	ParamRescanText   = core.ParamRescanText
+	ParamRescanInfo   = core.ParamRescanInfo
+	ParamRescanAll    = core.ParamRescanAll
+)
+
+// Parameter clear flags from clap/ext/params.h.
+const (
+	ParamClearAll         = core.ParamClearAll
+	ParamClearAutomations = core.ParamClearAutomations
+	ParamClearModulations = core.ParamClearModulations
 )

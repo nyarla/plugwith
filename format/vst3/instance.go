@@ -215,6 +215,58 @@ func (i *Instance) TakeRestartFlags() int32 {
 	return i.core.TakeRestartFlags()
 }
 
+// RefreshInfo re-reads the bus layout, latency and tail after an IO or full
+// component restart, and replaces Info with the new snapshot. The caller must
+// not be processing while this runs; deactivate the instance first.
+func (i *Instance) RefreshInfo() Info {
+	if i == nil {
+		return Info{}
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.core == nil {
+		return Info{}
+	}
+	info := infoFromCore(i.core.RefreshInfo())
+	if info.Path == "" && info.PluginName == "" {
+		// lib/vst3 returns the zero Info for a closed instance.
+		return Info{}
+	}
+	i.Info = info
+	return info
+}
+
+// RefreshLatencyTail re-reads getLatencySamples and getTailSamples without a
+// deactivate / activate cycle and updates Info.
+func (i *Instance) RefreshLatencyTail() (latency, tail uint32) {
+	if i == nil {
+		return 0, 0
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.core == nil {
+		return 0, 0
+	}
+	latency, tail = i.core.RefreshLatencyTail()
+	i.Info.LatencySamples = uint32Pointer(latency)
+	i.Info.TailSamples = uint32Pointer(tail)
+	return latency, tail
+}
+
+// RefreshMidiMapping re-queries the controller's IMidiMapping interface after
+// a kMidiCCAssignmentChanged restart request.
+func (i *Instance) RefreshMidiMapping() {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.core == nil {
+		return
+	}
+	i.core.RefreshMidiMapping()
+}
+
 // closedError reports a call on a nil or already closed Instance. It uses the
 // lib/vst3 error type so callers can test it with errors.Is(err,
 // libvst3.ErrClosed) after importing github.com/nyarla/plugwith/lib/vst3.

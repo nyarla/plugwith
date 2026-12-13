@@ -68,7 +68,6 @@ func TestHostOpcodesMatchLocalLibrary(t *testing.T) {
 		{"idle", hostIdle, int32(vst2.HostIdle)},
 		{"getTime", hostGetTime, int32(vst2.HostGetTime)},
 		{"processEvents", hostProcessEvents, int32(vst2.HostProcessEvents)},
-		{"ioChanged", hostIOChanged, int32(vst2.HostIOChanged)},
 		{"needIdle", hostNeedIdle, int32(vst2.HostNeedIdle)},
 		{"sizeWindow", hostSizeWindow, int32(vst2.HostSizeWindow)},
 		{"getSampleRate", hostGetSampleRate, int32(vst2.HostGetSampleRate)},

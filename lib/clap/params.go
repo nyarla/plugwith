@@ -33,6 +33,30 @@ const (
 	ParamIsEnum                  uint32 = 1 << 16
 )
 
+// clap_param_rescan_flags from clap/ext/params.h.
+const (
+	// ParamRescanValues means the parameter values changed, for example
+	// after loading a preset.
+	ParamRescanValues uint32 = 1 << 0
+	// ParamRescanText means the value-to-text conversion changed.
+	ParamRescanText uint32 = 1 << 1
+	// ParamRescanInfo means names, modules or flags changed.
+	ParamRescanInfo uint32 = 1 << 2
+	// ParamRescanAll invalidates everything the host knows about
+	// parameters. It may only be used while the plugin is deactivated.
+	ParamRescanAll uint32 = 1 << 3
+)
+
+// clap_param_clear_flags from clap/ext/params.h.
+const (
+	// ParamClearAll clears every reference to a parameter.
+	ParamClearAll uint32 = 1 << 0
+	// ParamClearAutomations clears the host automation of a parameter.
+	ParamClearAutomations uint32 = 1 << 1
+	// ParamClearModulations clears the modulations of a parameter.
+	ParamClearModulations uint32 = 1 << 2
+)
+
 // MaxParameters bounds parameter enumeration.
 const MaxParameters = 4096
 

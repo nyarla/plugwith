@@ -162,7 +162,8 @@ typedef struct gain_plugin {
 	clap_plugin_t       plugin;
 	const clap_host_t  *host;
 
-	double params[10];
+	double params[11];
+	bool   extra_param;
 	uint32_t host_flags;
 	int      timer_ticks;
 	int      main_thread_calls;
@@ -222,6 +223,32 @@ static void gain_thread_trace(const char *event, const clap_host_t *host) {
 #else
 #define GAIN_THREAD_TRACE(event, host) ((void)(event), (void)(host))
 #endif
+
+// gain_rejects_rate reports whether PWCLAP_REJECT_SAMPLE_RATE lists the
+// sample rate. The value is a comma separated list of rates, so a test can
+// make activate fail for the new rate and for the previous-rate fallback.
+static bool gain_rejects_rate(double sample_rate) {
+	const char *list = getenv("PWCLAP_REJECT_SAMPLE_RATE");
+	if (list == NULL || list[0] == '\0') {
+		return false;
+	}
+	const char *cursor = list;
+	while (*cursor != '\0') {
+		char *end = NULL;
+		double rate = strtod(cursor, &end);
+		if (end == cursor) {
+			break;
+		}
+		if (rate == sample_rate) {
+			return true;
+		}
+		cursor = end;
+		if (*cursor == ',') {
+			cursor++;
+		}
+	}
+	return false;
+}
 
 #if !PWCLAP_BAD_INIT
 static uint32_t gain_host_flags(const clap_host_t *host) {
@@ -313,10 +340,19 @@ static bool gain_activate(const clap_plugin_t *plugin, double sample_rate,
 	gain_plugin *p = gain_of(plugin);
 	const clap_host_t *host = p->host;
 	GAIN_THREAD_TRACE("activate", host);
+	if (gain_rejects_rate(sample_rate)) {
+		return false;
+	}
 	if (host != NULL && host->get_extension != NULL) {
 		const clap_host_params_t *params =
 			(const clap_host_params_t *)host->get_extension(host, CLAP_EXT_PARAMS);
 		if (params != NULL) {
+			if (getenv("PWCLAP_PARAM_EXTRA") != NULL) {
+				p->extra_param = true;
+				if (params->rescan != NULL) {
+					params->rescan(host, CLAP_PARAM_RESCAN_ALL);
+				}
+			}
 			if (params->rescan != NULL) {
 				params->rescan(host, CLAP_PARAM_RESCAN_VALUES);
 			}
@@ -389,14 +425,16 @@ static void gain_reset(const clap_plugin_t *plugin) {
 /* ------------------------------------------------------------------------- */
 
 #if !PWCLAP_NO_PARAMS
-static const char *const gain_param_names[10] = {
+static const char *const gain_param_names[11] = {
 	"Gain", "Mode", "Readonly", "Bypass", "Ticks",
 	"Host", "Steady", "Tempo", "Transport", "Main",
+	"Extra",
 };
 
-static const char *const gain_param_modules[10] = {
+static const char *const gain_param_modules[11] = {
 	"Main", "Main", "Info", "Main", "Info",
 	"Info", "Info", "Info", "Info", "Info",
+	"Extended",
 };
 
 static double gain_param_min(int index) {
@@ -450,7 +488,7 @@ static uint32_t gain_param_flags(int index) {
 #endif
 
 static double *gain_param_slot(gain_plugin *p, clap_id id) {
-	if (id < 1 || id > 10) {
+	if (id < 1 || id > 11) {
 		return NULL;
 	}
 	return &p->params[id - 1];
@@ -473,14 +511,13 @@ static double gain_param_value(gain_plugin *p, clap_id id) {
 }
 
 static uint32_t gain_params_count(const clap_plugin_t *plugin) {
-	(void)plugin;
-	return 10;
+	gain_plugin *p = gain_of(plugin);
+	return p->extra_param ? 11 : 10;
 }
 
 static bool gain_params_get_info(const clap_plugin_t *plugin, uint32_t index,
                                  clap_param_info_t *info) {
-	(void)plugin;
-	if (index >= 10 || info == NULL) {
+	if (info == NULL || index >= gain_params_count(plugin)) {
 		return false;
 	}
 	memset(info, 0, sizeof(*info));
@@ -498,7 +535,7 @@ static bool gain_params_get_info(const clap_plugin_t *plugin, uint32_t index,
 static bool gain_params_get_value(const clap_plugin_t *plugin, clap_id id,
                                   double *out_value) {
 	gain_plugin *p = gain_of(plugin);
-	if (out_value == NULL || id < 1 || id > 10) {
+	if (out_value == NULL || id < 1 || id > 11) {
 		return false;
 	}
 	*out_value = gain_param_value(p, id);
@@ -509,7 +546,7 @@ static bool gain_params_value_to_text(const clap_plugin_t *plugin, clap_id id,
                                       double value, char *out_buffer,
                                       uint32_t out_buffer_capacity) {
 	(void)plugin;
-	if (out_buffer == NULL || out_buffer_capacity == 0 || id < 1 || id > 10) {
+	if (out_buffer == NULL || out_buffer_capacity == 0 || id < 1 || id > 11) {
 		return false;
 	}
 	switch (id) {
@@ -535,7 +572,7 @@ static bool gain_params_value_to_text(const clap_plugin_t *plugin, clap_id id,
 static bool gain_params_text_to_value(const clap_plugin_t *plugin, clap_id id,
                                       const char *text, double *out_value) {
 	(void)plugin;
-	if (text == NULL || out_value == NULL || id < 1 || id > 10) {
+	if (text == NULL || out_value == NULL || id < 1 || id > 11) {
 		return false;
 	}
 	if (id == 2) {
@@ -587,7 +624,6 @@ static void gain_params_flush(const clap_plugin_t *plugin,
 				double *slot = gain_param_slot(p, param->param_id);
 				if (slot != NULL) {
 					*slot = param->value;
-					p->params[param->param_id - 1] = param->value;
 				}
 			}
 			if (out != NULL) {
@@ -762,6 +798,10 @@ static const clap_plugin_state_t gain_state_ext = {
 
 static uint32_t gain_latency_get(const clap_plugin_t *plugin) {
 	(void)plugin;
+	const char *value = getenv("PWCLAP_LATENCY");
+	if (value != NULL && value[0] != '\0') {
+		return (uint32_t)strtoul(value, NULL, 10);
+	}
 	return 64;
 }
 
@@ -771,6 +811,10 @@ static const clap_plugin_latency_t gain_latency_ext = {
 
 static uint32_t gain_tail_get(const clap_plugin_t *plugin) {
 	(void)plugin;
+	const char *value = getenv("PWCLAP_TAIL");
+	if (value != NULL && value[0] != '\0') {
+		return (uint32_t)strtoul(value, NULL, 10);
+	}
 	return 128;
 }
 

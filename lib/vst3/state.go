@@ -39,19 +39,21 @@ func (i *Instance) State() (State, error) {
 
 // SetState restores both halves of the plugin state. The component is
 // restored first, then the controller. If no controller exists the controller
-// half is ignored.
+// half is ignored. A restore invalidates automation queued before it, so a
+// failed restore also discards that automation instead of letting it reach
+// the component on the next process call. The half setters keep their own
+// contract and do not clear the queue.
 func (i *Instance) SetState(state State) error {
+	defer i.ClearPendingParameters()
 	if err := i.SetComponentState(state.Component); err != nil {
 		return err
 	}
 	if len(state.Controller) == 0 && !i.HasEditor() {
-		i.ClearPendingParameters()
 		return nil
 	}
 	if err := i.SetControllerState(state.Controller); err != nil {
 		return err
 	}
-	i.ClearPendingParameters()
 	return nil
 }
 
