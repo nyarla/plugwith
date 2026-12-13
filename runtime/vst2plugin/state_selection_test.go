@@ -639,3 +639,61 @@ func TestSetChunkPrefersCompleteStateAndFallsBack(t *testing.T) {
 		t.Errorf("legacy fallback = %+v, want the inner chunk", base.chunks)
 	}
 }
+
+func TestSetChunkRestoresParametersByStableID(t *testing.T) {
+	host := newStateTestHosted(3)
+	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so"}, host)
+	p.setChunk(false, stateFor(t, config{Plugin: "/opt/plugins/one.so"}, []stateParam{
+		// The ID wins over the recorded index (X-15).
+		{ID: 102, Index: 0, Value: 0.5},
+		// An unknown ID falls back to the index.
+		{ID: 999, Index: 1, Value: 0.25},
+		// VST2 parameters have no ID and are restored by index.
+		{Index: 0, Value: 0.75},
+	}, nil))
+
+	if got := host.params[2]; got != 0.5 {
+		t.Errorf("parameter 2 = %v, want the value restored by ID (0.5)", got)
+	}
+	if got := host.params[1]; got != 0.25 {
+		t.Errorf("parameter 1 = %v, want the index fallback (0.25)", got)
+	}
+	if got := host.params[0]; got != 0.75 {
+		t.Errorf("parameter 0 = %v, want the index restore (0.75)", got)
+	}
+	if message := lastReportedError(p); message != "" {
+		t.Errorf("setChunk reported %q, want no message", message)
+	}
+}
+
+func TestSetChunkFallsBackToIndexForDuplicateIDs(t *testing.T) {
+	host := newStateTestHosted(3)
+	host.infos[0].ID = 100
+	host.infos[1].ID = 100
+	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so"}, host)
+	p.setChunk(false, stateFor(t, config{Plugin: "/opt/plugins/one.so"}, []stateParam{
+		{ID: 100, Index: 2, Value: 0.5},
+	}, nil))
+
+	if got := host.params[2]; got != 0.5 {
+		t.Errorf("parameter 2 = %v, want the index fallback (0.5)", got)
+	}
+	if got := host.params[0]; got != 0.1 {
+		t.Errorf("parameter 0 = %v, want the unchanged 0.1 for an ambiguous ID", got)
+	}
+}
+
+func TestSetChunkSkipsOutOfRangeParameterIndexes(t *testing.T) {
+	host := newStateTestHosted(2)
+	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so"}, host)
+	p.setChunk(false, stateFor(t, config{Plugin: "/opt/plugins/one.so"}, []stateParam{
+		{Index: 0xFFFFFFFF, Value: 0.5},
+	}, nil))
+
+	if got := host.params[0]; got != 0.1 {
+		t.Errorf("parameter 0 = %v, want the unchanged 0.1", got)
+	}
+	if got := host.params[1]; got != 0.2 {
+		t.Errorf("parameter 1 = %v, want the unchanged 0.2", got)
+	}
+}

@@ -497,10 +497,7 @@ func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
 	if ptr == nil {
 		return 0
 	}
-	state := wrapperState{
-		Config:   p.cfg,
-		HasInner: true,
-	}
+	state := wrapperState{Config: p.cfg}
 	if p.host.CanSaveState() {
 		if data, err := p.host.State(); err == nil {
 			state.InnerChunk = data
@@ -514,7 +511,6 @@ func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
 	if len(state.InnerChunk) > maxStateChunk {
 		p.reportError("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
 		state.InnerChunk = nil
-		state.HasInner = false
 	}
 	count := p.host.NumParams()
 	if count > maxStateParams {
@@ -581,12 +577,8 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 	if state.Config.Product != "" {
 		p.cfg.Product = state.Config.Product
 	}
-	for _, param := range state.Params {
-		if int(param.Index) < p.host.NumParams() {
-			p.host.SetParamValue(int(param.Index), param.Value)
-		}
-	}
-	if state.HasInner && len(state.InnerChunk) > 0 {
+	restoreStateParams(p.host, state.Params)
+	if len(state.InnerChunk) > 0 {
 		if p.host.CanRestoreState() {
 			err := p.host.SetState(state.InnerChunk)
 			if err == nil {

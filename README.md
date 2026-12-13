@@ -390,8 +390,12 @@ float32 のみ、または float64 のみの場合は、ラッパーが変換し
 
 VST2 の state chunk には内部プラグインのパス・ID、内部プラグインの完全な
 state（VST2 は bank / program chunk、VST3 は component / controller、
-CLAP は `clap.state`）、正規化パラメータ値を保存します。VST3 内部の
-プログラム一覧と切り替え（program change パラメータ経由）に対応します。
+CLAP は `clap.state`）、正規化パラメータ値を保存します。state は長さ付き
+フィールドと CRC32 を持つ形式で、未知フィールドを読み飛ばせるため、将来の
+フィールド追加でも古い実装が壊れません。旧形式の state も読み込めます。
+パラメータは内部プラグインの安定 ID を優先して復元し、ID を持たない VST2
+内部では index を使います。VST3 内部のプログラム一覧と切り替え（program
+change パラメータ経由）に対応します。
 CLAP にはプログラムの概念がないため、プログラム操作はありません。
 
 state はホストのプロジェクトファイルに保存されるため、読み込む側では
@@ -481,9 +485,11 @@ pressure / MIDI CC / SysEx は内部プラグインの MIDI 入力へ変換し�
 通知として別経路で渡し、オーディオスレッドの process が消費することは
 ありません。
 
-パラメータは VST3 の ParamID として 0 から始まるインデックスを公開し、
+パラメータは VST3 の ParamID として内部プラグインの安定 ID を公開し、
 `IEditController` の表示文字列・ステップ数・オートメーション可否を内部
-プラグインから取得します。内部プラグインのプログラム一覧は `IUnitInfo` の
+プラグインから取得します。安定 ID を持たない VST2 内部では 0 から始まる
+インデックスを ParamID として使います。オートメーションと state も同じ
+ID で対応付けます。内部プラグインのプログラム一覧は `IUnitInfo` の
 program list として公開します。VST3 内部は program change パラメータ経由で
 切り替え、VST2 内部は `SetProgram` 経由で切り替えます。CLAP にはプログラムの
 概念がありません。VST3 が複数の program list を持つ場合は先頭のリストだけを
@@ -493,7 +499,9 @@ state は VST3 の `IComponent::getState` / `setState` と
 `IEditController::getState` / `setState` に保存します。ラッパーの設定、
 内部プラグインの完全な state（VST2 は bank / program chunk、VST3 は
 component / controller、CLAP は `clap.state`）、正規化パラメータ値を
-含みます。
+含みます。state は長さ付きフィールドと CRC32 を持つ形式で、未知フィールド
+を読み飛ばせます。旧形式の state も読み込めます。パラメータは安定 ID を
+優先して復元し、ID を持たない VST2 内部では index を使います。
 
 state はホストのプロジェクトファイルに保存されるため、読み込む側では
 中身を信頼しません。state に記録された内部プラグインのパス・ID は、

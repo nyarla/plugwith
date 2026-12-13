@@ -58,10 +58,10 @@ uint32_t goVST3LatencySamples(uint64_t id);
 uint32_t goVST3TailSamples(uint64_t id);
 int32_t goVST3ParamCount(uint64_t id);
 int goVST3ParamInfo(uint64_t id, int32_t index, pw_vst3_param_info* out);
-double goVST3ParamValue(uint64_t id, int32_t index);
-void goVST3SetParamValue(uint64_t id, int32_t index, double value);
-int goVST3ParamDisplay(uint64_t id, int32_t index, double value, char* out, int32_t capacity);
-int goVST3CanAutomate(uint64_t id, int32_t index);
+double goVST3ParamValue(uint64_t id, uint32_t param);
+void goVST3SetParamValue(uint64_t id, uint32_t param, double value);
+int goVST3ParamDisplay(uint64_t id, uint32_t param, double value, char* out, int32_t capacity);
+int goVST3CanAutomate(uint64_t id, uint32_t param);
 int32_t goVST3ProgramCount(uint64_t id);
 int32_t goVST3Program(uint64_t id);
 int goVST3SetProgram(uint64_t id, int32_t index);
@@ -89,10 +89,10 @@ int32_t goVST3OutputEventCount(uint64_t id);
 int goVST3OutputEvent(uint64_t id, int32_t index, uint32_t* frame, uint8_t* buffer,
                       uint32_t capacity, uint32_t* size);
 int32_t goVST3OutputParameterChangeCount(uint64_t id);
-int goVST3OutputParameterChange(uint64_t id, int32_t index, int32_t* param, int32_t* frame, float* value);
+int goVST3OutputParameterChange(uint64_t id, int32_t index, uint32_t* param, int32_t* frame, float* value);
 void goVST3ClearOutputParameterChanges(uint64_t id);
-int goVST3TakeAutomateEvent(uint64_t id, int32_t* param, float* value);
-int goVST3TakeControlEvent(uint64_t id, int32_t* kind, int32_t* param, float* value);
+int goVST3TakeAutomateEvent(uint64_t id, uint32_t* param, float* value);
+int goVST3TakeControlEvent(uint64_t id, int32_t* kind, uint32_t* param, float* value);
 }
 
 namespace {
@@ -799,7 +799,7 @@ private:
 			int32 offset = 0;
 			ParamValue value = 0;
 			if (queue->getPoint(points - 1, offset, value) == kResultOk)
-				goVST3SetParamValue(bridge_, static_cast<int32>(queue->getParameterId()), value);
+				goVST3SetParamValue(bridge_, queue->getParameterId(), value);
 		}
 	}
 
@@ -812,7 +812,7 @@ private:
 		const int32 count = std::min<int32>(goVST3OutputParameterChangeCount(bridge_), kMaxParams);
 		for (int32 i = 0; i < count; i++)
 		{
-			int32 param = 0;
+			uint32 param = 0;
 			int32 frame = 0;
 			float value = 0;
 			if (!goVST3OutputParameterChange(bridge_, i, &param, &frame, &value))
@@ -837,7 +837,7 @@ private:
 		// with a valid list can still return the automation.
 		if (changes == nullptr)
 			return;
-		int32 param = 0;
+		uint32 param = 0;
 		float value = 0;
 		while (goVST3TakeAutomateEvent(bridge_, &param, &value))
 		{
@@ -1112,7 +1112,7 @@ public:
 		if (!ensureBridge())
 			return kResultFalse;
 		char buffer[512] = {};
-		if (!goVST3ParamDisplay(bridge_, static_cast<int32>(id), value, buffer,
+		if (!goVST3ParamDisplay(bridge_, static_cast<uint32_t>(id), value, buffer,
 		                        sizeof(buffer)))
 			return kResultFalse;
 		setString(string, buffer);
@@ -1138,14 +1138,14 @@ public:
 	{
 		if (!ensureBridge())
 			return 0;
-		return goVST3ParamValue(bridge_, static_cast<int32>(id));
+		return goVST3ParamValue(bridge_, static_cast<uint32_t>(id));
 	}
 
 	tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue value) override
 	{
 		if (!ensureBridge())
 			return kResultFalse;
-		goVST3SetParamValue(bridge_, static_cast<int32>(id), value);
+		goVST3SetParamValue(bridge_, static_cast<uint32_t>(id), value);
 		return kResultOk;
 	}
 
@@ -1255,7 +1255,7 @@ public:
 		if (bridge_ == 0 || handler_ == nullptr)
 			return;
 		int32 kind = 0;
-		int32 param = 0;
+		uint32 param = 0;
 		float value = 0;
 		while (goVST3TakeControlEvent(bridge_, &kind, &param, &value))
 		{

@@ -252,6 +252,19 @@ func TestBridgeValueRecoversPanicsFromEveryHostedMethod(t *testing.T) {
 		call    func(t *testing.T, b *Bridge, id uint64)
 	}{
 		{
+			export: "goVST3Initialize",
+			call: func(t *testing.T, b *Bridge, id uint64) {
+				if got := bridgeValue(id, "goVST3Initialize", func(b *Bridge) int {
+					if b.Initialize() {
+						return 1
+					}
+					return 0
+				}); got != 0 {
+					t.Errorf("goVST3Initialize = %d, want 0", got)
+				}
+			},
+		},
+		{
 			export: "goVST3SetSampleRate",
 			call: func(t *testing.T, b *Bridge, id uint64) {
 				bridgeVoid(id, "goVST3SetSampleRate", func(b *Bridge) { b.SetSampleRate(48000) })
@@ -582,22 +595,6 @@ func TestBridgeValueRecoversPanicsFromEveryHostedMethod(t *testing.T) {
 // still run through the same bridgeValue/bridgeVoid guard; these cases assert
 // the ordinary result rather than a recovered panic.
 func TestVST3ExportsWithoutANativePanicPath(t *testing.T) {
-	t.Run("Initialize", func(t *testing.T) {
-		b, logs, id := newPanicBridge(t)
-		_ = b
-		if got := bridgeValue(id, "goVST3Initialize", func(b *Bridge) int {
-			if b.Initialize() {
-				return 1
-			}
-			return 0
-		}); got != 1 {
-			t.Fatalf("goVST3Initialize = %d, want 1", got)
-		}
-		if logs.Len() != 0 {
-			t.Fatalf("unexpected report: %s", logs.String())
-		}
-	})
-
 	t.Run("SetProcessing", func(t *testing.T) {
 		b, logs, id := newPanicBridge(t)
 		_ = b
