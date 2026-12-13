@@ -1,6 +1,10 @@
 package jack
 
-import "fmt"
+import (
+	"fmt"
+	"io"
+	"log"
+)
 
 // portPlan describes the JACK ports that reflect a plugin's type and declared
 // connectivity.
@@ -32,4 +36,17 @@ func (p portPlan) audioInPortName(channel int) string {
 		return fmt.Sprintf("sidechain_in_%d", sidechain)
 	}
 	return fmt.Sprintf("audio_in_%d", channel)
+}
+
+// discardLogger drops every line. The runtime constructors accept a nil
+// logger for embedders and tests; using a shared discard logger keeps the
+// request handlers and the process callback free of nil checks.
+var discardLogger = log.New(io.Discard, "", 0)
+
+// orDiscardLogger returns logger, or discardLogger when it is nil.
+func orDiscardLogger(logger *log.Logger) *log.Logger {
+	if logger != nil {
+		return logger
+	}
+	return discardLogger
 }

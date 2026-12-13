@@ -732,9 +732,22 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   Xwayland の埋め込みウィンドウは、プラグインの描画方式によっては
   正しく表示できないことがあります。その場合は `-gui-floating` を
   指定してください（プラグインがフローティングに対応している必要があります）。
-- CLAP の `host.request_restart` / `request_process` は要求として記録し、
-  `request_restart` だけメインスレッドで deactivate / activate します。
-  `request_process` はログのみで、処理状態は変更しません。
+- CLAP の `host.request_restart` / `request_process`、parameter の
+  rescan / clear / flush、state dirty、latency / tail 変更、audio / note
+  port rescan は要求として記録し、JACK とラッパーのメインスレッドで処理
+  します。`request_restart` は deactivate / activate、rescan はパラメータ
+  一覧の再構築と `audioMasterUpdateDisplay` 相当の通知、latency / tail は
+  再取得、`request_process` はログのみで処理状態は変更しません。
+  `request_flush` は inactive なら main thread で `clap_plugin_params.flush`
+  を呼び、active なら次の `process` が保留中の自動化を届けます。
+- VST3 の `restartComponent` はフラグ別に処理します。latency 変更は
+  deactivate せず再取得し、parameter values / titles / ParamID マッピング
+  の変更はキャッシュと ParamID 対応表を再構築し、IO / routing / 全体
+  reload は deactivate → 情報再取得 → JACK ポート再登録 → activate の
+  順で反映します。MIDI CC 割り当ての変更では `IMidiMapping` を再取得
+  します。VST3 SDK は latency 変更時の deactivate / activate を求めますが、
+  本実装は active のまま `getLatencySamples` を再取得します。activate 時
+  にしか latency を更新しないプラグインでは古い値が残る場合があります。
 - JACK のリアルタイムスレッド内で Go の割り当て（MIDI イベントの変換や
   バッファサイズ変更時の再確保）が発生します。通常のバッファサイズでは
   動作しますが、厳密なリアルタイム性は保証しません。

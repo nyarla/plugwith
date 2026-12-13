@@ -437,3 +437,26 @@ func TestConcurrentCloseAndProcess(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestRefreshLatencyTail(t *testing.T) {
+	inst, err := Open(buildModule(t), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.Activate(48000, 64, false); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	if inst.Info.LatencySamples == nil || *inst.Info.LatencySamples != 7 {
+		t.Fatalf("initial latency = %+v, want 7", inst.Info.LatencySamples)
+	}
+	t.Setenv("PW_VST3_FIXTURE_LATENCY", "99")
+	latency, _ := inst.RefreshLatencyTail()
+	if latency != 99 {
+		t.Fatalf("RefreshLatencyTail latency = %d, want 99", latency)
+	}
+	if inst.Info.LatencySamples == nil || *inst.Info.LatencySamples != 99 {
+		t.Errorf("Info.LatencySamples = %+v, want 99", inst.Info.LatencySamples)
+	}
+	inst.RefreshMidiMapping()
+}

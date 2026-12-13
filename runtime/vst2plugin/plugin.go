@@ -254,6 +254,9 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 		return 0
 	case opEditIdle:
 		p.host.EditorIdle()
+		// The inner plugin may have reported a parameter rescan (CL-19).
+		// Refresh the AEffect counts so the outer host re-reads them.
+		p.writeEffect()
 		return 0
 	case opGetChunk:
 		return p.getChunk(index > 0, ptr)
@@ -317,6 +320,7 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 		return 1
 	case opIdle:
 		p.host.EditorIdle()
+		p.writeEffect()
 		return 0
 	case opGetParameterProperties:
 		if index < 0 || int(index) >= p.host.NumParams() {

@@ -133,8 +133,12 @@ func TestAliases(t *testing.T) {
 		t.Errorf("ParamInfo = %+v", param)
 	}
 	var requests Requests
-	if requests != (Requests{}) {
+	if !requests.Empty() {
 		t.Errorf("zero Requests = %+v", requests)
+	}
+	var clear ParameterClear = core.ParameterClear{ID: 1, Flags: core.ParamClearAll}
+	if clear.ID != 1 || clear.Flags != core.ParamClearAll {
+		t.Errorf("ParameterClear = %+v", clear)
 	}
 	var gui GUIRequests = core.GUIRequests{Resize: true, Width: 320, Height: 240}
 	if !gui.Resize || gui.Width != 320 {

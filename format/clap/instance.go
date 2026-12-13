@@ -278,11 +278,69 @@ func (i *Instance) TakeRequests() Requests {
 		return Requests{}
 	}
 	requests := i.core.TakeRequests()
-	return Requests{
-		Restart:  requests.Restart,
-		Process:  requests.Process,
-		Callback: requests.Callback,
+	out := Requests{
+		Restart:          requests.Restart,
+		Process:          requests.Process,
+		Callback:         requests.Callback,
+		ParameterRescan:  requests.ParameterRescan,
+		ParameterFlush:   requests.ParameterFlush,
+		StateDirty:       requests.StateDirty,
+		LatencyChanged:   requests.LatencyChanged,
+		TailChanged:      requests.TailChanged,
+		AudioPortsRescan: requests.AudioPortsRescan,
+		NotePortsRescan:  requests.NotePortsRescan,
 	}
+	if len(requests.ParameterClear) > 0 {
+		out.ParameterClear = append([]core.ParameterClear(nil), requests.ParameterClear...)
+	}
+	return out
+}
+
+// RefreshInfo re-reads ports, latency, tail and editor availability after a
+// plugin restart, and replaces Info with the new snapshot. It is a no-op
+// while the instance is active; deactivate first and call RefreshInfo before
+// reactivating.
+func (i *Instance) RefreshInfo() Info {
+	if i == nil || i.core == nil {
+		return Info{}
+	}
+	info := i.core.RefreshInfo()
+	if info.Format == "" {
+		// lib/clap returns the zero Info for a closed instance.
+		return Info{}
+	}
+	converted := infoFromInstance(info, i.core.ParameterCount())
+	i.Info = &converted
+	return converted
+}
+
+// RefreshLatencyTail re-reads clap.latency and clap.tail while the plugin is
+// active and updates Info. It is used to answer the latency_changed /
+// tail_changed host requests without deactivating the plugin.
+func (i *Instance) RefreshLatencyTail() (latency, tail uint32) {
+	if i == nil || i.core == nil || i.Info == nil {
+		return 0, 0
+	}
+	latency, tail = i.core.RefreshLatencyTail()
+	i.Info.LatencySamples = uint32Pointer(latency)
+	i.Info.TailSamples = uint32Pointer(tail)
+	return latency, tail
+}
+
+// FlushParameters delivers queued parameter changes through
+// clap_plugin_params.flush without processing audio. CLAP requires this on
+// the main thread while the plugin is inactive, or on the audio thread while
+// it is active. The returned changes are the parameter values the plugin
+// emitted from the flush.
+func (i *Instance) FlushParameters() ([]ParameterChange, error) {
+	if i == nil || i.core == nil {
+		return nil, errors.New("clap plugin is closed")
+	}
+	events, err := i.core.FlushParameters(nil)
+	if err != nil {
+		return nil, err
+	}
+	return parameterChangesFromCore(events), nil
 }
 
 // QueueParameter asks the plugin to apply a plain parameter value in the next

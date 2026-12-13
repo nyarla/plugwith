@@ -39,6 +39,12 @@ type clapHosted struct {
 	params      []clap.ParamInfo
 	paramIDs    map[uint32]int
 
+	// portsDirty records an audio/note port rescan request that arrived
+	// while the plugin was active. CLAP allows the host to re-read the port
+	// lists, but the wrapper cannot change its outer port layout, so the
+	// refresh is deferred until the plugin is deactivated.
+	portsDirty bool
+
 	// suspended is set by Suspend before it waits for the audio thread, so
 	// a process callback that arrives in between runs stop_processing and
 	// returns silence instead of restarting the plugin.
@@ -120,6 +126,48 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 		}
 	}
 	return a, nil
+}
+
+// rebuildParamsLocked re-reads the clap.params list after a rescan request.
+// The host keeps using parameter indexes, so pending automation for indexes
+// that no longer exist is dropped.
+func (a *clapHosted) rebuildParamsLocked() {
+	if a.inst == nil {
+		return
+	}
+	// Pending automation is keyed by index. Carry it across the rescan by
+	// stable ID so a reordered list does not apply a value to a different
+	// parameter.
+	pendingByID := make(map[uint32]float32, len(a.pending))
+	for index, value := range a.pending {
+		if index >= 0 && index < len(a.params) {
+			pendingByID[a.params[index].ID] = value
+		}
+	}
+	count := a.inst.ParameterCount()
+	if count > 4096 {
+		count = 4096
+	}
+	if count < 0 {
+		count = 0
+	}
+	params := make([]clap.ParamInfo, 0, count)
+	for index := 0; index < count; index++ {
+		if info, ok := a.inst.ParameterInfo(index); ok {
+			params = append(params, info)
+		}
+	}
+	a.params = params
+	a.paramIDs = make(map[uint32]int, len(params))
+	for index, info := range params {
+		a.paramIDs[info.ID] = index
+	}
+	clear(a.pending)
+	for id, value := range pendingByID {
+		if index, ok := a.paramIDs[id]; ok {
+			a.pending[index] = value
+		}
+	}
 }
 
 func (a *clapHosted) SetCallbacks(callbacks Callbacks) {
@@ -436,6 +484,7 @@ func (a *clapHosted) Suspend() {
 	defer a.mu.Unlock()
 	a.stopProcessingLocked()
 	a.inst.Deactivate()
+	a.refreshAfterDeactivateLocked()
 	a.active = false
 	a.suspended = false
 	a.stopDone = nil
@@ -511,6 +560,7 @@ func (a *clapHosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 	}
 	a.stopProcessingLocked()
 	a.inst.Deactivate()
+	a.refreshAfterDeactivateLocked()
 	a.active = false
 	if err := a.activateLocked(); err != nil {
 		reactivateErr := fmt.Errorf("cannot reactivate the CLAP plugin: %w", err)
@@ -532,6 +582,17 @@ func (a *clapHosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 		}
 		a.failLocked(reactivateErr)
 	}
+}
+
+// refreshAfterDeactivateLocked applies a deferred audio/note port rescan. The
+// CLAP port lists can be re-read at any time, but the wrapper cannot change
+// its outer port layout, so the new values are only adopted while inactive.
+func (a *clapHosted) refreshAfterDeactivateLocked() {
+	if !a.portsDirty {
+		return
+	}
+	a.portsDirty = false
+	a.inst.RefreshInfo()
 }
 
 func (a *clapHosted) activateLocked() error {
@@ -841,16 +902,20 @@ func (a *clapHosted) CloseEditor() {
 
 func (a *clapHosted) EditorIdle() {
 	var (
-		sizeWindow   func(width, height int)
-		resizeWidth  int
-		resizeHeight int
+		sizeWindow    func(width, height int)
+		resizeWidth   int
+		resizeHeight  int
+		updateDisplay bool
 	)
 	a.mu.Lock()
-	// SizeWindow is an outer host callback and may re-enter the wrapper. Run
-	// it after releasing a.mu to keep the plugin state machine and the host
-	// callback from deadlocking on this mutex.
+	// SizeWindow and UpdateDisplay are outer host callbacks and may re-enter
+	// the wrapper. Run them after releasing a.mu to keep the plugin state
+	// machine and the host callback from deadlocking on this mutex.
 	defer func() {
 		a.mu.Unlock()
+		if updateDisplay && a.callbacks.UpdateDisplay != nil {
+			a.callbacks.UpdateDisplay()
+		}
 		if sizeWindow != nil {
 			sizeWindow(resizeWidth, resizeHeight)
 		}
@@ -895,10 +960,102 @@ func (a *clapHosted) EditorIdle() {
 		// later OpenEditor does not replay them against a fresh GUI.
 		a.inst.TakeGUIRequests()
 	}
-	hostRequests := a.inst.TakeRequests()
-	if hostRequests.Restart {
-		a.reconfigureLocked(a.sampleRate, a.blockSize)
+	a.handleHostRequestsLocked(true, &updateDisplay)
+}
+
+// handleHostRequestsLocked answers the clap_host requests that arrived since
+// the last call. A restart deactivates and reactivates the plugin; activation
+// commonly makes the plugin repeat the same requests, so those are drained
+// once with allowRestart=false to keep a plugin that always requests a
+// restart from restarting on every idle tick.
+func (a *clapHosted) handleHostRequestsLocked(allowRestart bool, updateDisplay *bool) {
+	if a.inst == nil {
+		return
 	}
+	requests := a.inst.TakeRequests()
+	if requests.Callback {
+		a.inst.OnMainThread()
+	}
+	if requests.Process && a.debug {
+		a.logger.Printf("CLAP plugin requested processing")
+	}
+	if requests.StateDirty && a.debug {
+		a.logger.Printf("CLAP plugin marked its state dirty")
+	}
+	if a.applyParameterRequestsLocked(requests) {
+		*updateDisplay = true
+	}
+	if requests.LatencyChanged || requests.TailChanged {
+		a.inst.RefreshLatencyTail()
+	}
+	if requests.AudioPortsRescan != 0 || requests.NotePortsRescan != 0 {
+		if a.active {
+			// The wrapper has no way to change its outer port layout, so
+			// apply the new port list after the next deactivation.
+			a.portsDirty = true
+		} else {
+			a.inst.RefreshInfo()
+		}
+	}
+	// Handle the restart after the other flags in this batch. The plugin may
+	// group a rescan or latency change with the restart request, and those
+	// changes are valid even if the wrapper cannot activate the plugin here.
+	if requests.Restart {
+		if allowRestart {
+			a.logger.Printf("CLAP plugin requested a restart")
+			a.reconfigureLocked(a.sampleRate, a.blockSize)
+			// Drain the requests the plugin made from the activate callback.
+			// The restart bit is consumed without another restart so a plugin
+			// that always requests one does not restart on every idle tick.
+			a.handleHostRequestsLocked(false, updateDisplay)
+		} else if a.debug {
+			a.logger.Printf("consumed a restart request generated by the last activation")
+		}
+	}
+}
+
+// applyParameterRequestsLocked handles clap_host_params rescan, clear and
+// flush requests. It reports whether the outer host should refresh the
+// parameter display.
+func (a *clapHosted) applyParameterRequestsLocked(requests clap.Requests) bool {
+	notify := false
+	if requests.ParameterRescan != 0 {
+		if requests.ParameterRescan&(clap.ParamRescanInfo|clap.ParamRescanAll) != 0 {
+			a.rebuildParamsLocked()
+		}
+		notify = true
+	}
+	for _, clear := range requests.ParameterClear {
+		if clear.Flags&(clap.ParamClearAll|clap.ParamClearAutomations) == 0 {
+			// MODULATIONS only removes host-side modulation references; the
+			// queued automation values stay valid.
+			continue
+		}
+		if index, ok := a.paramIDs[clear.ID]; ok {
+			delete(a.pending, index)
+		}
+	}
+	if requests.ParameterFlush {
+		if a.active {
+			// clap_plugin_params.flush must run on the audio thread while
+			// the plugin is active. The queued values are delivered by the
+			// next process call, which already applies pending automation.
+			if a.debug {
+				a.logger.Printf("CLAP plugin requested a parameter flush; deferring to the audio thread")
+			}
+		} else {
+			changes, err := a.inst.FlushParameters()
+			if err != nil {
+				if a.debug {
+					a.logger.Printf("cannot flush CLAP parameters: %v", err)
+				}
+			} else {
+				clear(a.pending)
+				a.collectOutputChangesLocked(changes)
+			}
+		}
+	}
+	return notify
 }
 
 func (a *clapHosted) Close() error {

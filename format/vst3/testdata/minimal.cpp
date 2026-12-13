@@ -204,7 +204,11 @@ public:
 		                                                                          : kResultFalse;
 	}
 
-	uint32 PLUGIN_API getLatencySamples() override { return 7; }
+	uint32 PLUGIN_API getLatencySamples() override
+	{
+		const char* value = std::getenv("PW_VST3_FIXTURE_LATENCY");
+		return value != nullptr && value[0] != 0 ? static_cast<uint32>(std::strtol(value, nullptr, 0)) : 7;
+	}
 	bool rejectsSampleRate(double sampleRate) const
 	{
 		const char* list = std::getenv("PW_VST3_FIXTURE_REJECT_SAMPLE_RATE");

@@ -2008,6 +2008,11 @@ func takeControlEvent(b *Bridge) (kind int32, param uint32, value float32, ok bo
 			return 0, 0, 0, false
 		}
 		if event.kind == editUpdateDisplay {
+			// The inner plugin changed its parameter list, titles or
+			// values. Rebuild the index <-> ParamID map before the shim
+			// forwards restartComponent to the outer host, so a synchronous
+			// getParameterInfo sees the new table.
+			b.paramMapValid = false
 			return event.kind, 0, event.value, true
 		}
 		paramID, ok := b.paramIDLocked(int(event.param))

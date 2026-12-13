@@ -33,7 +33,7 @@
 - `format/vst2`, `format/vst3`, `format/clap`: CLI / JACK / ラッパー向けの共通語彙（`Info`、`Parameter`、`Instance`）へのアダプタ。`format` 層は `lib` の一部機能しか公開していない。
   - `format/vst2` は latency / tail、ホスト自身の入出力遅延、MIDI、program、`Instance.Plugin()` 経由の bank / program chunk を公開する。専用の `State` API はない。
   - `format/vst3` は state、process context、program list、bus、output parameter changes、X11 view を公開する。
-  - `format/clap` は state、latency / tail、process context を公開する。double 処理、`Requests` の全フィールド、`KeepModuleLoaded` は未公開。
+  - `format/clap` は state、latency / tail、process context、`Requests` の全フィールドを公開する。double 処理と `KeepModuleLoaded` は未公開。
 - `runtime/pluginhost`: 両ラッパーが内部プラグインを扱うための `Hosted` 抽象。VST2 / VST3 / CLAP の内部アダプタを持つ。
 - `gui/x11`: X11 ウィンドウ、XEmbed、VST2 / VST3 / CLAP エディタ。
 - `host`: フォーマット非依存の `Kind` など最小の語彙。
@@ -86,7 +86,7 @@
 | ラッパーの state | VST2 chunk + パラメータ | 内部 VST3 の component / controller state + パラメータ | 内部 CLAP の state + パラメータ | 内部 state を丸ごと保存・復元する |
 | モジュール保持 | アンロード | 終了まで保持 | `lib/clap` の `KeepModuleLoaded` を `format` へ公開 | 共通オプションにする |
 
-今回の更新で X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12 は解消した。残るパリティの中心は CL-14（double）、CL-15（requests）、CL-16（keep loaded）、V3-11 / CL-19（restart / rescan）である。
+今回の更新で X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19 は解消した。残るパリティの中心は CL-14（double）と CL-16（keep loaded）である。
 
 ### 1.4 重要な制約
 
@@ -156,8 +156,8 @@
 - VST3 ラッパーは内部 VST2 の `Automate` を output parameter changes 用キューへ、`BeginEdit` / `EndEdit` / `UpdateDisplay` を controller の `IComponentHandler` 用キューへ分けて渡す。両キューは 4096 件のリングバッファで、あふれた新規イベントだけを捨てる（V2-11 対応）。control キューの配信は `Controller::flushEdits` が呼ばれるエディタ idle に依存するため、エディタを開かないホストでは配信されない（X-20）。
 - VST3 の MIDI CC は `IMidiMapping` が返すパラメータに変換し、マップされていない CC は破棄する。note expression / chord / scale など MIDI 1.0 に変換できないイベントは破棄する。
 - CLAP の入力は `clap_event_midi`（SysEx は `clap_event_midi_sysex`）固定。`clap_event_note` への変換は行わない。`CLAP_NOTE_DIALECT_CLAP` しか受け付けないプラグインにはノートが届かない。
-- CLAP の `clap.state` / `clap.latency` / `clap.tail` / transport は `format/clap` から公開され、JACK とラッパーで使用する。`format/clap` が未公開なのは double 処理、`Requests` の一部フィールド、`KeepModuleLoaded`。
-- `clap.request_restart` は JACK のメインスレッドで deactivate / activate するが、ラッパーでは `EditorIdle` 経由でしか処理されない。`clap.request_process` は要求フラグを記録するだけで処理状態を変更しない。
+- CLAP の `clap.state` / `clap.latency` / `clap.tail` / transport / `Requests` は `format/clap` から公開され、JACK とラッパーで使用する。`format/clap` が未公開なのは double 処理と `KeepModuleLoaded`。
+- `clap.request_restart` は JACK のメインスレッドで deactivate / activate する。ラッパーは `EditorIdle` で restart、parameter rescan / clear / flush、state dirty、latency / tail、port rescan を処理する。`clap.request_process` は要求フラグを記録するだけで処理状態を変更しない。エディタを開いていない VST3 ラッパーでは idle が来ないため、この処理は X-20 の範囲で遅延する。
 - VST2 ラッパーの `effProcessEvents` は MIDI のみ転送し、SysEx 入力は破棄する。内部からの MIDI / SysEx 出力は VST2 ホストへ転送する。
 
 #### その他の制約
@@ -218,9 +218,8 @@
 
 ### P0: 誤動作・ハング・セッション破壊を止める
 
-1. **V3-11 / CL-15 / CL-19（restart / rescan の反映）**
-   - VST3 の `restartComponent` フラグ、CLAP の parameter rescan / clear / flush / latency / tail / port rescan が種類別に処理されない。ラッパーのパラメータ一覧と `Info` が古くなる。
-   - 完了条件: フラグ別の処理、`RefreshInfo`、`clapHosted.params` の再構築、JACK / ラッパーへの再通知。
+1. **V3-11 / CL-15 / CL-19（restart / rescan の反映）— 完了**
+   - VST3 の `restartComponent` をフラグ別に処理し、CLAP の parameter rescan / clear / flush / latency / tail / port rescan を `format/clap` と JACK / ラッパーへ接続した。詳細は「4. 解決済み課題」を参照する。
 
 ### P1: 形式判定・scan・設定・パスの整合性
 
@@ -384,13 +383,13 @@
 - [x] **V3-08** `format/vst3` に `ProcessContext` / transport を公開し、JACK transport から設定する。外側 VST3 ホストの `ProcessContext` は `Hosted.SetTimeInfo` へ転送する。
 - [x] **V3-09** `format/vst3.Instance` に program list / program 名 / current program / SetProgram を公開し、`Hosted` のプログラム API へ接続する。
 - [x] **V3-10** `format/vst3` に bus 一覧を公開する。`Info.Buses` に audio / event bus の media type・direction・main / aux・channel 数・名前を追加し、JACK の `sidechain_in_*` と `plugwith info` へ反映した。
-- [ ] **V3-11** `restartComponent` のフラグ（IO / latency / parameter / MIDI CC など）を種類別に処理し、`RefreshInfo` を呼ぶ。
+- [x] **V3-11** `restartComponent` のフラグ（IO / latency / parameter / MIDI CC など）を種類別に処理し、`RefreshInfo` を呼ぶ。
 - [x] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う。Bridge が index と外側 ParamID を対応付け、安定 ID がない場合だけ index へフォールバックする。
 - [ ] **X-12** `Probe` / `Open` のパスを絶対化し、`Info.Path` と state のパスを統一する。
 - [ ] **X-13** VST3 の `Info.Version` とラッパーの class ID をパス非依存にする。
 - [ ] **X-22** VST3 の `KeepModuleLoaded` / `KeepProbeAlive` を共通オプションにする。
 - [x] **X-33** `lib/vst3.SetState` の失敗時に保留オートメーションを破棄する。`defer ClearPendingParameters()` を追加した。
-- [ ] **X-24** VST3 の残りの結合テストを追加する。state / output changes / context / program / bus は実フィクスチャで検証済みだが、JACK の実サーバ、ラッパー越しの state / editor、restart flags の回帰は残る。
+- [ ] **X-24** VST3 の残りの結合テストを追加する。state / output changes / context / program / bus と restart flags は実フィクスチャで検証済みだが、JACK の実サーバ、ラッパー越しの state / editor は残る。
 
 #### 3.3.2 スタンドアロン CLI
 
@@ -407,7 +406,7 @@
 - [x] **V3-04** 再 activate 失敗を致命的状態として扱い、UI / ログ / クライアント停止で明示する。
 - [ ] **V3-07** output parameter changes を JACK のパラメータ / ホスト通知へ反映する。JACK クライアントはパラメータホストを持たないため、現状は通知先がない。
 - [x] **V3-08** JACK transport を `lib/vst3.ProcessContext` へ変換する。
-- [ ] **V3-11** `restartComponent` のフラグを種類別に処理し、`RefreshInfo` を呼ぶ。
+- [x] **V3-11** `restartComponent` のフラグを種類別に処理し、`RefreshInfo` を呼ぶ。
 - [ ] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
 - [ ] **X-08** X11 エラー時の無限ループを修正する。
@@ -430,7 +429,7 @@
 - [x] **X-21** VST3 export の panic を recover する。
 - [ ] **X-25** 不明カテゴリを Effect にしない。
 - [ ] **X-26** `HasEditor` の意味を統一する。
-- [ ] **V3-11** 内部 VST3 の restart flag をラッパー側でも処理する。
+- [x] **V3-11** 内部 VST3 の restart flag をラッパー側でも処理する。
 
 #### 3.3.5 VST3 ラッパー（`plugwith-vst3`）
 
@@ -439,7 +438,7 @@
 - [x] **V3-05** `SetState` / `Initialize` で内部プラグインのロード失敗をパススルーで隠さない。未設定のパススルーのみ成功扱いを維持する。
 - [x] **V3-06 / V3-07 / V3-08** 内部 VST3 の state / output changes / process context を VST3 ホストへ伝える。
 - [x] **V3-09** 内部 VST3 の program list を VST3 ホストへ伝える。`Hosted` のプログラム API を `IUnitInfo` と `getProgramName` へ接続し、内部 VST3 の program change パラメータを `kIsProgramChange` として外側 VST3 ホストへ公開する。
-- [ ] **V3-11** 内部 VST3 の restart flag をホストへ反映する。
+- [x] **V3-11** 内部 VST3 の restart flag をホストへ反映する。
 - [x] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う。Bridge が index と外側 ParamID を対応付け、安定 ID がない場合だけ index へフォールバックする。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
@@ -470,11 +469,11 @@
 - [x] **CL-12** `format/clap.Info` に latency / tail を追加し、CLI / JACK / ラッパーへ伝える。
 - [x] **CL-13** `format/clap` に `ProcessContext` / transport を公開する。
 - [ ] **CL-14** `format/clap` に double 処理を公開する。`lib/clap.ProcessDouble` と `SupportsDouble` はあるが、`format/clap.Process` は float32 固定。
-- [ ] **CL-15** `format/clap.Requests` を `lib/clap.Requests` の全フィールドへ拡張する。現状は Restart / Process / Callback の 3 つだけを公開し、parameter rescan / clear / flush、state dirty、latency / tail changed、port rescan を捨てている。
+- [x] **CL-15** `format/clap.Requests` を `lib/clap.Requests` の全フィールドへ拡張する。Restart / Process / Callback に加えて parameter rescan / clear / flush、state dirty、latency / tail changed、port rescan を公開した。
 - [ ] **CL-16** `format/clap.OpenOptions` に `KeepModuleLoaded` を公開する。`lib/clap` の `Options` / `OpenOptions` にはある。
 - [ ] **CL-17** 同じ `.clap` を独立した 2 つの `lib/clap.Module` で開いた場合の `clap_entry` 共有をパス単位にする。現状の参照カウントは Module 単位。
 - [ ] **CL-18** CLAP の plugin ID 選択を大文字小文字を区別しない形に統一する。`lib/clap.selectPlugin` は完全一致、VST3 の `selectAudioClass` は `EqualFold` で、X-11 で `pluginhost.selectCLAPInfo` を削除したため CLAP だけ完全一致が残る。
-- [ ] **CL-19** パラメータ rescan / clear / flush を受けたときに `clapHosted.params` のキャッシュを更新する。
+- [x] **CL-19** パラメータ rescan / clear / flush を受けたときに `clapHosted.params` のキャッシュを更新する。
 - [ ] **X-12** `Probe` のパスを正規化する（`Open` は絶対パス、`Probe` は入力パスを保持）。
 - [ ] **X-22** CLAP の `KeepAlive` / アンロード方針を VST3 と共通化する。
 
@@ -495,7 +494,7 @@
 - [x] **CL-10** 再 activate 失敗を致命的状態として扱う。
 - [x] **CL-13** JACK transport を `lib/clap.ProcessContext` へ変換する。
 - [ ] **CL-14** float64 処理を JACK から選択できるようにする。
-- [ ] **CL-15** parameter rescan / state dirty / latency / tail / port rescan を処理する。
+- [x] **CL-15** parameter rescan / state dirty / latency / tail / port rescan を処理する。
 - [ ] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
 - [ ] **X-08** X11 エラー時の無限ループを修正する。
@@ -510,7 +509,8 @@
 - [ ] **CL-07** CLAP の parameter module を Unit として扱わない。
 - [x] **CL-10** 再 activate 失敗を致命的状態として扱う。
 - [x] **CL-11 / CL-12 / CL-13** 内部 CLAP の state / latency / transport を `Hosted` 経由で VST2 ラッパーへ接続する。
-- [ ] **CL-14 / CL-15 / CL-16** 内部 CLAP の double / requests / keep-loaded を接続する。
+- [x] **CL-15** 内部 CLAP の requests を接続する。
+- [ ] **CL-14 / CL-16** 内部 CLAP の double / keep-loaded を接続する。
 - [ ] **CL-17** 同じ `.clap` の複数インスタンスを扱う場合の entry 共有を修正する。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
@@ -521,7 +521,7 @@
 - [x] **X-21** CLAP export の panic を recover する。現行ツリーに CLAP ラッパーはないため対象外（`lib/clap` のホストコールバックは C 実装で Go export を持たない）。
 - [ ] **X-25 / X-26** カテゴリ不明、`HasEditor`。
 - [ ] **CL-18** plugin ID の大文字小文字を統一する。
-- [ ] **CL-19** parameter rescan / clear / flush を `clapHosted` に反映する。
+- [x] **CL-19** parameter rescan / clear / flush を `clapHosted` に反映する。
 - [x] **X-30** GUI コールバックのロック保持を修正する。`clapHosted` は `SizeWindow` をロック解放後に呼ぶ。
 
 #### 3.4.5 VST3 ラッパー（`plugwith-vst3`）
@@ -530,10 +530,11 @@
 - [ ] **CL-07** 内部 CLAP の parameter module を修正する。
 - [x] **CL-10** 再 activate 失敗を致命的状態として扱う。
 - [x] **CL-11 / CL-12 / CL-13** 内部 CLAP の state / latency / transport を VST3 ホストへ接続する。
-- [ ] **CL-14 / CL-15 / CL-16** 内部 CLAP の double / requests / keep-loaded を接続する。
+- [x] **CL-15** 内部 CLAP の requests を接続する。
+- [ ] **CL-14 / CL-16** 内部 CLAP の double / keep-loaded を接続する。
 - [ ] **CL-17** 同じ `.clap` の複数インスタンスを扱う場合の entry 共有を修正する。
 - [ ] **CL-18** plugin ID の大文字小文字を統一する。
-- [ ] **CL-19** parameter rescan / clear / flush を `clapHosted` に反映する。
+- [x] **CL-19** parameter rescan / clear / flush を `clapHosted` に反映する。
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 CLAP のメインスレッド固定を修正する。
@@ -643,7 +644,7 @@
   - `runtime/pluginhost` は最初の非空 program list を `Hosted` の programs API へ接続し、`ParamInfo.ProgramChange` を追加した。VST2 ラッパーは `AEffect.numPrograms` / `effSetProgram` / `effGetProgramNameIndexed`、VST3 ラッパーは `IUnitInfo` / `kIsProgramChange` で公開する。
   - VST2 の `effSetProgram` が `index` ではなく VST2 規約どおり `value` を読むよう修正した。
   - 実フィクスチャと c-shared ラッパーで一覧・名前・current program・切り替え・program change なし・空 list を検証した。
-- 残る制約: 複数 program list / unit を持つ実プラグインは未検証。ラッパーは先頭の非空リストへ平坦化する。CLI / JACK にプログラム選択 UI はない。program list の動的変更は V3-11 の範囲。
+- 残る制約: 複数 program list / unit を持つ実プラグインは未検証。ラッパーは先頭の非空リストへ平坦化する。CLI / JACK にプログラム選択 UI はない。program list の再取得は V3-11 の restart 処理で行う。
 
 ### V3-10 VST3 の bus 一覧が `format` にない（Low / Medium・解決済み）
 
@@ -847,7 +848,39 @@
   - `getParameterInfo` は安定 ID を返し、`getParamNormalized` / `setParamNormalized` / `getParamStringByValue`、`applyInputParameterChanges` は ParamID から index へ変換する。
   - output parameter changes と `automation` / `beginEdit` / `endEdit` は index から外側 ParamID へ変換する。存在しない index のイベントは捨てる。state 復元後は対応表を再構築する。
   - 安定 ID の公開、ID ベースの get / set、index フォールバック、オートメーションと output changes の変換をテストした。
-- 残る制約: restart / rescan によるパラメータ一覧の動的変更は V3-11 / CL-19 の範囲。実 DAW でのオートメーション互換は未検証。
+- 残る制約: 実 DAW でのオートメーション互換は未検証。restart / rescan によるパラメータ一覧の変更は V3-11 / CL-19 で対応した。
+
+### V3-11 `restartComponent` のフラグが種類別に処理されない（Medium・解決済み）
+
+- 問題だった点: `runtime/jack/vst3.go` の `service` は `TakeRestartFlags` の値をログに出すだけで、`RestartLatencyChanged` / `RestartIOChanged` / `RestartParamValuesChanged` / `RestartMIDICCAssignmentChanged` などを区別していなかった。`lib/vst3.Instance.RefreshInfo` は呼ばれず、`inner_vst3.EditorIdle` はどのフラグでも deactivate / activate していた。
+- 解決した手法:
+  - `format/vst3` と `lib/vst3` に `RefreshLatencyTail` と `RefreshMidiMapping` を追加した。前者は active 中の latency / tail 変更を deactivate せずに反映し、後者は `IMidiMapping` を再取得する。shim は古い `IMidiMapping` を close まで保持し、process 中の use-after-free を避ける。
+  - JACK は `classifyVST3Restart` でフラグを分類する。latency だけなら `RefreshLatencyTail` と `applyLatency`、MIDI CC だけなら `RefreshMidiMapping`、IO / routing / 全体 reload は deactivate → `RefreshInfo` → JACK ポートの unregister / register → activate の順で処理する。
+  - ラッパーの `vst3Hosted` も同じ分類で処理する。parameter values / titles は `paramIndexes` と program cache を再構築し、`UpdateDisplay` で外側ホストへ通知する。IO / routing は `RefreshInfo` と再 activate を行い、外側 VST3 ホストの `restartComponent`（`kParamValuesChanged`）でパラメータ表示を更新する。
+  - VST3 ラッパーの `Bridge` は `editUpdateDisplay` を処理するときに ParamID 対応表を無効化し、次の `getParameterInfo` で安定 ID を再構築する。
+- 検証: `lib/vst3` / `format/vst3` に `RefreshLatencyTail` のテストを追加した。`runtime/pluginhost` の実フィクスチャで latency 変更と IO 変更（ステレオ → モノ）を検証し、モノラル process が成功することを確認した。`runtime/jack` でフラグ分類、latency 変更、IO 変更、MIDI CC 変更を検証した。`runtime/vst3plugin` で `updateDisplay` 後の ParamID 対応表再構築を検証した。
+- 残スコープ: `RestartReloadComponent` はコンポーネントの再生成ではなく deactivate / `RefreshInfo` / activate で近似する。ラッパーは外側ホストのバスレイアウトを実行中に変更できないため、IO 変更は内部状態と `Describe` だけ更新し、外側ホストへ `kIoChanged` を送らない。VST3 SDK は latency 変更時の deactivate / activate を求めるが、本実装は active のまま `getLatencySamples` を再取得するため、activate 時にしか値を更新しないプラグインでは古い値が残り得る。未知の restart flag はログに残す。エディタを開いていない VST3 ラッパーでは idle が来ない（X-20）。実 DAW / 実 JACK サーバでの確認は未実施。
+
+### CL-15 `format/clap.Requests` が `lib/clap` の要求を捨てる（Medium・解決済み）
+
+- 問題だった点: `lib/clap.Instance.TakeRequests` は parameter rescan / clear / flush、state dirty、latency / tail changed、audio / note port rescan を返すが、`format/clap.Requests` は Restart / Process / Callback の 3 つだけを公開していた。JACK とラッパーもこの 3 つしか見ていなかった。
+- 解決した手法:
+  - `format/clap.Requests` を `lib/clap.Requests` の全フィールドへ拡張し、`Empty` を追加した。`ParameterClear` はスライスをコピーする。
+  - `format/clap` に `RefreshInfo`、`RefreshLatencyTail`、`FlushParameters` を追加した。`RefreshInfo` は `format/clap.Instance.Info` も置き換える。
+  - JACK は latency / tail 変更を `RefreshLatencyTail` と `applyLatency` へ反映し、parameter 系は JACK にパラメータホストがないため要求を消費してログへ残す。port rescan は JACK のポートを実行中に付け替えないため、ログで再起動を促す。`applyLatency` は 0 の latency も反映できるようにした。
+- 検証: `format/clap` の要求テストを全フィールドへ更新し、`FlushParameters` と `RefreshInfo` のテストを追加した。`lib/clap` で active 中の `RefreshLatencyTail` を検証した。`runtime/jack` で service が全要求を消費し latency / tail を更新することを検証した。
+
+### CL-19 パラメータ rescan / clear / flush がキャッシュに反映されない（Medium・解決済み）
+
+- 問題だった点: `runtime/pluginhost/inner_clap.go` の `clapHosted.params` は open 時に一度だけ構築され、`EditorIdle` は `TakeRequests` の Restart だけを見ていた。プラグインがパラメータを追加・削除・改名しても `NumParams` / `ParamInfo` が古いままだった。
+- 解決した手法:
+  - `rebuildParamsLocked` を追加し、`ParameterRescan` の INFO / ALL で `params` と `paramIDs` を再構築する。保留中の自動化は stable ID で新しい index へ移し、消えたパラメータの値は捨てる。
+  - `ParameterClear` は ALL / AUTOMATIONS のとき該当 ID の保留値を削除する。`ParameterFlush` は inactive なら `clap_plugin_params.flush` を実行して出力 parameter change を取り込み、active なら次の process に任せる（CLAP の thread 契約）。
+  - パラメータ一覧が変わったときは `UpdateDisplay` で外側ホストへ通知する。`SizeWindow` と同じく `a.mu` を解放してから呼ぶ。`restart` 後の activate で再送される要求は 1 回だけ drain し、restart が毎 idle で繰り返されないようにした。
+  - audio / note port rescan は active 中に保留し、次の deactivate で `RefreshInfo` を呼ぶ。
+  - VST2 ラッパーは `effIdle` / `effEditIdle` の後に `writeEffect` を呼び、`AEffect.numParams` / `numPrograms` / latency を更新する。VST3 ラッパーは `editUpdateDisplay` で ParamID 対応表を無効化する。
+- 検証: 実フィクスチャの activate でパラメータを 10 → 11 に増やし、`EditorIdle` 後の `NumParams` / `ParamInfo` と `UpdateDisplay` 通知を検証した。latency / tail の更新も同じテストで確認した。`ParameterClear` が保留値を削除し、他のパラメータの値を残すことを検証した。
+- 残スコープ: パラメータの追加・削除は `ParamInfo` / `NumParams` の再取得で反映するが、外側 VST2 / VST3 ホストのオートメーション再マッピングはホスト依存で未検証。active 中の `request_flush` は audio thread で flush せず、次の `process` に保留中の自動化を任せる。エディタを開いていない VST3 ラッパーでは idle が来ない（X-20）。VST2 ラッパーの `AEffect.numParams` 再通知は `effIdle` / `effEditIdle` 後の `writeEffect` で行うが、結合テストはない。
 
 ## 5. 未解決課題の詳細
 
@@ -1025,12 +1058,6 @@
 - 影響: マルチアーキテクチャのバンドルでは別アーキテクチャの `.so` を選び得る。バンドル内に helper の `.so` があると、それを VST3 モジュールとしてロードしようとする。
 - 対応案: 現在の `GOARCH` に対応する `Contents/<machine>-linux` だけを候補にし、stem が一致する `.so` を優先する。候補が複数ある場合はエラーにする。
 
-#### V3-11 VST3 の `restartComponent` フラグが種類別に処理されない（Medium）
-
-- 根拠: `runtime/jack/vst3.go` の `service` は `TakeRestartFlags` の値をログに出すだけで、`RestartLatencyChanged` / `RestartIOChanged` / `RestartParamValuesChanged` / `RestartMIDICCAssignmentChanged` などを区別しない。`lib/vst3.Instance.RefreshInfo` は呼ばれない。`inner_vst3.EditorIdle` はどのフラグでも deactivate / activate するだけ。
-- 影響: プラグインが IO やレイテンシを変更しても、JACK のポート・遅延・パラメータ表示が古いままになる。program list の変化も反映されない。
-- 対応案: フラグごとに処理を分ける。IO / latency 変更は `RefreshInfo` と JACK ポート再構成、parameter 変更は `Describe` / キャッシュの再取得、MIDI CC 変更は `IMidiMapping` の再構築を行う。
-
 ### 5.4 CLAP
 
 #### CL-02 `format/clap.OpenOptions` の SampleRate / MinFrames / MaxFrames は Activate 引数で上書きされる（Low）
@@ -1069,12 +1096,6 @@
 - 影響: 64 ビット音声を要求する CLAP プラグインを JACK で使えない。ラッパーは変換で対応しているが、JACK は未対応。
 - 対応案: `format/clap.ProcessFrame` に double を追加するか `ProcessDouble` を公開し、JACK の `processMode` と接続する。
 
-#### CL-15 `format/clap.Requests` が `lib/clap` の要求を捨てる（Medium）
-
-- 根拠: `lib/clap.Instance.TakeRequests` は `ParameterRescan` / `ParameterClear` / `ParameterFlush` / `StateDirty` / `LatencyChanged` / `TailChanged` / `AudioPortsRescan` / `NotePortsRescan` を返すが、`format/clap.Requests` は `Restart` / `Process` / `Callback` の 3 つだけ。`runtime/jack/clap.go` と `runtime/pluginhost/inner_clap.go` もこの 3 つしか見ない。
-- 影響: パラメータの再スキャン、state dirty、latency / tail の変更、ポート再スキャンが無視される。GUI / ホストの表示が古くなる。
-- 対応案: `format/clap.Requests` を全フィールドへ拡張し、JACK とラッパーで処理する。特に `ParameterRescan` は `clapHosted.params` の再構築、`LatencyChanged` / `TailChanged` は `Info` の更新に使う。
-
 #### CL-16 `format/clap` が `KeepModuleLoaded` を公開しない（Low）
 
 - 根拠: `lib/clap.Options` / `OpenOptions` には `KeepModuleLoaded` があるが、`format/clap.Options` / `OpenOptions` にはない。
@@ -1092,12 +1113,6 @@
 - 根拠: `lib/clap/module.go` の `selectPlugin` は `plugin.ID == pluginID` の完全一致。VST3 の `lib/vst3.selectAudioClass` は `strings.EqualFold` を使う。`runtime/pluginhost` の `selectCLAPInfo` は X-11 で削除したため、現在 CLAP の ID 選択は完全一致だけになる。
 - 影響: `-plugin-id` の大文字小文字を間違えると CLAP だけが失敗する。VST3 と CLAP で ID の受け入れ方が異なる。
 - 対応案: `lib/clap.selectPlugin` を `EqualFold` にするか、`pluginhost` 側で正規化した ID を渡す。
-
-#### CL-19 パラメータ rescan / clear / flush がキャッシュに反映されない（Medium）
-
-- 根拠: `runtime/pluginhost/inner_clap.go` の `clapHosted.params` は `openCLAPHosted` で一度だけ構築される。`EditorIdle` は `TakeRequests` の `Restart` だけを見て、`ParameterRescan` / `ParameterClear` / `ParameterFlush` を処理しない。`format/clap` もこれらの要求を捨てる（CL-15）。
-- 影響: プラグインがパラメータを追加・削除・改名しても、ラッパーのパラメータ一覧が古いままになる。`ParamInfo` / `NumParams` が実際とずれる。
-- 対応案: `ParameterRescan` / `ParameterClear` で `a.params` を再構築し、外側ホストへ再通知する。`format/clap` に再取得 API を追加する。
 
 ### 5.5 ドキュメント・ビルド・テストの詳細
 

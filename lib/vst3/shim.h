@@ -185,6 +185,13 @@ int pwvst3_instance_bus_info(pwvst3_instance* instance, int32_t index, pwvst3_bu
  * The caller must not be processing while this runs. */
 void pwvst3_instance_refresh_info(pwvst3_instance* instance);
 
+/* Re-reads latency and tail without changing the bus layout or activation
+ * state. Valid while the component is active (kLatencyChanged). */
+void pwvst3_instance_refresh_latency_tail(pwvst3_instance* instance);
+
+/* Re-queries IMidiMapping after kMidiCCAssignmentChanged. */
+void pwvst3_instance_refresh_midi_mapping(pwvst3_instance* instance);
+
 /* symbolic_sample_size is 0 for float32 and 1 for float64. */
 int pwvst3_instance_activate(pwvst3_instance* instance, double sample_rate, int32_t max_frames,
                              int32_t symbolic_sample_size, char** out_error);

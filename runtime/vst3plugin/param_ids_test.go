@@ -161,3 +161,27 @@ func TestSetStateRebuildsTheParameterIDMap(t *testing.T) {
 		t.Fatalf("HostParamInfo(0) after SetState = %d/%v, want the rebuilt 200/true", paramID, ok)
 	}
 }
+
+func TestUpdateDisplayRebuildsTheParameterIDMap(t *testing.T) {
+	host := newParamIDHosted(100, 101)
+	bridge, _ := newStateTestBridge(t, config{}, host)
+	if _, paramID, ok := bridge.HostParamInfo(1); !ok || paramID != 101 {
+		t.Fatalf("initial HostParamInfo(1) = %d/%v, want 101/true", paramID, ok)
+	}
+
+	// The inner plugin renames and renumbers its parameters, then asks the
+	// host to update its display. The next event must rebuild the map before
+	// the shim forwards restartComponent to the outer host.
+	host.infos[1].ID = 201
+	bridge.callbacks().UpdateDisplay()
+	kind, _, _, ok := takeControlEvent(bridge)
+	if !ok || kind != editUpdateDisplay {
+		t.Fatalf("takeControlEvent = %d/%v, want updateDisplay/true", kind, ok)
+	}
+	if _, paramID, ok := bridge.HostParamInfo(1); !ok || paramID != 201 {
+		t.Errorf("HostParamInfo(1) after updateDisplay = %d/%v, want 201/true", paramID, ok)
+	}
+	if _, paramID, ok := bridge.HostParamInfo(0); !ok || paramID != 100 {
+		t.Errorf("HostParamInfo(0) after updateDisplay = %d/%v, want 100/true", paramID, ok)
+	}
+}

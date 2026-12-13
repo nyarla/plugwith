@@ -204,6 +204,25 @@ func (i *Instance) RefreshInfo() Info {
 	return copyInfo(i.info)
 }
 
+// RefreshLatencyTail re-reads the values reported by clap.latency and
+// clap.tail. Both extensions may report new values while the plugin is
+// active, so the caller can answer a latency_changed / tail_changed request
+// without deactivating the plugin. The returned values are also stored in the
+// cached Info.
+func (i *Instance) RefreshLatencyTail() (latency, tail uint32) {
+	if i == nil {
+		return 0, 0
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.plugin == nil || i.closed {
+		return 0, 0
+	}
+	i.info.LatencySamples = uint32(C.pwclap_plugin_latency(i.plugin))
+	i.info.TailSamples = uint32(C.pwclap_plugin_tail(i.plugin))
+	return i.info.LatencySamples, i.info.TailSamples
+}
+
 // Path returns the path passed to Open.
 func (i *Instance) Path() string {
 	if i == nil {

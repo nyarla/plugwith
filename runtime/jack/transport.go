@@ -129,15 +129,28 @@ func (r *clapRuntime) updateTransport() {
 }
 
 // applyLatency reports the plugin latency on its JACK output ports. JACK has
-// no separate latency for an input port, and an unknown or infinite tail is
-// not a finite delay, so only a finite latency is published.
+// no separate latency for an input port, and an unknown latency (nil) or an
+// infinite value is not a finite delay, so only a finite latency is
+// published. Zero is a valid latency and resets a previously published value.
 func applyLatency(ports []*jacklib.Port, latency *uint32) {
-	if latency == nil || *latency == 0 || *latency == ^uint32(0) {
+	value, ok := latencyToPublish(latency)
+	if !ok {
 		return
 	}
 	for _, port := range ports {
-		setJACKPortLatency(port, *latency)
+		setJACKPortLatency(port, value)
 	}
+}
+
+// latencyToPublish converts the plugin latency to the value JACK can
+// represent. nil means the format does not expose latency and UINT32_MAX is an
+// infinite or unknown value; neither can be published. Zero is a real latency
+// and resets a value set by an earlier request.
+func latencyToPublish(latency *uint32) (uint32, bool) {
+	if latency == nil || *latency == ^uint32(0) {
+		return 0, false
+	}
+	return *latency, true
 }
 
 func latencyString(samples *uint32) string {

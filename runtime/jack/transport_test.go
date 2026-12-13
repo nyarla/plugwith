@@ -244,3 +244,26 @@ func TestJACKTransportTimeInfoFuncConcurrent(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestLatencyToPublish(t *testing.T) {
+	zero := uint32(0)
+	finite := uint32(64)
+	infinite := ^uint32(0)
+	tests := []struct {
+		name    string
+		latency *uint32
+		want    uint32
+		ok      bool
+	}{
+		{"nil", nil, 0, false},
+		{"zero", &zero, 0, true},
+		{"finite", &finite, 64, true},
+		{"infinite", &infinite, 0, false},
+	}
+	for _, test := range tests {
+		got, ok := latencyToPublish(test.latency)
+		if got != test.want || ok != test.ok {
+			t.Errorf("%s: latencyToPublish = %d/%v, want %d/%v", test.name, got, ok, test.want, test.ok)
+		}
+	}
+}

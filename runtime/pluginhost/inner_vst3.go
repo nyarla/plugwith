@@ -13,6 +13,21 @@ import (
 
 const vst3MaxBlock = 8192
 
+// allVST3RestartFlags is every restartComponent flag the adapter knows. Bits
+// outside the mask are logged so a new SDK flag is not silently dropped.
+const allVST3RestartFlags = vst3host.RestartReloadComponent |
+	vst3host.RestartIOChanged |
+	vst3host.RestartParamValuesChanged |
+	vst3host.RestartLatencyChanged |
+	vst3host.RestartParamTitlesChanged |
+	vst3host.RestartMIDICCAssignmentChanged |
+	vst3host.RestartNoteExpressionChanged |
+	vst3host.RestartIOTitlesChanged |
+	vst3host.RestartPrefetchableSupportChanged |
+	vst3host.RestartRoutingInfoChanged |
+	vst3host.RestartKeyswitchChanged |
+	vst3host.RestartParamIDMappingChanged
+
 // vst3Hosted adapts format/vst3.Instance to the Hosted interface.
 type vst3Hosted struct {
 	inst      *vst3host.Instance
@@ -748,12 +763,18 @@ func (a *vst3Hosted) CloseEditor() {
 
 func (a *vst3Hosted) EditorIdle() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	updateDisplay := false
+	defer func() {
+		a.mu.Unlock()
+		if updateDisplay && a.callbacks.UpdateDisplay != nil {
+			a.callbacks.UpdateDisplay()
+		}
+	}()
 	if a.inst == nil {
 		return
 	}
-	if flags := a.inst.TakeRestartFlags(); flags != 0 && a.active {
-		a.reconfigureLocked(a.sampleRate, a.blockSize)
+	if a.handleRestartFlagsLocked() {
+		updateDisplay = true
 	}
 	if !a.editorOpen {
 		return
@@ -774,6 +795,61 @@ func (a *vst3Hosted) EditorIdle() {
 			a.callbacks.SizeWindow(width, height)
 		}
 	}
+}
+
+// handleRestartFlagsLocked applies one IComponentHandler::restartComponent
+// request by kind. Parameter-only changes rebuild the main-thread caches; IO,
+// routing and full reloads also deactivate, re-read the buses and activate
+// again. It reports whether the outer host should refresh its parameter
+// display.
+func (a *vst3Hosted) handleRestartFlagsLocked() bool {
+	flags := a.inst.TakeRestartFlags()
+	if flags == 0 {
+		return false
+	}
+	if unknown := flags &^ allVST3RestartFlags; unknown != 0 {
+		a.logger.Printf("inner VST3 plugin requested an unknown restart flag %#x", unknown)
+	}
+	if flags&vst3host.RestartMIDICCAssignmentChanged != 0 {
+		a.inst.RefreshMidiMapping()
+	}
+	latencyOnly := flags&vst3host.RestartLatencyChanged != 0 &&
+		flags&(vst3host.RestartIOChanged|vst3host.RestartReloadComponent|vst3host.RestartRoutingInfoChanged) == 0
+	if latencyOnly {
+		latency, tail := a.inst.RefreshLatencyTail()
+		a.info.LatencySamples = &latency
+		a.info.TailSamples = &tail
+	}
+	infoRefresh := flags&(vst3host.RestartReloadComponent|vst3host.RestartIOChanged|
+		vst3host.RestartIOTitlesChanged|vst3host.RestartPrefetchableSupportChanged|
+		vst3host.RestartRoutingInfoChanged) != 0
+	paramsChanged := flags&(vst3host.RestartReloadComponent|vst3host.RestartParamValuesChanged|
+		vst3host.RestartParamTitlesChanged|vst3host.RestartNoteExpressionChanged|
+		vst3host.RestartKeyswitchChanged|vst3host.RestartParamIDMappingChanged) != 0
+	if infoRefresh {
+		resume := a.active
+		if resume || a.inst.IsActive() {
+			a.inst.Deactivate()
+			a.active = false
+		}
+		info := a.inst.RefreshInfo()
+		if info.Path != "" || info.PluginName != "" {
+			a.info = info
+		}
+		if resume {
+			if err := a.activateLocked(); err != nil {
+				a.failLocked(fmt.Errorf("cannot reactivate the VST3 plugin after a restart: %w", err))
+			}
+		}
+		if flags&vst3host.RestartIOChanged != 0 || flags&vst3host.RestartRoutingInfoChanged != 0 {
+			a.logger.Printf("inner VST3 plugin changed its audio routing; the outer bus layout is fixed until the wrapper is reloaded")
+		}
+	}
+	if paramsChanged || infoRefresh {
+		a.buildParamIndexesLocked()
+		a.buildProgramCacheLocked()
+	}
+	return paramsChanged || infoRefresh
 }
 
 func (a *vst3Hosted) dispatchRunLoopLocked() {
