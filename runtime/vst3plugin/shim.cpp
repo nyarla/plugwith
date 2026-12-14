@@ -24,6 +24,7 @@
 #include <string>
 #include <strings.h>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "pluginterfaces/base/funknown.h"
@@ -445,6 +446,37 @@ namespace {
 class Component;
 class Controller;
 class View;
+
+/* g_controllers lets the Go bridge flush the controller's queued gestures
+ * without an editor view (X-20). A View only exists while the outer host has
+ * an editor, so its timer cannot be the only delivery path for beginEdit /
+ * endEdit / restartComponent. The Go main-thread service calls
+ * pw_vst3_flush_control_edits, which looks the controller up here. */
+namespace
+{
+std::mutex g_controllerMutex;
+std::unordered_map<uint64_t, Controller*> g_controllers;
+}
+
+static void registerController(uint64_t id, Controller* controller)
+{
+	if (id == 0 || controller == nullptr)
+		return;
+	std::lock_guard<std::mutex> lock(g_controllerMutex);
+	g_controllers[id] = controller;
+}
+
+static bool removeControllerIfLast(uint64_t id, Controller* controller);
+
+static void unregisterController(uint64_t id, Controller* controller)
+{
+	if (id == 0)
+		return;
+	std::lock_guard<std::mutex> lock(g_controllerMutex);
+	auto it = g_controllers.find(id);
+	if (it != g_controllers.end() && it->second == controller)
+		g_controllers.erase(it);
+}
 
 /* A private interface used only inside this module. When the host connects
  * the component and controller through IConnectionPoint, the controller asks
@@ -987,8 +1019,17 @@ class Controller final : public IEditController, public IUnitInfo, public IConne
 public:
 	~Controller() override
 	{
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			if (handler_ != nullptr)
+			{
+				handler_->release();
+				handler_ = nullptr;
+			}
+		}
 		if (bridge_ != 0)
 		{
+			unregisterController(bridge_, this);
 			goVST3ReleaseBridge(bridge_);
 			bridge_ = 0;
 		}
@@ -996,16 +1037,37 @@ public:
 
 	bool ensureBridge()
 	{
-		if (bridge_ == 0)
+		uint64_t bridge = 0;
 		{
-			bridge_ = goVST3CreateBridge();
-			if (bridge_ == 0)
-				return false;
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			bridge = bridge_;
 		}
-		return goVST3Initialize(bridge_) != 0;
+		if (bridge == 0)
+		{
+			uint64_t created = goVST3CreateBridge();
+			if (created == 0)
+				return false;
+			{
+				std::lock_guard<std::mutex> lock(stateMutex_);
+				if (bridge_ == 0)
+				{
+					bridge_ = created;
+					created = 0;
+					registerController(bridge_, this);
+				}
+				bridge = bridge_;
+			}
+			if (created != 0)
+				goVST3ReleaseBridge(created);
+		}
+		return bridge != 0 && goVST3Initialize(bridge) != 0;
 	}
 
-	uint64_t bridgeID() const { return bridge_; }
+	uint64_t bridgeID() const
+	{
+		std::lock_guard<std::mutex> lock(stateMutex_);
+		return bridge_;
+	}
 
 	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override
 	{
@@ -1046,7 +1108,26 @@ public:
 	}
 
 	uint32 PLUGIN_API addRef() override { return RefCounted::addRef(); }
-	uint32 PLUGIN_API release() override { return RefCounted::release(); }
+	uint32 PLUGIN_API release() override
+	{
+		// Remove the gesture-service lookup entry before the last reference
+		// can delete the controller. A flush that already looked the pointer
+		// up holds its own reference, so this ordering closes the window
+		// where the service could resurrect an object during destruction.
+		if (refCount() == 1)
+		{
+			// The registry entry is removed under the same mutex a flush
+			// uses to addRef, so a concurrent flush cannot resurrect an
+			// object that is already being destroyed.
+			uint64_t bridge = 0;
+			{
+				std::lock_guard<std::mutex> lock(stateMutex_);
+				bridge = bridge_;
+			}
+			removeControllerIfLast(bridge, this);
+		}
+		return RefCounted::release();
+	}
 
 	tresult PLUGIN_API initialize(FUnknown*) override { return kResultOk; }
 	tresult PLUGIN_API terminate() override { return kResultOk; }
@@ -1151,7 +1232,21 @@ public:
 
 	tresult PLUGIN_API setComponentHandler(IComponentHandler* handler) override
 	{
-		handler_ = handler;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			if (handler_ == handler)
+				return kResultOk;
+		}
+		if (handler != nullptr)
+			handler->addRef();
+		IComponentHandler* previous = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			previous = handler_;
+			handler_ = handler;
+		}
+		if (previous != nullptr)
+			previous->release();
 		return kResultOk;
 	}
 
@@ -1252,28 +1347,70 @@ public:
 
 	void flushEdits()
 	{
-		if (bridge_ == 0 || handler_ == nullptr)
+		// Only one thread drains and delivers at a time. If the outer handler
+		// or the view timer re-enters, the second call returns and the queued
+		// events stay in order for the next tick.
+		bool idle = false;
+		if (!delivering_.compare_exchange_strong(idle, true))
 			return;
-		int32 kind = 0;
-		uint32 param = 0;
-		float value = 0;
-		while (goVST3TakeControlEvent(bridge_, &kind, &param, &value))
+		struct DeliveryGuard
 		{
-			switch (kind)
+			std::atomic<bool>& flag;
+			~DeliveryGuard() { flag.store(false); }
+		} guard{delivering_};
+
+		// Copy the bridge and take a reference to the handler under the state
+		// mutex. The handler is called with editMutex_ released: it may
+		// re-enter the wrapper or the view timer, and it must not block the
+		// other flush caller behind a non-recursive mutex.
+		uint64_t bridge = 0;
+		IComponentHandler* handler = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			bridge = bridge_;
+			handler = handler_;
+			if (handler != nullptr)
+				handler->addRef();
+		}
+		if (bridge == 0 || handler == nullptr)
+		{
+			if (handler != nullptr)
+				handler->release();
+			return;
+		}
+
+		struct ControlEdit
+		{
+			int32 kind;
+			uint32 param;
+		};
+		std::vector<ControlEdit> edits;
+		{
+			std::lock_guard<std::mutex> lock(editMutex_);
+			int32 kind = 0;
+			uint32 param = 0;
+			float value = 0;
+			while (goVST3TakeControlEvent(bridge, &kind, &param, &value))
+				edits.push_back({kind, param});
+		}
+		for (const auto& edit : edits)
+		{
+			switch (edit.kind)
 			{
 			case 2:
-				handler_->beginEdit(static_cast<ParamID>(param));
+				handler->beginEdit(static_cast<ParamID>(edit.param));
 				break;
 			case 3:
-				handler_->endEdit(static_cast<ParamID>(param));
+				handler->endEdit(static_cast<ParamID>(edit.param));
 				break;
 			case 4:
-				handler_->restartComponent(kParamValuesChanged);
+				handler->restartComponent(kParamValuesChanged);
 				break;
 			default:
 				break;
 			}
 		}
+		handler->release();
 	}
 
 private:
@@ -1287,19 +1424,57 @@ private:
 
 	void adoptBridge(uint64_t id)
 	{
-		if (id == 0 || id == bridge_)
+		if (id == 0)
 			return;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			if (id == bridge_)
+				return;
+		}
 		if (!goVST3RetainBridge(id))
 			return;
-		if (bridge_ != 0)
-			goVST3ReleaseBridge(bridge_);
-		bridge_ = id;
-		goVST3Initialize(bridge_);
+		uint64_t previous = 0;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			previous = bridge_;
+			if (previous != 0)
+				unregisterController(previous, this);
+			bridge_ = id;
+			registerController(bridge_, this);
+		}
+		if (previous != 0)
+			goVST3ReleaseBridge(previous);
+		goVST3Initialize(id);
 	}
 
 	uint64_t bridge_ = 0;
 	IComponentHandler* handler_ = nullptr;
+	/* Serializes the View timer and the Go main-thread service, which can
+	 * both call flushEdits. */
+	std::mutex editMutex_;
+	/* Guards bridge_ and handler_. flushEdits copies both under this mutex and
+	 * takes its own handler reference before releasing it. */
+	mutable std::mutex stateMutex_;
+	/* delivering_ keeps the View timer and the service goroutine from draining
+	 * and delivering the same queue concurrently, which would break FIFO. */
+	std::atomic<bool> delivering_{false};
 };
+
+static bool removeControllerIfLast(uint64_t id, Controller* controller)
+{
+	if (id == 0 || controller == nullptr)
+		return false;
+	std::lock_guard<std::mutex> lock(g_controllerMutex);
+	if (controller->refCount() != 1)
+		return false;
+	auto it = g_controllers.find(id);
+	if (it != g_controllers.end() && it->second == controller)
+	{
+		g_controllers.erase(it);
+		return true;
+	}
+	return false;
+}
 
 class View final : public IPlugView, public Linux::ITimerHandler, public RefCounted
 {
@@ -1734,6 +1909,29 @@ int pw_vst3_self_path(char* out, uint32_t size)
 	}
 	std::snprintf(out, size, "%s", info.dli_fname);
 	return 1;
+}
+
+void pw_vst3_flush_control_edits(uint64_t id)
+{
+	if (id == 0)
+		return;
+	Controller* controller = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(g_controllerMutex);
+		auto it = g_controllers.find(id);
+		if (it != g_controllers.end())
+		{
+			controller = it->second;
+			/* The outer host may destroy the controller from its own
+			 * thread while the plugin main thread is flushing. Keep it
+			 * alive for the duration of the call. */
+			controller->addRef();
+		}
+	}
+	if (controller == nullptr)
+		return;
+	controller->flushEdits();
+	controller->release();
 }
 
 } // extern "C"

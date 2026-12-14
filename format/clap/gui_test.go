@@ -15,8 +15,11 @@ func TestGUIEmbedded(t *testing.T) {
 	}
 	defer inst.Close()
 
-	if !inst.HasGUI() || !inst.Info.HasEditor {
+	if !inst.HasGUI() || !inst.Info.HasGUI || !inst.Info.HasEditor {
 		t.Fatal("plugin GUI was not detected")
+	}
+	if !inst.HasEditor() {
+		t.Fatal("HasEditor() = false for an X11 GUI")
 	}
 	api, floating, ok := inst.GUIPreferredAPI()
 	if !ok || api != GUIApiX11 || floating {
@@ -134,6 +137,37 @@ func TestGUIEmbedded(t *testing.T) {
 	}
 	if err := inst.ShowGUI(); err == nil {
 		t.Error("ShowGUI succeeded after DestroyGUI")
+	}
+}
+
+func TestGUINonX11IsNotAnEditor(t *testing.T) {
+	// clap.gui without an X11 windowing API is a GUI, but not an editor this
+	// host can open. Keeping the two flags separate is X-26 / CL-08.
+	inst, err := Open(fixtureModule(t, "gain-waylandgui"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if !inst.HasGUI() || !inst.Info.HasGUI {
+		t.Fatalf("HasGUI = %v / Info.HasGUI = %v, want true", inst.HasGUI(), inst.Info.HasGUI)
+	}
+	if inst.HasEditor() || inst.Info.HasEditor {
+		t.Fatalf("HasEditor = %v / Info.HasEditor = %v, want false for a non-X11 GUI", inst.HasEditor(), inst.Info.HasEditor)
+	}
+	if inst.GUISupported(GUIApiX11, false) || inst.GUISupported(GUIApiX11, true) {
+		t.Fatal("the non-X11 fixture reports X11 support")
+	}
+}
+
+func TestGUIAbsentIsNotAGUIOrEditor(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-nogui"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if inst.HasGUI() || inst.Info.HasGUI || inst.HasEditor() || inst.Info.HasEditor {
+		t.Fatalf("no-GUI fixture reported a GUI: HasGUI=%v Info.HasGUI=%v HasEditor=%v Info.HasEditor=%v",
+			inst.HasGUI(), inst.Info.HasGUI, inst.HasEditor(), inst.Info.HasEditor)
 	}
 }
 

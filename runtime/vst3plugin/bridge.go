@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
@@ -107,18 +108,23 @@ type Bridge struct {
 	// automation that has to be returned as output parameter changes.
 	automationEdits editQueue
 	controlEdits    editQueue
+
+	// serviceStop ends the controller-gesture service goroutine. It is
+	// created once by newBridge and never replaced.
+	serviceStop chan struct{}
 }
 
 func newBridge() uint64 {
 	logger := newLogger()
 	b := &Bridge{
-		logger:     logger,
-		debug:      debugEnabled(),
-		cfg:        loadConfig(logger),
-		sampleRate: 44100,
-		blockSize:  512,
-		width:      320,
-		height:     240,
+		logger:      logger,
+		debug:       debugEnabled(),
+		cfg:         loadConfig(logger),
+		sampleRate:  44100,
+		blockSize:   512,
+		width:       320,
+		height:      240,
+		serviceStop: make(chan struct{}),
 	}
 	bridgeRegistry.Lock()
 	id := bridgeRegistry.next
@@ -127,6 +133,10 @@ func newBridge() uint64 {
 	b.refs = 1
 	bridgeRegistry.items[id] = b
 	bridgeRegistry.Unlock()
+	// Start the gesture service only after b.id is published. ServiceIdle
+	// reads it without a lock, and the goroutine start creates the
+	// happens-before edge for that read.
+	go b.serviceLoop()
 	return id
 }
 
@@ -270,6 +280,9 @@ func (b *Bridge) ensureHostLocked() {
 		if width, height, ok := b.host.EditorRect(); ok {
 			b.width, b.height = width, height
 		}
+		// Build the index-to-ParamID map while the host is being adopted so
+		// a later audio-thread parameter query only reads the cache (X-31).
+		b.ensureParamMapLocked()
 		return
 	}
 	opts := pluginhost.OpenOptions{
@@ -298,6 +311,9 @@ func (b *Bridge) ensureHostLocked() {
 	if width, height, ok := b.host.EditorRect(); ok {
 		b.width, b.height = width, height
 	}
+	// Build the index-to-ParamID map while the host is being opened so a
+	// later audio-thread parameter query only reads the cache (X-31).
+	b.ensureParamMapLocked()
 }
 
 // queueAutomationEdit records a value change. Automations always take the
@@ -401,6 +417,9 @@ func (b *Bridge) Close() {
 	defer b.mu.Unlock()
 	if b.closed.Swap(true) {
 		return
+	}
+	if b.serviceStop != nil {
+		close(b.serviceStop)
 	}
 	b.automationEdits.reset()
 	b.controlEdits.reset()
@@ -653,13 +672,21 @@ func (b *Bridge) paramIndexByIDLocked(paramID uint32) (int, bool) {
 	return index, ok
 }
 
+func (b *Bridge) paramCountLocked() int {
+	if b.host == nil {
+		return 0
+	}
+	b.ensureParamMapLocked()
+	return len(b.paramIDs)
+}
+
 // HostParamInfo is the parameter description the outer VST3 host consumes.
 // The returned ParamID is the stable inner ID, not the index (V3-12).
 func (b *Bridge) HostParamInfo(index int) (pluginhost.ParamInfo, uint32, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureHostLocked()
-	if b.closed.Load() || b.host == nil || index < 0 || index >= b.host.NumParams() {
+	if b.closed.Load() || b.host == nil || index < 0 || index >= b.paramCountLocked() {
 		return pluginhost.ParamInfo{}, 0, false
 	}
 	paramID, ok := b.paramIDLocked(index)
@@ -745,21 +772,14 @@ func (b *Bridge) ParamCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureHostLocked()
-	if b.host == nil {
-		return 0
-	}
-	count := b.host.NumParams()
-	if count > maxWrapperParams {
-		count = maxWrapperParams
-	}
-	return count
+	return b.paramCountLocked()
 }
 
 func (b *Bridge) ParamInfo(index int) (pluginhost.ParamInfo, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureHostLocked()
-	if b.host == nil || index < 0 || index >= b.host.NumParams() {
+	if b.host == nil || index < 0 || index >= b.paramCountLocked() {
 		return pluginhost.ParamInfo{}, false
 	}
 	return b.host.ParamInfo(index), true
@@ -769,7 +789,7 @@ func (b *Bridge) ParamValue(index int) float64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureHostLocked()
-	if b.host == nil || index < 0 || index >= b.host.NumParams() {
+	if b.host == nil || index < 0 || index >= b.paramCountLocked() {
 		return 0
 	}
 	return float64(b.host.ParamValue(index))
@@ -1049,6 +1069,38 @@ func (b *Bridge) EditorIdle() {
 	}
 }
 
+// serviceLoop delivers controller gestures every 16 ms. It runs separately
+// from the view timer so an outer host that never opens an editor still
+// receives beginEdit / endEdit (X-20).
+func (b *Bridge) serviceLoop() {
+	ticker := time.NewTicker(16 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-b.serviceStop:
+			return
+		case <-ticker.C:
+			b.ServiceIdle()
+		}
+	}
+}
+
+// ServiceIdle flushes the queued controller gestures. The outer host may never call the editor idle
+// when no editor is open, so without this a beginEdit / endEdit pair from the
+// inner plugin would stay queued forever (X-20).
+//
+// It deliberately takes no b.mu and runs off the plugin main thread: the
+// outer host's handler may re-enter the wrapper and take b.mu, while another
+// outer thread may hold b.mu and wait for the plugin main thread. The bridge
+// id is immutable after newBridge, and the C++ side re-checks that the
+// controller still exists.
+func (b *Bridge) ServiceIdle() {
+	if b.isClosed() {
+		return
+	}
+	C.pw_vst3_flush_control_edits(C.uint64_t(b.id))
+}
+
 func (b *Bridge) EditorSize() (int, int, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1189,11 +1241,13 @@ func (b *Bridge) processDoubleLocked(frames int, inputs, outputs [][]float64, ev
 // deliver them on the next call instead of dropping them.
 func (b *Bridge) collectOutputParameterChangesLocked() {
 	changes := b.host.TakeOutputParameterChanges()
+	count := b.paramCountLocked()
+	out := b.lastParamChanges
 	for _, change := range changes {
-		if change.Index < 0 || change.Index >= b.host.NumParams() {
+		if change.Index < 0 || change.Index >= count {
 			continue
 		}
-		if len(b.lastParamChanges) >= maxPendingEditEvents {
+		if len(out) >= maxPendingEditEvents {
 			break
 		}
 		value := change.Value
@@ -1204,8 +1258,9 @@ func (b *Bridge) collectOutputParameterChangesLocked() {
 			value = 1
 		}
 		change.Value = value
-		b.lastParamChanges = append(b.lastParamChanges, change)
+		out = append(out, change)
 	}
+	b.lastParamChanges = out
 }
 
 func clearFloatOutputs(frames int, outputs [][]float32) {

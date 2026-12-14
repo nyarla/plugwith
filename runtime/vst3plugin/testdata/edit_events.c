@@ -78,9 +78,9 @@ enum {
 /* VST2 audioMaster opcodes. */
 enum {
 	audioMasterAutomate = 0,
-	audioMasterUpdateDisplay = 37,
-	audioMasterBeginEdit = 38,
-	audioMasterEndEdit = 39
+	audioMasterUpdateDisplay = 42,
+	audioMasterBeginEdit = 43,
+	audioMasterEndEdit = 44
 };
 
 enum { effFlagsCanReplacing = 1 << 4 };

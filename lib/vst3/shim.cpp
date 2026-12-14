@@ -512,14 +512,22 @@ public:
 	uint32 PLUGIN_API addRef() override { return 1; }
 	uint32 PLUGIN_API release() override { return 1; }
 
-	tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
+	tresult PLUGIN_API beginEdit(ParamID) override
+	{
+		beginEdits_.fetch_add(1);
+		return kResultOk;
+	}
 	tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override
 	{
 		if (performEditCallback_ != nullptr)
 			performEditCallback_(performEditContext_, id, value);
 		return kResultOk;
 	}
-	tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
+	tresult PLUGIN_API endEdit(ParamID) override
+	{
+		endEdits_.fetch_add(1);
+		return kResultOk;
+	}
 	tresult PLUGIN_API restartComponent(int32 flags) override
 	{
 		restartFlags_.fetch_or(flags);
@@ -527,9 +535,13 @@ public:
 	}
 
 	int32 takeRestartFlags() { return restartFlags_.exchange(0); }
+	int32 beginEditCount() const { return beginEdits_.load(); }
+	int32 endEditCount() const { return endEdits_.load(); }
 
 private:
 	std::atomic<int32> restartFlags_{0};
+	std::atomic<int32> beginEdits_{0};
+	std::atomic<int32> endEdits_{0};
 	PerformEditCallback performEditCallback_ = nullptr;
 	void* performEditContext_ = nullptr;
 };
@@ -1577,6 +1589,8 @@ public:
 	}
 
 	int32 takeRestartFlags() { return handler_.takeRestartFlags(); }
+	int32 beginEditCount() const { return handler_.beginEditCount(); }
+	int32 endEditCount() const { return handler_.endEditCount(); }
 
 	bool supportsFloat() const { return floatProcessing_; }
 	bool supportsDouble() const { return doubleProcessing_; }
@@ -3287,6 +3301,16 @@ extern "C" void pwvst3_instance_clear_parameter_changes(pwvst3_instance* instanc
 extern "C" int32_t pwvst3_instance_take_restart_flags(pwvst3_instance* instance)
 {
 	return instance != nullptr ? instance->impl.takeRestartFlags() : 0;
+}
+
+extern "C" int32_t pwvst3_instance_begin_edit_count(pwvst3_instance* instance)
+{
+	return instance != nullptr ? instance->impl.beginEditCount() : 0;
+}
+
+extern "C" int32_t pwvst3_instance_end_edit_count(pwvst3_instance* instance)
+{
+	return instance != nullptr ? instance->impl.endEditCount() : 0;
 }
 
 extern "C" int32_t pwvst3_instance_parameter_count(pwvst3_instance* instance)

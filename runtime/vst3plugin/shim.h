@@ -83,6 +83,12 @@ void pw_vst3_link(void);
 /* Returns the path the shared library was loaded from. */
 int pw_vst3_self_path(char* out, uint32_t size);
 
+/* pw_vst3_flush_control_edits delivers the controller's queued beginEdit /
+ * endEdit / restartComponent events to the outer host even when no editor
+ * view exists to provide a timer. It must be called from a thread that may
+ * call IComponentHandler. */
+void pw_vst3_flush_control_edits(uint64_t id);
+
 #ifdef __cplusplus
 }
 #endif

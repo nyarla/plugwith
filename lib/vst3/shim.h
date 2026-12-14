@@ -239,6 +239,12 @@ void pwvst3_instance_clear_parameter_changes(pwvst3_instance* instance);
 /* Returns and clears the flags passed to IComponentHandler::restartComponent. */
 int32_t pwvst3_instance_take_restart_flags(pwvst3_instance* instance);
 
+/* Counts IComponentHandler::beginEdit / endEdit calls. The wrapper's
+ * main-thread service delivers gestures without an editor, so a host can
+ * verify the delivery with these counters (X-20). */
+int32_t pwvst3_instance_begin_edit_count(pwvst3_instance* instance);
+int32_t pwvst3_instance_end_edit_count(pwvst3_instance* instance);
+
 /* ------------------------------------------------------------------------- */
 /* Parameters */
 

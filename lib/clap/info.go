@@ -164,9 +164,12 @@ type Info struct {
 	DoubleProcessing bool
 	LatencySamples   uint32
 	TailSamples      uint32
-	// HasEditor reports whether the plugin implements clap.gui. It does not
+	// HasGUI reports whether the plugin implements clap.gui. It does not
 	// mean that a particular windowing API is supported; use
 	// Instance.GUISupported for that.
+	HasGUI bool
+	// HasEditor is kept as an alias of HasGUI for the format adapters that
+	// predate the split. It also does not imply X11 support.
 	HasEditor bool
 
 	// Parameters is filled by Probe and Instance.Describe.

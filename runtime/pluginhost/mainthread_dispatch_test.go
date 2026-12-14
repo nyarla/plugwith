@@ -49,17 +49,17 @@ func (h *recordingHosted) Describe() Description {
 
 func (h *recordingHosted) NumParams() int {
 	h.record("NumParams")
-	return 0
+	return 1
 }
 
 func (h *recordingHosted) ParamInfo(index int) ParamInfo {
 	h.record("ParamInfo")
-	return ParamInfo{}
+	return ParamInfo{ID: 1, Name: "gain", Unit: "dB", Automatable: true}
 }
 
 func (h *recordingHosted) ParamValue(index int) float32 {
 	h.record("ParamValue")
-	return 0
+	return 0.5
 }
 
 func (h *recordingHosted) SetParamValue(index int, value float32) {
@@ -306,11 +306,27 @@ func TestMainThreadHostedDispatchesEveryMethod(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			callerTID := currentThreadID()
 			test.call(host)
+			if test.name == "SetParamValue" {
+				// Parameter writes from a non-main thread are queued and
+				// applied by the executor. Resume flushes the queue before
+				// it returns (X-31).
+				if err := host.Resume(); err != nil {
+					t.Fatalf("Resume: %v", err)
+				}
+			}
 			got, ok := recorded.last(test.name)
 			if !ok {
+				switch test.name {
+				case "ParamLabel", "ParamName", "CanAutomate":
+					// These reads come from the cached parameter table and
+					// must not dispatch to the main thread (X-31).
+					return
+				}
 				t.Fatalf("%s was not called on the inner host", test.name)
 			}
 			switch test.name {
+			case "ParamLabel", "ParamName", "CanAutomate":
+				t.Errorf("%s dispatched to the inner host instead of using the cache", test.name)
 			case "ProcessFloat", "ProcessDouble", "SetTimeInfo", "TakeOutputParameterChanges":
 				if got != callerTID {
 					t.Errorf("%s ran on thread %d, want the caller's audio thread %d", test.name, got, callerTID)

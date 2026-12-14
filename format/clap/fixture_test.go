@@ -37,6 +37,7 @@ var fixtureSpecs = []fixtureSpec{
 	{name: "gain-noparams", source: "gain", flags: []string{"-DPWCLAP_NO_PARAMS=1"}},
 	{name: "gain-nostate", source: "gain", flags: []string{"-DPWCLAP_NO_STATE=1"}},
 	{name: "gain-nogui", source: "gain", flags: []string{"-DPWCLAP_NO_GUI=1"}},
+	{name: "gain-waylandgui", source: "gain", flags: []string{"-DPWCLAP_GUI_API=\"wayland\""}},
 	{name: "gain-no64", source: "gain", flags: []string{"-DPWCLAP_NO_64=1"}},
 	{name: "gain-partial64", source: "gain", flags: []string{"-DPWCLAP_PARTIAL_64=1"}},
 	{name: "gain-badinit", source: "gain", flags: []string{"-DPWCLAP_BAD_INIT=1"}},

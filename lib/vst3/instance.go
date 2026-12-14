@@ -37,6 +37,13 @@ type Instance struct {
 	sampleFormat SampleFormat
 	maxFrames    int
 	closed       bool
+
+	// inPtrs and outPtrs are the C channel-pointer arrays passed to the
+	// VST3 process call. They are allocated when the instance is activated
+	// and reused for every block so the audio thread does not call malloc
+	// (X-06).
+	inPtrs  unsafe.Pointer
+	outPtrs unsafe.Pointer
 }
 
 // Info returns a copy of the information collected when the instance was
@@ -149,6 +156,7 @@ func (i *Instance) Close() error {
 		C.pwvst3_instance_close(i.ptr)
 		i.ptr = nil
 	}
+	i.freeChannelPtrsLocked()
 	debugf(i.debug, "closed instance %s", i.class.Name)
 	return nil
 }
@@ -206,7 +214,15 @@ func (i *Instance) Activate(sampleRate float64, maxFrames int, format SampleForm
 		// one, so a failed Activate always leaves the instance inactive.
 		i.active = false
 		i.maxFrames = 0
+		i.freeChannelPtrsLocked()
 		return withPath(takeCStringError(outErr, "failed to activate VST3 instance"), i.path, "activate")
+	}
+	if err := i.allocateChannelPtrsLocked(); err != nil {
+		C.pwvst3_instance_deactivate(i.ptr)
+		i.active = false
+		i.sampleFormat = 0
+		i.maxFrames = 0
+		return err
 	}
 	i.active = true
 	i.sampleFormat = format
@@ -227,6 +243,7 @@ func (i *Instance) Deactivate() {
 	}
 	C.pwvst3_instance_deactivate(i.ptr)
 	i.active = false
+	i.freeChannelPtrsLocked()
 }
 
 // IsActive reports whether the instance is currently activated.
@@ -258,15 +275,13 @@ func (i *Instance) ProcessFloat(frames int, inputs, outputs [][]float32, events 
 	if err := checkChannelLengthsFloat(inputs, outputs, frames); err != nil {
 		return nil, err
 	}
-	inPtr := cFloatPtrArray(inputs)
-	defer freeC(inPtr)
-	outPtr := cFloatPtrArray(outputs)
-	defer freeC(outPtr)
+	inPtr := i.fillFloatPtrArray(inputs, i.inPtrs)
+	outPtr := i.fillFloatPtrArray(outputs, i.outPtrs)
 	if len(inputs) > 0 && inPtr == nil {
-		return nil, &Error{Op: "process", Message: "could not allocate input channel pointers"}
+		return nil, &Error{Op: "process", Message: "input channel pointers are not allocated"}
 	}
 	if len(outputs) > 0 && outPtr == nil {
-		return nil, &Error{Op: "process", Message: "could not allocate output channel pointers"}
+		return nil, &Error{Op: "process", Message: "output channel pointers are not allocated"}
 	}
 	cEvents := makeMIDIEvents(events)
 	var eventPtr *C.pwvst3_midi_event
@@ -300,15 +315,13 @@ func (i *Instance) ProcessDouble(frames int, inputs, outputs [][]float64, events
 	if err := checkChannelLengthsDouble(inputs, outputs, frames); err != nil {
 		return nil, err
 	}
-	inPtr := cDoublePtrArray(inputs)
-	defer freeC(inPtr)
-	outPtr := cDoublePtrArray(outputs)
-	defer freeC(outPtr)
+	inPtr := i.fillDoublePtrArray(inputs, i.inPtrs)
+	outPtr := i.fillDoublePtrArray(outputs, i.outPtrs)
 	if len(inputs) > 0 && inPtr == nil {
-		return nil, &Error{Op: "process", Message: "could not allocate input channel pointers"}
+		return nil, &Error{Op: "process", Message: "input channel pointers are not allocated"}
 	}
 	if len(outputs) > 0 && outPtr == nil {
-		return nil, &Error{Op: "process", Message: "could not allocate output channel pointers"}
+		return nil, &Error{Op: "process", Message: "output channel pointers are not allocated"}
 	}
 	cEvents := makeMIDIEvents(events)
 	var eventPtr *C.pwvst3_midi_event
@@ -618,42 +631,61 @@ func copyInfo(info Info) Info {
 	return info
 }
 
-// cFloatPtrArray builds the flat channel pointer array expected by the VST3
-// process call. The array is C memory, but it stores uintptr_t values rather
-// than Go pointers: the cgo pointer rules forbid leaving Go pointers in C
-// memory, and uintptr is also clearer about the fact that the VST3 call uses
-// the addresses only for the duration of the call. runtime.KeepAlive in the
-// process methods keeps the Go slices alive until the call returns.
-func cFloatPtrArray(buffers [][]float32) unsafe.Pointer {
-	if len(buffers) == 0 {
-		return nil
+// allocateChannelPtrsLocked reserves the channel pointer arrays for the
+// current bus layout. Activate calls it once per activation; Deactivate and
+// Close release them again.
+func (i *Instance) allocateChannelPtrsLocked() error {
+	i.freeChannelPtrsLocked()
+	pointerSize := C.size_t(unsafe.Sizeof(C.uintptr_t(0)))
+	if i.info.Inputs > 0 {
+		i.inPtrs = C.malloc(C.size_t(i.info.Inputs) * pointerSize)
+		if i.inPtrs == nil {
+			return &Error{Op: "activate", Message: "cannot allocate input channel pointers"}
+		}
 	}
-	size := C.size_t(len(buffers)) * C.size_t(unsafe.Sizeof(C.uintptr_t(0)))
-	ptr := C.malloc(size)
-	if ptr == nil {
-		return nil
+	if i.info.Outputs > 0 {
+		i.outPtrs = C.malloc(C.size_t(i.info.Outputs) * pointerSize)
+		if i.outPtrs == nil {
+			i.freeChannelPtrsLocked()
+			return &Error{Op: "activate", Message: "cannot allocate output channel pointers"}
+		}
 	}
-	view := unsafe.Slice((*C.uintptr_t)(ptr), len(buffers))
-	for ch := range buffers {
-		view[ch] = C.uintptr_t(uintptr(unsafe.Pointer(&buffers[ch][0])))
-	}
-	return ptr
+	return nil
 }
 
-func cDoublePtrArray(buffers [][]float64) unsafe.Pointer {
-	if len(buffers) == 0 {
+func (i *Instance) freeChannelPtrsLocked() {
+	if i.inPtrs != nil {
+		C.free(i.inPtrs)
+		i.inPtrs = nil
+	}
+	if i.outPtrs != nil {
+		C.free(i.outPtrs)
+		i.outPtrs = nil
+	}
+}
+
+// fillFloatPtrArray writes the channel addresses into the preallocated C
+// pointer array and returns it.
+func (i *Instance) fillFloatPtrArray(buffers [][]float32, dst unsafe.Pointer) unsafe.Pointer {
+	if len(buffers) == 0 || dst == nil {
 		return nil
 	}
-	size := C.size_t(len(buffers)) * C.size_t(unsafe.Sizeof(C.uintptr_t(0)))
-	ptr := C.malloc(size)
-	if ptr == nil {
-		return nil
-	}
-	view := unsafe.Slice((*C.uintptr_t)(ptr), len(buffers))
+	view := unsafe.Slice((*C.uintptr_t)(dst), len(buffers))
 	for ch := range buffers {
 		view[ch] = C.uintptr_t(uintptr(unsafe.Pointer(&buffers[ch][0])))
 	}
-	return ptr
+	return dst
+}
+
+func (i *Instance) fillDoublePtrArray(buffers [][]float64, dst unsafe.Pointer) unsafe.Pointer {
+	if len(buffers) == 0 || dst == nil {
+		return nil
+	}
+	view := unsafe.Slice((*C.uintptr_t)(dst), len(buffers))
+	for ch := range buffers {
+		view[ch] = C.uintptr_t(uintptr(unsafe.Pointer(&buffers[ch][0])))
+	}
+	return dst
 }
 
 func checkChannelLengthsFloat(inputs, outputs [][]float32, frames int) error {

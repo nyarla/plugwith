@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/gui/x11"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -45,10 +47,20 @@ type vst3Hosted struct {
 	width      int
 	height     int
 	editorOpen bool
+	// embed performs the XEmbed handshake on the outer host's parent window.
+	// The wrapper has no X11 event loop of its own, so the main-thread
+	// service pumps it from EditorIdle (X-19).
+	embed      *x11.Embedder
 	lastRunErr string
 
-	paramIndexes  map[uint32]int
-	outputChanges []ParamChange
+	paramIndexes map[uint32]int
+	parameters   atomic.Pointer[[]vst3host.Parameter]
+	// paramsDirty is set when rebuildParametersLocked replaces the list. The
+	// wrapper's main-thread service consumes it to refresh its own snapshot
+	// without comparing every descriptor on every tick (X-20).
+	paramsDirty    bool
+	outputChanges  []ParamChange
+	midiEventCache []MIDIEvent
 
 	// fatalErr records a failed reactivation. The plugin is inactive from
 	// then on and the adapter keeps reporting the error instead of
@@ -116,9 +128,10 @@ func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error)
 	if width, height, ok := inst.ViewSize(); ok {
 		a.width, a.height = width, height
 	}
-	// Build the stable-ID to wrapper-index map on the main thread so the
-	// first process call that emits automation does not have to query every
-	// parameter on the audio thread.
+	// Cache the parameter descriptors on the main thread. The audio thread
+	// uses them for parameter writes and automation mapping without entering
+	// the controller (X-31).
+	a.rebuildParametersLocked()
 	a.buildParamIndexesLocked()
 	a.buildProgramCacheLocked()
 	return a, nil
@@ -150,11 +163,41 @@ func (a *vst3Hosted) NumParams() int {
 	if len(a.info.Parameters) > 0 {
 		return len(a.info.Parameters)
 	}
+	if parameters := a.parameters.Load(); parameters != nil {
+		return len(*parameters)
+	}
+	return 0
+}
+
+// rebuildParametersLocked re-reads the controller parameter list. It must run
+// on the plugin main thread.
+func (a *vst3Hosted) rebuildParametersLocked() {
+	a.paramsDirty = true
 	count := a.inst.ParameterCount()
+	if count < 0 {
+		count = 0
+	}
 	if count > 4096 {
 		count = 4096
 	}
-	return count
+	parameters := make([]vst3host.Parameter, 0, count)
+	for index := 0; index < count; index++ {
+		if parameter, ok := a.inst.Parameter(index); ok {
+			parameters = append(parameters, parameter)
+		}
+	}
+	a.parameters.Store(&parameters)
+}
+
+// TakeParamTableDirty reports and clears a parameter-list change made by a
+// restartComponent request or a state restore. It implements
+// paramTableDirtyReporter for the main-thread service.
+func (a *vst3Hosted) TakeParamTableDirty() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	dirty := a.paramsDirty
+	a.paramsDirty = false
+	return dirty
 }
 
 // parameterMeta returns the cached descriptor for a parameter. The wrapper
@@ -167,7 +210,10 @@ func (a *vst3Hosted) parameterMeta(index int) (vst3host.Parameter, bool) {
 	if index < len(a.info.Parameters) {
 		return a.info.Parameters[index], true
 	}
-	return a.inst.Parameter(index)
+	if parameters := a.parameters.Load(); parameters != nil && index < len(*parameters) {
+		return (*parameters)[index], true
+	}
+	return vst3host.Parameter{}, false
 }
 
 func (a *vst3Hosted) ParamInfo(index int) ParamInfo {
@@ -373,8 +419,11 @@ func (a *vst3Hosted) SetState(data []byte) error {
 		return err
 	}
 	// The restored state replaces any automation that was queued for the
-	// next process call.
+	// next process call. A controller state may also restore a different
+	// parameter list.
 	a.outputChanges = nil
+	a.rebuildParametersLocked()
+	a.buildParamIndexesLocked()
 	return nil
 }
 
@@ -420,8 +469,10 @@ func (a *vst3Hosted) TakeOutputParameterChanges() []ParamChange {
 	if len(a.outputChanges) == 0 {
 		return nil
 	}
-	out := make([]ParamChange, len(a.outputChanges))
-	copy(out, a.outputChanges)
+	// Hand over the internal slice and clear its length. Callers consume it
+	// synchronously after process, before the next block overwrites it, so a
+	// per-block copy is unnecessary (X-06).
+	out := a.outputChanges
 	a.outputChanges = a.outputChanges[:0]
 	return out
 }
@@ -434,7 +485,7 @@ func (a *vst3Hosted) collectOutputChangesLocked() {
 		a.outputChanges = a.outputChanges[:0]
 		return
 	}
-	out := make([]ParamChange, 0, len(changes))
+	out := a.outputChanges[:0]
 	for _, change := range changes {
 		value := change.Value
 		if value < 0 {
@@ -594,7 +645,7 @@ func (a *vst3Hosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 	if !a.doubleMode {
 		out, err := a.inst.ProcessFloat(frames, inputs, outputs, vst3Events(events))
 		a.collectOutputChangesLocked()
-		return midiEvents(out), err
+		return a.midiEvents(out), err
 	}
 
 	doubleIn := make([][]float64, len(inputs))
@@ -615,7 +666,7 @@ func (a *vst3Hosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 			outputs[ch][i] = float32(doubleOut[ch][i])
 		}
 	}
-	return midiEvents(out), err
+	return a.midiEvents(out), err
 }
 
 func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error) {
@@ -634,7 +685,7 @@ func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, even
 	if a.doubleMode {
 		out, err := a.inst.ProcessDouble(frames, inputs, outputs, vst3Events(events))
 		a.collectOutputChangesLocked()
-		return midiEvents(out), err
+		return a.midiEvents(out), err
 	}
 
 	floatIn := make([][]float32, len(inputs))
@@ -655,7 +706,7 @@ func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, even
 			outputs[ch][i] = float64(floatOut[ch][i])
 		}
 	}
-	return midiEvents(out), err
+	return a.midiEvents(out), err
 }
 
 func vst3Events(events []MIDIEvent) []vst3host.MIDIEvent {
@@ -676,18 +727,15 @@ func vst3Events(events []MIDIEvent) []vst3host.MIDIEvent {
 	return out
 }
 
-func midiEvents(events []vst3host.MIDIEvent) []MIDIEvent {
-	if len(events) == 0 {
-		return nil
-	}
-	out := make([]MIDIEvent, 0, len(events))
+func (a *vst3Hosted) midiEvents(events []vst3host.MIDIEvent) []MIDIEvent {
+	a.midiEventCache = a.midiEventCache[:0]
 	for _, event := range events {
 		if len(event.Data) == 0 {
 			continue
 		}
-		out = append(out, MIDIEvent{Frame: int32(event.Frame), Data: event.Data})
+		a.midiEventCache = append(a.midiEventCache, MIDIEvent{Frame: int32(event.Frame), Data: event.Data})
 	}
-	return out
+	return a.midiEventCache
 }
 
 func (a *vst3Hosted) ParamDisplayAt(index int, value float32) string {
@@ -747,6 +795,7 @@ func (a *vst3Hosted) OpenEditor(parent uintptr) error {
 		return err
 	}
 	a.editorOpen = true
+	a.openEmbedLocked(parent)
 	if a.callbacks.SizeWindow != nil {
 		a.callbacks.SizeWindow(a.width, a.height)
 	}
@@ -756,12 +805,46 @@ func (a *vst3Hosted) OpenEditor(parent uintptr) error {
 func (a *vst3Hosted) CloseEditor() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.closeEditorLocked()
+}
+
+func (a *vst3Hosted) closeEditorLocked() {
+	a.closeEmbedLocked()
 	if !a.editorOpen {
 		return
 	}
 	a.inst.DetachView()
 	a.inst.DestroyView()
 	a.editorOpen = false
+}
+
+// openEmbedLocked starts the XEmbed handshake for the outer host's parent.
+// It is best-effort: an unavailable DISPLAY or a rejected connection must not
+// fail the editor open, only leave the plugin window unmapped (X-19).
+func (a *vst3Hosted) openEmbedLocked(parent uintptr) {
+	a.closeEmbedLocked()
+	if parent == 0 {
+		return
+	}
+	embedder, err := x11.OpenEmbedder(parent, "VST3 editor", a.logger, a.debug)
+	if err != nil {
+		if a.debug {
+			a.logger.Printf("cannot start XEmbed for the VST3 editor: %v", err)
+		}
+		return
+	}
+	embedder.Embed()
+	a.embed = embedder
+}
+
+func (a *vst3Hosted) closeEmbedLocked() {
+	if a.embed == nil {
+		return
+	}
+	if err := a.embed.Close(); err != nil && a.debug {
+		a.logger.Printf("cannot close the VST3 editor X11 connection: %v", err)
+	}
+	a.embed = nil
 }
 
 func (a *vst3Hosted) EditorIdle() {
@@ -797,6 +880,9 @@ func (a *vst3Hosted) EditorIdle() {
 		if a.callbacks.SizeWindow != nil {
 			a.callbacks.SizeWindow(width, height)
 		}
+	}
+	if a.embed != nil {
+		a.embed.Pump()
 	}
 }
 
@@ -849,6 +935,7 @@ func (a *vst3Hosted) handleRestartFlagsLocked() bool {
 		}
 	}
 	if paramsChanged || infoRefresh {
+		a.rebuildParametersLocked()
 		a.buildParamIndexesLocked()
 		a.buildProgramCacheLocked()
 	}
@@ -898,11 +985,7 @@ func (a *vst3Hosted) dispatchRunLoopLocked() {
 func (a *vst3Hosted) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.editorOpen {
-		a.inst.DetachView()
-		a.inst.DestroyView()
-		a.editorOpen = false
-	}
+	a.closeEditorLocked()
 	if a.active {
 		a.inst.Deactivate()
 		a.active = false

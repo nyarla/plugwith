@@ -43,6 +43,7 @@ type VST3Editor struct {
 	announced       map[xproto.Window]bool
 	observed        map[xproto.Window]bool
 
+	pump      eventPump
 	closeOnce sync.Once
 	doneOnce  sync.Once
 	done      chan struct{}
@@ -395,11 +396,22 @@ func (e *VST3Editor) pumpEvents() bool {
 			if e.debug {
 				e.logger.Printf("X11 error: %v", xerr)
 			}
+			if e.pump.failed() {
+				e.logger.Printf("X11 event polling failed %d times in a row; closing the VST3 editor: %v", e.pump.errors, xerr)
+				e.signalDone()
+				return true
+			}
 			continue
 		}
 		if event == nil {
+			if e.pump.connectionLost(e.conn) {
+				e.logger.Printf("X11 connection is no longer usable; closing the VST3 editor")
+				e.signalDone()
+				return true
+			}
 			return false
 		}
+		e.pump.ok()
 		switch event := event.(type) {
 		case xproto.DestroyNotifyEvent:
 			if e.win != nil && event.Window == e.win.id {

@@ -577,9 +577,19 @@ func TestBridgeAutomationUsesIndexWithoutHost(t *testing.T) {
 func TestBridgeCallbackWiringMatchesHostedCallbacks(t *testing.T) {
 	bridge, _ := newEditTestBridge(t)
 	var callbacks pluginhost.Callbacks = bridge.callbacks()
-	if callbacks.Automate == nil || callbacks.BeginEdit == nil || callbacks.EndEdit == nil || callbacks.UpdateDisplay == nil {
+	if callbacks.Automate == nil || callbacks.BeginEdit == nil || callbacks.EndEdit == nil ||
+		callbacks.UpdateDisplay == nil {
 		t.Fatal("callback set is incomplete")
 	}
+}
+
+func TestBridgeServiceIdleWithoutControllerIsSafe(t *testing.T) {
+	bridge, _ := newEditTestBridge(t)
+	// No outer controller was created, so the C++ registry lookup is empty.
+	bridge.ServiceIdle()
+	bridge.closed.Store(true)
+	// A stale service tick after Close must not touch the bridge.
+	bridge.ServiceIdle()
 }
 
 func TestTakeEventCoresReadTheirOwnQueue(t *testing.T) {

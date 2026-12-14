@@ -30,6 +30,7 @@ type VST2Editor struct {
 	finished chan struct{}
 	done     chan struct{}
 
+	pump      eventPump
 	closeOnce sync.Once
 	doneOnce  sync.Once
 
@@ -227,11 +228,22 @@ func (e *VST2Editor) pumpEvents(conn *xgb.Conn, win *x11Window) bool {
 			if e.debug {
 				e.logger.Printf("X11 error: %v", xerr)
 			}
+			if e.pump.failed() {
+				e.logger.Printf("X11 event polling failed %d times in a row; closing the VST2 editor: %v", e.pump.errors, xerr)
+				e.signalDone()
+				return true
+			}
 			continue
 		}
 		if event == nil {
+			if e.pump.connectionLost(conn) {
+				e.logger.Printf("X11 connection is no longer usable; closing the VST2 editor")
+				e.signalDone()
+				return true
+			}
 			return false
 		}
+		e.pump.ok()
 		switch event := event.(type) {
 		case xproto.DestroyNotifyEvent:
 			if event.Window == win.id {

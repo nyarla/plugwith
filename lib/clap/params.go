@@ -371,6 +371,7 @@ func (i *Instance) ClearPendingParameters() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.pendingParams = nil
+	i.clearAudioParameterQueue()
 }
 
 // PendingParameterCount returns the number of parameter changes waiting for
@@ -402,7 +403,12 @@ func (i *Instance) pendingParameterEventsLocked() []Event {
 	if len(i.pendingParams) == 0 {
 		return nil
 	}
-	events := make([]Event, 0, len(i.pendingParams))
+	return i.appendPendingParameterEventsLocked(nil)
+}
+
+// appendPendingParameterEventsLocked appends the queued host automation to
+// dst. Process passes its reusable event scratch so this does not allocate.
+func (i *Instance) appendPendingParameterEventsLocked(events []Event) []Event {
 	for _, change := range i.pendingParams {
 		events = append(events, Event{
 			Type:    EventParamValue,
@@ -412,6 +418,81 @@ func (i *Instance) pendingParameterEventsLocked() []Event {
 		})
 	}
 	return events
+}
+
+// QueueParameterValue queues a plain parameter value from the audio thread.
+// Unlike SetParameterValue it does not query clap.params: the caller must
+// have validated the ID and converted the value using the cached descriptor.
+// The fixed ring is drained into CLAP_EVENT_PARAM_VALUE by the next process
+// call, so the lock-free host automation path does not allocate or wait for
+// the main thread.
+func (i *Instance) QueueParameterValue(id uint32, value float64) {
+	if i == nil {
+		return
+	}
+	i.audioParamMu.Lock()
+	defer i.audioParamMu.Unlock()
+	if len(i.audioParams) == 0 {
+		return
+	}
+	if i.audioParamCount == len(i.audioParams) {
+		i.audioParams[i.audioParamHead] = paramChange{id: id, value: value}
+		i.audioParamHead = (i.audioParamHead + 1) % len(i.audioParams)
+		return
+	}
+	position := (i.audioParamHead + i.audioParamCount) % len(i.audioParams)
+	i.audioParams[position] = paramChange{id: id, value: value}
+	i.audioParamCount++
+}
+
+// ClearQueuedParameterValue removes audio-queued values for one parameter.
+// It is used when clap.params asks the host to clear a parameter reference.
+func (i *Instance) ClearQueuedParameterValue(id uint32) {
+	if i == nil {
+		return
+	}
+	i.audioParamMu.Lock()
+	defer i.audioParamMu.Unlock()
+	if i.audioParamCount == 0 {
+		return
+	}
+	values := make([]paramChange, 0, i.audioParamCount)
+	for offset := 0; offset < i.audioParamCount; offset++ {
+		position := (i.audioParamHead + offset) % len(i.audioParams)
+		if i.audioParams[position].id == id {
+			continue
+		}
+		values = append(values, i.audioParams[position])
+	}
+	for index, value := range values {
+		i.audioParams[index] = value
+	}
+	i.audioParamHead = 0
+	i.audioParamCount = len(values)
+}
+
+func (i *Instance) appendAudioParameterEvents(events []Event) []Event {
+	i.audioParamMu.Lock()
+	defer i.audioParamMu.Unlock()
+	for i.audioParamCount > 0 {
+		change := i.audioParams[i.audioParamHead]
+		i.audioParamHead = (i.audioParamHead + 1) % len(i.audioParams)
+		i.audioParamCount--
+		events = append(events, Event{
+			Type:    EventParamValue,
+			ParamID: change.id,
+			Value:   change.value,
+			NoteID:  -1,
+		})
+	}
+	return events
+}
+
+func (i *Instance) clearAudioParameterQueue() {
+	i.audioParamMu.Lock()
+	i.audioParamHead = 0
+	i.audioParamCount = 0
+	i.audioParamMu.Unlock()
 }
 
 // FlushParameters delivers parameter changes without processing audio. CLAP

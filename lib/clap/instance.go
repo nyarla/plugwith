@@ -41,7 +41,9 @@ type ProcessResult struct {
 	// Status is the clap_process_status of the last processed chunk.
 	Status ProcessStatus
 	// Events are the output events, with times relative to the start of the
-	// frame passed to ProcessFloat or ProcessDouble.
+	// frame passed to ProcessFloat or ProcessDouble. They are copied before
+	// the process call returns, so concurrent process calls cannot overwrite
+	// a result the caller still holds.
 	Events []Event
 }
 
@@ -107,6 +109,20 @@ type Instance struct {
 
 	pendingParams []paramChange
 
+	// audioParams is a fixed ring for host parameter writes from the audio
+	// thread. It is separate from pendingParams so QueueParameterValue does
+	// not need i.mu or the plugin's clap.params callbacks (X-06/X-31).
+	audioParamMu    sync.Mutex
+	audioParams     []paramChange
+	audioParamHead  int
+	audioParamCount int
+
+	// queuedEvents and resultEvents are process-call scratch space. They are
+	// reused so a normal block does not allocate the event envelopes on the
+	// audio thread (X-06). Event payload bytes are still copied per block.
+	queuedEvents []Event
+	resultEvents []Event
+
 	guiCreated  bool
 	guiFloating bool
 
@@ -158,6 +174,7 @@ func openInstance(path, modulePath string, info Info, opts OpenOptions, entry *m
 		openMinFrames:  opts.MinFrames,
 		openMaxFrames:  opts.MaxFrames,
 		audioInputs:    nil,
+		audioParams:    make([]paramChange, MaxEventsPerBlock),
 	}
 	inst.inEvents, err = newEventList(MaxEventsPerBlock)
 	if err != nil {
@@ -564,7 +581,16 @@ func (c channelSet) length(index int) int {
 	return len(c.f32[index])
 }
 
-func (i *Instance) processLocked(frames int, inputs, outputs channelSet, events []Event, double bool) (ProcessResult, error) {
+func (i *Instance) processLocked(frames int, inputs, outputs channelSet, events []Event, double bool) (result ProcessResult, err error) {
+	// The event envelopes accumulate in a reusable scratch slice, but the
+	// caller may keep ProcessResult.Events until (and while) another Process
+	// call runs. Copy them before releasing i.mu so concurrent process calls
+	// can safely reuse the scratch (X-06, format/clap.TestConcurrentProcess).
+	defer func() {
+		if len(result.Events) > 0 {
+			result.Events = append([]Event(nil), result.Events...)
+		}
+	}()
 	if i.plugin == nil || i.closed {
 		return ProcessResult{}, &Error{Op: "process", Message: "closed", Kind: ErrClosed}
 	}
@@ -602,12 +628,12 @@ func (i *Instance) processLocked(frames int, inputs, outputs channelSet, events 
 		}
 	}
 
-	var result ProcessResult
 	var transport *C.pwclap_transport
 	if i.haveContext {
 		context := i.context.toC()
 		transport = &context
 	}
+	i.resultEvents = i.resultEvents[:0]
 	offset := 0
 	for offset < frames {
 		n := frames - offset
@@ -619,11 +645,12 @@ func (i *Instance) processLocked(frames int, inputs, outputs channelSet, events 
 		i.clearOutputsLocked(n, double)
 
 		i.inEvents.clear()
-		var queued []Event
-		var pending []Event
+		queued := i.queuedEvents[:0]
+		pendingCount := 0
 		if offset == 0 {
-			pending = i.pendingParameterEventsLocked()
-			queued = append(queued, pending...)
+			pendingCount = len(i.pendingParams)
+			queued = i.appendPendingParameterEventsLocked(queued)
+			queued = i.appendAudioParameterEvents(queued)
 		}
 		for _, event := range events {
 			if event.Time < uint32(offset) || event.Time >= uint32(offset+n) {
@@ -638,15 +665,18 @@ func (i *Instance) processLocked(frames int, inputs, outputs channelSet, events 
 			// Report the overflow instead of feeding a truncated event list
 			// to the plugin. Pending parameter changes stay queued because
 			// they are only cleared after a successful push (CL-03).
+			i.queuedEvents = queued[:0]
 			return result, &Error{
 				Op:      "process",
 				Message: fmt.Sprintf("%d input events exceed the %d event limit for this block", len(queued), i.inEvents.capacity),
 			}
 		}
 		if err := i.inEvents.pushAll(queued, 0); err != nil {
+			i.queuedEvents = queued[:0]
 			return result, err
 		}
-		if offset == 0 && len(pending) > 0 {
+		i.queuedEvents = queued[:0]
+		if offset == 0 && pendingCount > 0 {
 			i.pendingParams = nil
 		}
 		i.outEvents.clear()
@@ -677,9 +707,8 @@ func (i *Instance) processLocked(frames int, inputs, outputs channelSet, events 
 			i.outEvents.ptr,
 		)
 		result.Status = ProcessStatus(status)
-		if outputEvents := i.outEvents.events(uint32(offset)); len(outputEvents) > 0 {
-			result.Events = append(result.Events, outputEvents...)
-		}
+		i.resultEvents = i.outEvents.appendEvents(i.resultEvents, uint32(offset))
+		result.Events = i.resultEvents
 		i.copyOutputsLocked(outputs, offset, n, double)
 		i.steadyTime += int64(n)
 		if status == C.int32_t(ProcessError) {
@@ -889,7 +918,8 @@ func (i *Instance) refreshInfoLocked() {
 	i.info.DoubleProcessing = supportsDouble(i.audioInputs) && supportsDouble(i.audioOutputs)
 	i.info.LatencySamples = uint32(C.pwclap_plugin_latency(i.plugin))
 	i.info.TailSamples = uint32(C.pwclap_plugin_tail(i.plugin))
-	i.info.HasEditor = C.pwclap_plugin_has_gui(i.plugin) != 0
+	i.info.HasGUI = C.pwclap_plugin_has_gui(i.plugin) != 0
+	i.info.HasEditor = i.info.HasGUI
 	i.inPorts = portChannels(i.audioInputs)
 	i.outPorts = portChannels(i.audioOutputs)
 }
