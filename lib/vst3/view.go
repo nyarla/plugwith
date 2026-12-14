@@ -10,10 +10,10 @@ package vst3
 */
 import "C"
 
-// HasEditor reports whether the plugin has an edit controller. A controller
-// may exist without being able to create an X11 view; use HasEditorView for
-// that question (V3-01).
-func (i *Instance) HasEditor() bool {
+// HasController reports whether the plugin has an edit controller. A
+// controller may exist without being able to create an X11 view; use
+// HasEditorView for that question (X-26).
+func (i *Instance) HasController() bool {
 	if i == nil {
 		return false
 	}
@@ -21,6 +21,11 @@ func (i *Instance) HasEditor() bool {
 	defer i.mu.Unlock()
 	return !i.closed && i.ptr != nil && C.pwvst3_instance_has_editor(i.ptr) != 0
 }
+
+// HasEditor is an alias of HasController kept for the existing callers. The
+// format adapter uses HasEditorView for the "an X11 view can be created"
+// question.
+func (i *Instance) HasEditor() bool { return i.HasController() }
 
 // HasEditorView reports whether createView("editor") returns a view that
 // supports X11 embedding. The probe runs once and is cached; a later

@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nyarla/plugwith/lib/vst2"
 )
@@ -36,6 +37,12 @@ type mainThread struct {
 	deferredMu sync.Mutex
 	deferred   []*mainThreadHosted
 
+	// services are the hosts that need a periodic idle on the executor even
+	// when the outer host never calls the editor idle. The slice is copied
+	// before ticking so a service can be added or removed from its tick.
+	serviceMu sync.Mutex
+	services  []mainThreadService
+
 	stopOnce sync.Once
 
 	// tid is the OS thread id of the executor goroutine. It is set before
@@ -49,6 +56,21 @@ type mainThreadTask struct {
 	fn   func()
 	done chan error
 }
+
+// mainThreadService is the periodic hook run by the executor. It is used by
+// inner CLAP and VST3 hosts: both need OnMainThread / timers / host requests
+// even when the outer host has not opened the editor and therefore never
+// calls EditorIdle (X-20).
+//
+// serviceTick runs pinned to the plugin main thread and may call the plugin.
+type mainThreadService interface {
+	serviceTick()
+}
+
+// mainThreadServiceInterval is the service tick rate. It matches the 16 ms
+// timer the VST3 wrapper uses for an editor, so a plugin that relies on its
+// GUI timer keeps running without an editor.
+const mainThreadServiceInterval = 16 * time.Millisecond
 
 // startMainThread starts the executor and waits until its OS thread is
 // pinned. It cannot fail: the only startup work is locking the goroutine and
@@ -68,12 +90,16 @@ func startMainThread() *mainThread {
 		defer runtime.UnlockOSThread()
 		m.tid.Store(int64(currentThreadID()))
 		close(ready)
+		ticker := time.NewTicker(mainThreadServiceInterval)
+		defer ticker.Stop()
 		for {
 			select {
 			case task := <-m.tasks:
 				task.done <- executeMainThreadTask(task.fn)
 			case <-m.wake:
 				m.runDeferred()
+			case <-ticker.C:
+				m.runServices()
 			case <-m.stop:
 				return
 			}
@@ -153,6 +179,55 @@ func (m *mainThread) runDeferred() {
 	}
 }
 
+// addService registers a host for periodic main-thread idling. It must be
+// called before the host is used from other goroutines; newMainThreadHosted
+// does that while the host is still private.
+func (m *mainThread) addService(service mainThreadService) {
+	if m == nil || service == nil {
+		return
+	}
+	m.serviceMu.Lock()
+	m.services = append(m.services, service)
+	m.serviceMu.Unlock()
+}
+
+// removeService stops the periodic idle of a host that is being closed. It is
+// safe to call more than once.
+func (m *mainThread) removeService(service mainThreadService) {
+	if m == nil || service == nil {
+		return
+	}
+	m.serviceMu.Lock()
+	for index, registered := range m.services {
+		if registered == service {
+			m.services = append(m.services[:index], m.services[index+1:]...)
+			break
+		}
+	}
+	m.serviceMu.Unlock()
+}
+
+// runServices ticks every registered service in registration order. The
+// executor runs each tick with panic recovery so one broken plugin cannot
+// stop the others or the executor itself.
+func (m *mainThread) runServices() {
+	services := m.snapshotServices()
+	for _, service := range services {
+		if err := executeMainThreadTask(service.serviceTick); err != nil {
+			log.Printf("plugin main-thread service: %v", err)
+		}
+	}
+}
+
+func (m *mainThread) snapshotServices() []mainThreadService {
+	m.serviceMu.Lock()
+	defer m.serviceMu.Unlock()
+	if len(m.services) == 0 {
+		return nil
+	}
+	return append([]mainThreadService(nil), m.services...)
+}
+
 func (m *mainThread) isCurrentThread() bool {
 	if m == nil {
 		return true
@@ -209,6 +284,14 @@ type audioThreadParamWriter interface {
 	QueueParamValue(index int, value float32)
 }
 
+// paramTableDirtyReporter is implemented by inner adapters that rebuild their
+// parameter list outside EditorIdle. The main-thread service uses it to
+// refresh the wrapper cache only when the list actually changed, instead of
+// comparing every descriptor on every tick.
+type paramTableDirtyReporter interface {
+	TakeParamTableDirty() bool
+}
+
 type paramWrite struct {
 	index int
 	value float32
@@ -231,6 +314,10 @@ type mainThreadHosted struct {
 	logger *log.Logger
 
 	params atomic.Pointer[paramSnapshot]
+
+	// serviceClosed records that Close removed the host from the main-thread
+	// service registry.
+	serviceClosed atomic.Bool
 
 	// Parameter writes from a non-main thread are queued and drained by the
 	// executor. The ring is fixed and preallocated so SetParamValue does not
@@ -264,7 +351,30 @@ func newMainThreadHosted(inner Hosted, main *mainThread, logger *log.Logger) Hos
 	if err := h.main.run(h.rebuildParamsLocked); err != nil {
 		h.report("parameter cache", err)
 	}
+	h.main.addService(h)
 	return h
+}
+
+// serviceTick is the periodic idle run by the main-thread executor. It gives
+// inner CLAP and VST3 plugins their OnMainThread / timer / host-request work
+// even when the outer host never opens an editor (X-20).
+func (h *mainThreadHosted) serviceTick() {
+	if h.serviceClosed.Load() {
+		return
+	}
+	if err := h.main.run(h.serviceTickLocked); err != nil {
+		h.report("main-thread service", err)
+	}
+}
+
+// serviceTickLocked runs on the plugin main thread. EditorIdle handles the
+// inner CLAP / VST3 host requests, timers and restart flags.
+func (h *mainThreadHosted) serviceTickLocked() {
+	h.flushParamWrites()
+	h.Hosted.EditorIdle()
+	if reporter, ok := h.Hosted.(paramTableDirtyReporter); ok && reporter.TakeParamTableDirty() {
+		h.rebuildParamsLocked()
+	}
 }
 
 // RefreshParameters rebuilds the parameter cache of a dispatched host. The
@@ -836,6 +946,9 @@ func (h *mainThreadHosted) EditorIdle() {
 }
 
 func (h *mainThreadHosted) Close() error {
+	if h.serviceClosed.CompareAndSwap(false, true) {
+		h.main.removeService(h)
+	}
 	h.clearParamWrites()
 	var closeErr error
 	err := h.main.run(func() { closeErr = h.Hosted.Close() })

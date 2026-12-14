@@ -132,6 +132,7 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 	}
 
 	info := infoFromInstance(opened.Info(), opened.ParameterCount())
+	info.HasGUI, info.HasEditor = editorCapabilities(opened)
 	return &Instance{
 		Info:      &info,
 		core:      opened,
@@ -388,6 +389,7 @@ func (i *Instance) RefreshInfo() Info {
 		return Info{}
 	}
 	converted := infoFromInstance(info, i.core.ParameterCount())
+	converted.HasGUI, converted.HasEditor = editorCapabilities(i.core)
 	i.Info = &converted
 	// A note-port rescan can change which dialects the inputs accept.
 	i.noteInput = chooseNoteInputMode(i.core.NoteInputs())

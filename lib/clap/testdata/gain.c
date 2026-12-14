@@ -95,6 +95,11 @@
 #ifndef PWCLAP_GUI_CLOSED_DESTROYED
 #define PWCLAP_GUI_CLOSED_DESTROYED 0
 #endif
+#ifndef PWCLAP_GUI_API
+/* The windowing API the fixture advertises. Tests build a non-X11 variant to
+ * check that format/clap separates clap.gui from X11 editor support (X-26). */
+#define PWCLAP_GUI_API CLAP_WINDOW_API_X11
+#endif
 #ifndef PWCLAP_RETURN_STATUS
 #define PWCLAP_RETURN_STATUS CLAP_PROCESS_CONTINUE
 #endif
@@ -862,7 +867,7 @@ static bool gain_gui_is_api_supported(const clap_plugin_t *plugin, const char *a
                                       bool is_floating) {
 	(void)plugin;
 	(void)is_floating;
-	return api != NULL && strcmp(api, CLAP_WINDOW_API_X11) == 0;
+	return api != NULL && strcmp(api, PWCLAP_GUI_API) == 0;
 }
 
 static bool gain_gui_get_preferred_api(const clap_plugin_t *plugin, const char **api,
@@ -871,7 +876,7 @@ static bool gain_gui_get_preferred_api(const clap_plugin_t *plugin, const char *
 	if (api == NULL || is_floating == NULL) {
 		return false;
 	}
-	*api = CLAP_WINDOW_API_X11;
+	*api = PWCLAP_GUI_API;
 #if PWCLAP_GUI_PREFER_FLOATING
 	*is_floating = true;
 #else
@@ -883,7 +888,7 @@ static bool gain_gui_get_preferred_api(const clap_plugin_t *plugin, const char *
 static bool gain_gui_create(const clap_plugin_t *plugin, const char *api, bool is_floating) {
 	gain_plugin *p = gain_of(plugin);
 	GAIN_THREAD_TRACE("gui_create", p->host);
-	if (api == NULL || strcmp(api, CLAP_WINDOW_API_X11) != 0) {
+	if (api == NULL || strcmp(api, PWCLAP_GUI_API) != 0) {
 		return false;
 	}
 	p->gui_created = true;

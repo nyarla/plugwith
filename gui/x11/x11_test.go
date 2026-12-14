@@ -20,6 +20,47 @@ func TestNormalizeEditorSize(t *testing.T) {
 	}
 }
 
+func TestEventPumpStopsAfterConsecutiveErrors(t *testing.T) {
+	var pump eventPump
+	for i := 1; i < maxConsecutiveEventErrors; i++ {
+		if pump.failed() {
+			t.Fatalf("eventPump stopped after %d error(s); want %d", i, maxConsecutiveEventErrors)
+		}
+	}
+	if !pump.failed() {
+		t.Fatalf("eventPump tolerated %d consecutive errors; want a stop at %d",
+			maxConsecutiveEventErrors, maxConsecutiveEventErrors)
+	}
+
+	// A successful poll in between resets the run of failures.
+	pump.ok()
+	for i := 1; i < maxConsecutiveEventErrors; i++ {
+		if pump.failed() {
+			t.Fatalf("eventPump kept errors across ok(); stopped after %d", i)
+		}
+	}
+}
+
+func TestEventPumpDetectsClosedConnection(t *testing.T) {
+	conn := requireX11(t)
+	var pump eventPump
+	if pump.probe(conn) {
+		t.Fatal("a live connection was reported as lost")
+	}
+
+	// xgb reports io.EOF for a round trip once the connection read loop has
+	// stopped. PollForEvent itself returns (nil, nil) forever in that state,
+	// which is why the editor needs this probe (X-08).
+	conn.Close()
+	lost := false
+	for i := 0; i < maxConnectionProbeErrors; i++ {
+		lost = pump.probe(conn)
+	}
+	if !lost {
+		t.Fatalf("a closed connection was not reported as lost after %d probes", maxConnectionProbeErrors)
+	}
+}
+
 func TestSizeHintValues(t *testing.T) {
 	values := sizeHintValues(320, 240)
 	if len(values) != wmNormalHintsSizeHint {

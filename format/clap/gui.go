@@ -1,6 +1,33 @@
 package clap
 
-import "errors"
+import (
+	"errors"
+
+	core "github.com/nyarla/plugwith/lib/clap"
+)
+
+// HasEditor reports whether an X11 editor can be created. It is the Open /
+// RefreshInfo snapshot of clap.gui plus GUISupported(X11, ...), not merely
+// the presence of the clap.gui extension (X-26). Use HasGUI when the
+// question is whether the plugin has a GUI at all, for example to report a
+// non-X11 plugin to the user.
+func (i *Instance) HasEditor() bool {
+	if i == nil || i.Info == nil {
+		return false
+	}
+	return i.Info.HasEditor
+}
+
+// editorCapabilities converts the clap.gui extension and its windowing API
+// support into the format-independent HasGUI / HasEditor pair. The plugin
+// must be initialized, and the caller must be on its main thread.
+func editorCapabilities(coreInstance *core.Instance) (hasGUI, hasEditor bool) {
+	if coreInstance == nil || !coreInstance.HasGUI() {
+		return false, false
+	}
+	return true, coreInstance.GUISupported(GUIApiX11, false) ||
+		coreInstance.GUISupported(GUIApiX11, true)
+}
 
 // HasGUI reports whether the plugin implements the clap.gui extension.
 func (i *Instance) HasGUI() bool {

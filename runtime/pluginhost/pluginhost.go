@@ -80,10 +80,17 @@ type Description struct {
 type ParamInfo struct {
 	// ID is the stable parameter identifier used by VST3 and CLAP. It is 0
 	// for VST2 plugins, which identify parameters by index.
-	ID      uint32
-	Name    string
-	Short   string
-	Unit    string
+	ID    uint32
+	Name  string
+	Short string
+	// Unit is the display unit of the value ("dB", "Hz"). CLAP has no unit
+	// in clap_param_info, so an inner CLAP parameter leaves it empty instead
+	// of putting its module name here (CL-07).
+	Unit string
+	// Module is the clap_param_info.module of an inner CLAP parameter. It is
+	// a display grouping, not a unit, and is empty for VST2 / VST3. VST2 and
+	// VST3 hosts have no place for it, so the wrappers do not expose it.
+	Module  string
 	Value   float32
 	Default float32
 	// StepCount is the number of discrete steps, or 0 for a continuous
@@ -194,6 +201,12 @@ type Hosted interface {
 	ProcessFloat(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error)
 	ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error)
 
+	// HasEditor reports whether the wrapper can create an X11 view for the
+	// inner plugin. It is not a "the format has a controller or GUI" flag:
+	// VST2 requires effFlagsHasEditor, VST3 probes createView("editor") with
+	// X11EmbedWindowID, and CLAP requires clap.gui with an embedded X11
+	// windowing API. The format libraries keep their own controller / GUI
+	// extension flags separately (X-26).
 	HasEditor() bool
 	EditorRect() (width, height int, ok bool)
 	EditorCanResize() bool

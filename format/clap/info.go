@@ -75,8 +75,15 @@ type Info struct {
 	// CLAP has no program list concept.
 	NumParams   *int `json:"numParams,omitempty"`
 	NumPrograms *int `json:"numPrograms,omitempty"`
-	// HasEditor is filled by Open; Probe cannot know it without creating an
-	// instance.
+	// HasGUI reports whether the plugin implements the clap.gui extension.
+	// It is true for a plugin whose GUI uses a non-X11 windowing API. Use
+	// HasEditor to decide whether this host can actually open an editor.
+	HasGUI bool `json:"hasGUI"`
+	// HasEditor reports whether an X11 editor can be created: the plugin
+	// implements clap.gui and advertises the X11 windowing API (embedded or
+	// floating). It is filled by Open; Probe cannot know it without creating
+	// an instance. This is the same meaning as vst2.Info.HasEditor and
+	// vst3.Info.HasEditor (X-26).
 	HasEditor bool `json:"hasEditor"`
 
 	// LatencySamples and TailSamples are filled by Open through the
@@ -154,7 +161,8 @@ func infoFromCore(info core.Info) Info {
 		Kind:        hostKindOf(info.Kind),
 		Inputs:      nil,
 		Outputs:     nil,
-		HasEditor:   info.HasEditor,
+		HasGUI:      info.HasGUI,
+		HasEditor:   false,
 		// Probe never creates an instance: the port counts, parameter
 		// count and latency below are unknown rather than zero (CL-09).
 		DescriptorOnly: true,
@@ -176,6 +184,10 @@ func infoFromCore(info core.Info) Info {
 func infoFromInstance(info core.Info, numParams int) Info {
 	result := infoFromCore(info)
 	result.DescriptorOnly = false
+	// HasEditor stays false: lib/clap's HasEditor is only the clap.gui alias,
+	// and a windowing API can only be checked on the live instance. Open and
+	// RefreshInfo set it from editorCapabilities (X-26).
+	result.HasEditor = false
 	result.Inputs = intPointer(info.Inputs)
 	result.Outputs = intPointer(info.Outputs)
 	result.MIDIInputChannels = intPointer(info.MIDIInputChannels)

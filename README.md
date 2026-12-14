@@ -550,12 +550,22 @@ state はホストのプロジェクトファイルに保存されるため、�
 
 エディタは X11 のみ対応しています。VST3 ホストから渡された X11 親
 ウィンドウを内部プラグインの VST2 / VST3 / CLAP エディタへそのまま渡し、
-ラッパー自身の `IPlugView` がサイズとライフサイクルを中継します。ホストが
-Linux の `IRunLoop` を提供する場合はそのタイマーで内部エディタの idle を
-回します。`IRunLoop` が無いホストでは、CLAP / JUCE のメインスレッド規約を
-壊さないように idle を無効にします。どうしても必要な場合だけ
-`PLUGWITH_VST3_IDLE_THREAD=1` で 16ms 間隔の補助スレッドを使えますが、
-CLAP プラグインによっては UI がフリーズすることがあります。
+ラッパー自身の `IPlugView` がサイズとライフサイクルを中継します。CLAP /
+VST3 の内部エディタには `gui/x11` の XEmbed 処理を使い、
+`XEMBED_EMBEDDED_NOTIFY`、子ウィンドウの map、フォーカス移動を行います。
+
+内部プラグインの `OnMainThread` / timer / host request は、ホストの idle
+に依存しない `pluginhost` の 16ms メインスレッドサービスが回します。
+VST3 ラッパーの controller gesture（`beginEdit` / `endEdit` /
+`restartComponent`）は、エディタを開いていないホストでも `Bridge` の
+16ms サービス goroutine が外側 `IComponentHandler` へ配信します。
+
+ホストが Linux の `IRunLoop` を提供する場合、外側 `IPlugView` の tick も
+内部エディタの idle と controller の編集通知に使います。`IRunLoop` が無い
+ホストでは外側 view の tick は既定で無効ですが、内部プラグインの idle は
+上記の 16ms サービスが回すため停止しません。どうしても外側 view の tick が
+必要な場合だけ `PLUGWITH_VST3_IDLE_THREAD=1` で 16ms 間隔の補助スレッドを
+使えますが、CLAP プラグインによっては UI がフリーズすることがあります。
 
 VST3 のクラス ID は内部プラグインの class ID / CLAP ID と表示名から生成
 するため、設定の異なる複数の `.so` を同じホストへ読み込んでも衝突せず、

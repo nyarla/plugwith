@@ -77,6 +77,26 @@ func assertNoTraceEvent(t *testing.T, events []pluginThreadEvent, names ...strin
 	}
 }
 
+func TestCLAPHostedEditorIdleFiresTimersWithoutEditor(t *testing.T) {
+	fixture := openCLAPGUIFixture(t)
+	host := fixture.host
+
+	// The fixture registers a 10 ms timer and publishes its tick count in the
+	// "Ticks" parameter. The service calls EditorIdle without opening an
+	// editor, so FireTimers must run outside the editorOpen branch (X-20).
+	if name := host.ParamName(4); name != "Ticks" {
+		t.Fatalf("ParamName(4) = %q, want the timer parameter", name)
+	}
+	if value := host.ParamValue(4); value != 0 {
+		t.Fatalf("timer value before EditorIdle = %v, want 0", value)
+	}
+	time.Sleep(30 * time.Millisecond)
+	host.EditorIdle()
+	if value := host.ParamValue(4); value <= 0 {
+		t.Fatalf("timer did not fire without an editor: Ticks = %v", value)
+	}
+}
+
 func TestCLAPHostedEditorQueriesBeforeCreateUseCache(t *testing.T) {
 	fixture := openCLAPGUIFixture(t)
 	host := fixture.host
@@ -185,12 +205,11 @@ func TestCLAPHostedEditorSizeAndHideShowRequests(t *testing.T) {
 	}
 	before := len(readPluginThreadTrace(t, fixture.trace, true))
 	host.EditorIdle()
-	after := len(readPluginThreadTrace(t, fixture.trace, true))
-	if after != before {
-		t.Fatalf("EditorIdle after CloseEditor ran %d extra plugin callbacks", after-before)
-	}
-
 	events := readPluginThreadTrace(t, fixture.trace, true)
+	// EditorIdle still runs OnMainThread and plugin timers without a GUI
+	// (X-20), but it must not touch the released GUI.
+	assertNoTraceEvent(t, events[before:], "gui_create", "gui_destroy", "gui_get_size",
+		"gui_can_resize", "gui_adjust_size", "gui_set_size", "gui_set_parent", "gui_show", "gui_hide")
 	if count := countTraceEvent(events, "gui_hide"); count != 3 {
 		t.Errorf("gui_hide count = %d, want 3 (manual, request, close): %v", count, events)
 	}
@@ -269,14 +288,14 @@ func TestCLAPHostedEditorClosedByPlugin(t *testing.T) {
 				host.EditorIdle()
 			}
 			events = readPluginThreadTrace(t, fixture.trace, true)
-			if len(events) != beforeIdle {
-				t.Fatalf("EditorIdle after a closed GUI ran %d plugin callbacks: %v", len(events)-beforeIdle, events[beforeIdle:])
-			}
+			// The periodic idle may run OnMainThread and timers (X-20), but a
+			// closed GUI must never see another GUI callback.
+			assertNoTraceEvent(t, events[beforeIdle:], "gui_create", "gui_destroy", "gui_get_size",
+				"gui_can_resize", "gui_adjust_size", "gui_set_size", "gui_set_parent", "gui_show", "gui_hide")
 			host.CloseEditor()
 			events = readPluginThreadTrace(t, fixture.trace, true)
-			if len(events) != before {
-				t.Fatalf("queries after close ran %d extra plugin callbacks: %v", len(events)-before, events[before:])
-			}
+			assertNoTraceEvent(t, events[before:], "gui_create", "gui_destroy", "gui_get_size",
+				"gui_can_resize", "gui_adjust_size", "gui_set_size", "gui_set_parent", "gui_show", "gui_hide")
 			assertNoTraceEvent(t, events, "gui_adjust_size", "gui_can_resize", "gui_set_size")
 			if count := countTraceEvent(events, "gui_get_size"); count != 1 {
 				t.Errorf("gui_get_size count = %d, want only the OpenEditor query: %v", count, events)

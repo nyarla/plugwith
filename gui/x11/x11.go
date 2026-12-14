@@ -3,18 +3,32 @@ package x11
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 )
 
 const (
-	defaultEditorWidth    = 640
-	defaultEditorHeight   = 480
-	editorMaxDimension    = 32767
-	sizeHintPMinSize      = 1 << 4
-	sizeHintPMaxSize      = 1 << 5
-	wmNormalHintsSizeHint = 18
+	defaultEditorWidth  = 640
+	defaultEditorHeight = 480
+	editorMaxDimension  = 32767
+	// maxConsecutiveEventErrors is the number of PollForEvent failures
+	// tolerated before an editor gives up. A lost X11 connection reports an
+	// error on every call, so continuing would spin the main thread and keep
+	// the GUI from ever closing (X-08).
+	maxConsecutiveEventErrors = 8
+	// eventPumpCheckInterval is how often a poll that returns no event probes
+	// the connection with a round trip. xgb closes its event channel on a
+	// read error, after which PollForEvent returns (nil, nil) forever instead
+	// of an error; the round trip is the only reliable liveness check.
+	eventPumpCheckInterval = time.Second
+	// maxConnectionProbeErrors is the number of failed round trips tolerated
+	// before the editor is closed.
+	maxConnectionProbeErrors = 3
+	sizeHintPMinSize         = 1 << 4
+	sizeHintPMaxSize         = 1 << 5
+	wmNormalHintsSizeHint    = 18
 )
 
 type x11Window struct {
@@ -23,6 +37,56 @@ type x11Window struct {
 	wmDelete    xproto.Atom
 	wmNormal    xproto.Atom
 	wmSizeHints xproto.Atom
+}
+
+// eventPump tracks consecutive PollForEvent failures and periodically checks
+// the X connection itself. A lost X11 connection either reports an error for
+// every call or, after xgb closes the event channel, reports (nil, nil)
+// forever; both cases must end the editor (X-08).
+type eventPump struct {
+	errors      int
+	probeErrors int
+	lastCheck   time.Time
+}
+
+// failed records one PollForEvent error and reports whether the editor must
+// stop. A single transient protocol error (for example BadWindow for a
+// window that was just destroyed) is tolerated; a persistent failure is not.
+func (p *eventPump) failed() bool {
+	p.errors++
+	return p.errors >= maxConsecutiveEventErrors
+}
+
+// ok resets the error count after a successful poll.
+func (p *eventPump) ok() {
+	p.errors = 0
+	p.probeErrors = 0
+}
+
+// connectionLost probes the connection once per eventPumpCheckInterval and
+// reports whether it stopped answering. It is called from the no-event path
+// to detect the closed-event-channel state that never produces an error.
+func (p *eventPump) connectionLost(conn *xgb.Conn) bool {
+	now := time.Now()
+	if !p.lastCheck.IsZero() && now.Sub(p.lastCheck) < eventPumpCheckInterval {
+		return false
+	}
+	p.lastCheck = now
+	return p.probe(conn)
+}
+
+// probe performs one liveness round trip. It is separated from
+// connectionLost so tests can drive it without waiting for the interval.
+func (p *eventPump) probe(conn *xgb.Conn) bool {
+	if conn == nil {
+		return true
+	}
+	if _, err := xproto.GetInputFocus(conn).Reply(); err != nil {
+		p.probeErrors++
+		return p.probeErrors >= maxConnectionProbeErrors
+	}
+	p.probeErrors = 0
+	return false
 }
 
 func normalizeEditorSize(width, height int) (int, int) {

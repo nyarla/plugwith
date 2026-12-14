@@ -87,7 +87,7 @@
 | ラッパーの state | VST2 chunk + パラメータ | 内部 VST3 の component / controller state + パラメータ | 内部 CLAP の state + パラメータ | 内部 state を丸ごと保存・復元する |
 | モジュール保持 | `KeepLoaded`（JACK / ラッパーは保持） | 終了まで保持 | `KeepModuleLoaded` / `KeepLoaded`（JACK / ラッパーは保持） | 共通オプションにする |
 
-今回の更新で X-06、X-31、X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
+今回の更新で X-06、X-31、X-08、X-19、X-20、X-26、CL-07、CL-08、X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
 
 ### 1.4 重要な制約
 
@@ -131,14 +131,15 @@
 - `lib/clap` の thread-check は `pw_host_new` 時に記録した `pthread_self()` と比較する。ラッパーの内部 CLAP はこの専用スレッドで生成されるため、`init` / `activate` / `on_main_thread` / `timer` / `destroy` はプラグインから見ても同じメインスレッドになる。VST3 も component / controller の生成から terminate まで同じスレッドで扱う。
 - 外側ホストが停止した後の `stop_processing` は、process callback が来ればそのスレッドに audio thread の印を付けて実行し、来なければ `format/clap.RunOnAudioThread` が `LockOSThread` した使い捨ての OS スレッドに audio thread の印を付けて実行する。どちらも thread-check には audio thread と見える。
 - 外側ホスト（DAW）のメインスレッドと `pluginhost` の専用スレッドは別である。X11 やプラグインのメインスレッドコールバックは専用スレッドで直列化されるため、ホストの GUI スレッドとは一致しない。
+- `pluginhost` は 16ms のメインスレッドサービスを持ち、外側ホストの idle が来なくても内部 CLAP / VST3 の `EditorIdle` 相当を回す（X-20）。VST3 ラッパーの controller gesture は、この実行器とは別に `Bridge` が持つ 16ms のサービス goroutine から配信する。外側ホストの `IComponentHandler` がラッパーへ再入して `b.mu` を取る一方、別の外側スレッドが `b.mu` を持ったまま実行器を待つとデッドロックするため、gesture flush を実行器上では呼ばない。
 - VST3 の `IRunLoop` は `IPlugFrame` 経由でのみ提供する。`IHostApplication` の host context 経由では提供しない。
-- ホストが `IRunLoop` を提供しない場合、`plugwith-vst3` の内部エディタ idle は既定で無効。`PLUGWITH_VST3_IDLE_THREAD=1` で補助スレッドを使えるが、CLAP / JUCE ではメインスレッド規約違反により UI がフリーズすることがある。
+- ホストが `IRunLoop` を提供しない場合、`plugwith-vst3` の外側 view の `View::tick` は既定で無効。`PLUGWITH_VST3_IDLE_THREAD=1` で補助スレッドを使えるが、CLAP / JUCE ではメインスレッド規約違反により UI がフリーズすることがある。内部プラグインの `EditorIdle` は `pluginhost` の 16ms メインスレッドサービスが回すため、`View::tick` の有無に依存しない（X-20）。
 
 #### GUI
 
 - 対応プラットフォームは X11 のみ。Wayland ネイティブ、macOS、Windows のエディタ表示は未対応。
 - `DISPLAY` がない場合は GUI を開けない。GUI を閉じると JACK クライアント全体が終了する。
-- エディタを持たないプラグインに `-gui` を指定するとエラーになる。ただし判定は形式ごとに異なる（`HasEditor` / `HasGUI` / X11 対応）。
+- エディタを持たないプラグインに `-gui` を指定するとエラーになる。`HasEditor` は全形式で「X11 の view を作れる」意味に統一し、CLAP の `clap.gui` 拡張の有無は `HasGUI` で別に表す（X-26 / CL-08）。
 - 埋め込み表示はホストの X11 親ウィンドウにプラグインの子ウィンドウを入れる方式。ホストは子ウィンドウを消去・再描画しない。描画はプラグイン自身のタイマーや run loop に依存する。
 - VST2 は `effFlagsHasEditor` を持つプラグインのみ対応。`effEditGetRect` がサイズを返さない場合は 640x480 を既定値に使う。エディタ idle は約 60Hz。
 - VST3 は `IEditController::createView("editor")` と `IPlugView::isPlatformTypeSupported("X11EmbedWindowID")` による埋め込みのみ。フローティング表示は未対応。`IPlugViewContentScaleSupport` があっても content scale 1.0 を通知するだけ。`IPlugView::onKeyDown` / `onWheel` は転送しない。
@@ -146,7 +147,7 @@
 - CLAP の `get_resize_hints` によるリサイズヒント適用は未対応。`set_scale` は埋め込み時に 1.0 を通知する。フローティングウィンドウの transient、サイズ・位置の保存は未対応。
 - 古い `clap-juce-extensions` を使うプラグイン（Odin2 など）は `clap_plugin_gui.show()` が false を返すことがある。子ウィンドウが作成済みなら表示を継続し、ラッパーでは 50ms 後に一度だけ `show()` を再試行する。
 - 高 DPI スケーリング、GUI のサイズ・位置の保存は未対応。
-- ラッパー内の CLAP / VST3 エディタは XEmbed の `EMBEDDED_NOTIFY`、子ウィンドウ map、フォーカス処理を行わない（X-19）。
+- ラッパー内の CLAP / VST3 エディタは `gui/x11.Embedder` で XEmbed の `EMBEDDED_NOTIFY`、子ウィンドウ map、フォーカス移動を行う（X-19）。X11 接続はラッパーが別途開き、外側ホストの親ウィンドウの子を 100ms（起動後 3 秒）/ 1 秒（以降）間隔で走査する。クリックされたポップアップにはフォーカスを移す。`DISPLAY` がない場合は埋め込みだけを諦め、エディタ自体は失敗させない。外側ホストのイベントループや `get_resize_hints` の適用は引き続き行わない。
 
 #### state・パラメータ・MIDI
 
@@ -155,11 +156,11 @@
 - ラッパーの state は内部プラグインのパス・ID を含む。復元時はこのパス・ID を設定済みの値と照合し、一致しない state はパラメータも内部 chunk も適用せず拒否する。state からの内部プラグイン切り替えはできない。
 - VST3 の program list は `format/vst3.Instance.ProgramLists` / `ProgramNames` で取得し、`SetProgram` が unit の program change パラメータを設定する。program change パラメータを持たないプラグインは一覧のみで、切り替えと現在プログラムは不明になる。VST3 が複数の program list を持つ場合、ラッパーは先頭の非空リストだけを公開する。VST2 ラッパーは `AEffect.numPrograms` / `effSetProgram`、VST3 ラッパーは `IUnitInfo` と `kIsProgramChange` パラメータで見える。`Hosted.Program` は不明を 0 で表すため、program change パラメータを持たないプラグインをラッパー経由で見ると現在プログラムは 0 に見える。CLAP にはプログラムの概念がない。
 - VST3 / CLAP のエディタで変更したパラメータは、VST3 ラッパーでは controller の `performEdit` として通知する。VST3 / CLAP 内部の process 中オートメーションは、VST2 ラッパーでは `audioMasterAutomate`、VST3 ラッパーでは `outputParameterChanges` へ転送する。ホストからのパラメータ変更は内部プラグインへ渡る。
-- VST3 ラッパーは内部 VST2 の `Automate` を output parameter changes 用キューへ、`BeginEdit` / `EndEdit` / `UpdateDisplay` を controller の `IComponentHandler` 用キューへ分けて渡す。両キューは 4096 件のリングバッファで、あふれた新規イベントだけを捨てる（V2-11 対応）。control キューの配信は `Controller::flushEdits` が呼ばれるエディタ idle に依存するため、エディタを開かないホストでは配信されない（X-20）。
+- VST3 ラッパーは内部 VST2 の `Automate` を output parameter changes 用キューへ、`BeginEdit` / `EndEdit` / `UpdateDisplay` を controller の `IComponentHandler` 用キューへ分けて渡す。両キューは 4096 件のリングバッファで、あふれた新規イベントだけを捨てる（V2-11 対応）。control キューは `Bridge` の 16ms サービス goroutine が `pw_vst3_flush_control_edits` 経由で `Controller::flushEdits` を呼ぶため、エディタを開かないホストでも、内部が VST2 でも配信される（X-20）。この呼び出しは外側ホストの UI スレッドとは限らない専用スレッドから行われる。
 - VST3 の MIDI CC は `IMidiMapping` が返すパラメータに変換し、マップされていない CC は破棄する。note expression / chord / scale など MIDI 1.0 に変換できないイベントは破棄する。
 - CLAP の入力は `clap_event_midi`（SysEx は `clap_event_midi_sysex`）固定。`clap_event_note` への変換は行わない。`CLAP_NOTE_DIALECT_CLAP` しか受け付けないプラグインにはノートが届かない。
 - CLAP の `clap.state` / `clap.latency` / `clap.tail` / transport / `Requests` / double 処理 / `KeepModuleLoaded` / `KeepLoaded` は `format/clap` から公開され、JACK とラッパーで使用する。JACK は `-double` で 64-bit 処理を選べる。
-- `clap.request_restart` は JACK のメインスレッドで deactivate / activate する。ラッパーは `EditorIdle` で restart、parameter rescan / clear / flush、state dirty、latency / tail、port rescan を処理する。`clap.request_process` は要求フラグを記録するだけで処理状態を変更しない。エディタを開いていない VST3 ラッパーでは idle が来ないため、この処理は X-20 の範囲で遅延する。
+- `clap.request_restart` は JACK のメインスレッドで deactivate / activate する。ラッパーはエディタの有無に関係なく 16ms のメインスレッドサービスで `OnMainThread` / timer / restart、parameter rescan / clear / flush、state dirty、latency / tail、port rescan を処理する（X-20）。`clap.request_process` は要求フラグを記録するだけで処理状態を変更しない。
 - VST2 ラッパーの `effProcessEvents` は MIDI のみ転送し、SysEx 入力は破棄する。内部からの MIDI / SysEx 出力は VST2 ホストへ転送する。
 
 #### その他の制約
@@ -217,6 +218,11 @@
 | VST2 ラッパーの `effGetParamName` / `Display` / `Label` | 8 バイトで切り詰め | `runtime/vst2plugin/vst2defs.go` |
 | JACK の RT ログリング | 64 件、1 件 256 バイト | `runtime/jack/rtlog.go` |
 | `mainThreadHosted` のパラメータキャッシュ / deferred ring | 4096 件 | `runtime/pluginhost/mainthread.go` |
+| `pluginhost` のメインスレッドサービスの tick | 16ms | `runtime/pluginhost/mainthread.go` |
+| VST3 ラッパーの controller gesture サービスの tick | 16ms | `runtime/vst3plugin/bridge.go` |
+| ラッパー内 XEmbed の子ウィンドウ走査 | 100ms（起動後 3 秒）、以降 1 秒 | `gui/x11/embed.go` |
+| ラッパー内 XEmbed の子ウィンドウ深さ | 4 | `gui/x11/embed.go` |
+| X11 `PollForEvent` の連続許容エラー | 8 回 | `gui/x11/x11.go` |
 | CLAP の音声スレッド用パラメータリング | 4096 件 | `lib/clap/instance.go` |
 
 ## 2. 次に取り組むべきタスク（推奨順）
@@ -251,9 +257,9 @@
 7. **X-06 / X-31（RT スレッド）— 完了**
     - JACK の process 内の割り当て・ロック・ログ、`mainThreadHosted` のメインスレッド待ちを削減した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-14_x-06-x-31-rt-threads.md` を参照する。
     - 完了条件: activate 時の事前確保、lock-free なログキュー、オーディオスレッドから呼ばれる `Hosted` メソッドのキャッシュ化を実装した。
-8. **X-08 / X-19 / X-20 / CL-07 / CL-08 / X-26**
-    - X11 の恒久エラー、ラッパー内 XEmbed、エディタなしの main-thread サービス、CLAP の parameter unit、`-gui` 事前チェック、`HasEditor` の意味を揃える。
-    - 完了条件: `PollForEvent` エラーで終了、`EMBEDDED_NOTIFY` / map / focus、エディタなしでも `OnMainThread` / timer / request を処理、`HasEditor` と実際の view 可否を一致させる。
+8. **X-08 / X-19 / X-20 / CL-07 / CL-08 / X-26 — 完了**
+    - X11 の接続断、ラッパー内 XEmbed、エディタなしの main-thread サービスとプラグインタイマー、CLAP の parameter unit、`-gui` 事前チェック、`HasEditor` の意味を揃えた。詳細は「4. 解決済み課題」と `docs/logs/2026-12-14_x-08-x-19-x-20-cl-07-cl-08-x-26.md` を参照する。
+    - 完了条件: `PollForEvent` の連続エラーと X11 接続断で終了、`EMBEDDED_NOTIFY` / map / focus、エディタなしでも `OnMainThread` / timer / request / VST3 gesture を処理、`HasEditor` と実際の view 可否を一致させた。
 
 ### P4: 品質・ビルド・ドキュメント
 
@@ -277,7 +283,7 @@
 - [x] **X-05** 存在しないパスを `ScanWarning` として報告し、残りのディレクトリ / 明示パスの走査を継続するようにした。
 - [x] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。activate 時の事前確保、view / MIDI scratch の再利用、`lib/vst3` のチャネルポインタ事前確保、lock-free ログリングを実装した。イベント payload など一部のブロック割り当ては残る。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を VST2 / VST3 / CLAP に配線する。JACK の `jack_transport_query` を VST2 `TimeInfo` / VST3 `ProcessContext` / CLAP transport へ変換し、出力ポートへ latency を設定する。
-- [ ] **X-08** X11 の `PollForEvent` が恒久的にエラーを返した場合に無限ループせず、エディタを終了する。
+- [x] **X-08** X11 の `PollForEvent` の連続エラーでエディタを終了する。致命的な接続断で無限ループしない。
 - [ ] **X-09** `Hosted` 抽象の形式固有フィールドを整理し、JACK / ラッパーの共通処理を集約する。
 - [ ] **X-10** 重複している MIDI 長、バージョン、カテゴリ、設定、state のユーティリティを統合する。
 - [x] **X-11** デッドコードを削除し、`Bridge.Close` の `closed` を必ず設定する。`closed` は atomic にして Close 後の全 export と再初期化を拒否し、`ProbeDescription` / `CopyASCII` / `vst2plugin.versionNumber` / `vst2plugin.vst2Category` / `initialized` / `hostIOChanged` / `vst2plugin.debugf` を削除した。
@@ -288,8 +294,8 @@
 - [x] **X-16** state 形式（version 2）を長さ付き TLV と CRC32 にし、未知フィールドを読み飛ばせるようにした。version 1 も読み込める。`HasInner` は `len(InnerChunk) > 0` から求める。
 - [x] **X-17** ラッパーの内部 VST3 / CLAP のインスタンス生成から破棄までを 1 本の OS スレッドに固定する。`runtime/pluginhost` の共通メインスレッドがオーディオ処理以外の全 `Hosted` 呼び出しをディスパッチする。
 - [x] **X-18** sidecar 設定を環境変数でプラグインを指定した場合にも読み、フィールド単位でマージする。
-- [ ] **X-19** ラッパー内の CLAP / VST3 エディタに XEmbed の `EMBEDDED_NOTIFY`、子ウィンドウ map、フォーカス処理を追加する。
-- [ ] **X-20** エディタの有無に関係なく、CLAP / VST3 の main-thread 要求と timer を処理するサービスを設ける。
+- [x] **X-19** ラッパー内の CLAP / VST3 エディタに XEmbed の `EMBEDDED_NOTIFY`、子ウィンドウ map、フォーカス処理を追加した。`gui/x11.Embedder` を `EditorIdle` から駆動する。
+- [x] **X-20** エディタの有無に関係なく、CLAP / VST3 の main-thread 要求と timer を処理するサービスを設けた。16ms の `pluginhost` サービスと VST3 controller の gesture flush を含む。
 - [x] **X-21** VST2 dispatch / VST3 export / VST2 host callback の cgo 境界で panic を recover し、エラー値に変換する。CLAP ラッパーは現行ツリーにないため対象外（`lib/clap` のホストコールバックは C 実装で Go export を持たない）。
 - [x] **X-22** VST3 / CLAP / VST2 のモジュール・プラグインのライフサイクルを統一し、`KeepLoaded` / `KeepAlive` の共通オプションを設ける。`KeepLoaded` を VST2 / VST3 / CLAP のオプションと `pluginhost.OpenOptions` に追加し、JACK とラッパーは終了までモジュールを保持する。
 - [ ] **X-23** Nix / CI のビルド・テスト設定を修正する（`B-01`〜`B-09`）。
@@ -302,7 +308,7 @@
 - [ ] **X-32** 親プロセスの SIGINT / SIGTERM で probe 子プロセスを残さない（新規）。
 - [x] **X-33** `lib/vst3.SetState` が失敗時にも保留オートメーションを破棄する。`SetState` の冒頭で `defer ClearPendingParameters()` を実行し、half setter は保留を消さない契約を維持する。
 - [ ] **X-25** 形式非依存の `Kind` から VST2 カテゴリへの変換で、不明を Effect ではなく Unknown にする。
-- [ ] **X-26** CLI / JACK / ラッパーで `HasEditor` の意味を統一し、「controller がある」と「X11 view を作れる」を分ける。
+- [x] **X-26** CLI / JACK / ラッパーで `HasEditor` を「X11 view を作れる」に統一し、CLAP は `HasGUI`、VST3 は `HasController` / `HasEditorView` を別に持つ。
 
 ### 3.2 VST2
 
@@ -335,7 +341,7 @@
 - [x] **V2-05** `ProcessLevel` を process callback の前後で realtime / user に切り替える。
 - [x] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。activate 時の事前確保、view / MIDI scratch の再利用、`lib/vst3` のチャネルポインタ事前確保、lock-free ログリングを実装した。イベント payload など一部のブロック割り当ては残る。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
-- [ ] **X-08** X11 エラー時の無限ループを修正する。
+- [x] **X-08** X11 エラー時の無限ループを修正した。`PollForEvent` の連続エラーでエディタを終了する。
 - [x] **X-01** JACK の形式判定を `format.Detect` に統一する。
 - [x] **V2-13** `Host.TimeInfo` と latency / tail を JACK のポート遅延へ反映する。
 - [x] **V2-06** エディタと audio の Plugin 呼び出しは `lib/vst2` の mutex で直列化される（リアルタイム性の副作用は X-06 の範囲。主な process 割り当ては X-06 で削減済み）。
@@ -354,7 +360,7 @@
 - [x] **V2-13** `effGetTailSize` / latency を内部プラグインの値へ対応させる。`effGetTailSize` は `Hosted.Tail()`、`AEffect.initialDelay` は `Hosted.Latency()` を使う。
 - [x] **X-21** VST2 dispatch / VST3 export の panic を recover する。
 - [ ] **X-25** 不明カテゴリを Effect にしない。
-- [ ] **X-26** `HasEditor` の意味を統一する。
+- [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **X-28** VST2 ラッパーの環境変数取得を libc 経由に統一する。
 
 #### 3.2.5 VST3 ラッパー（`plugwith-vst3`）
@@ -368,7 +374,7 @@
 - [x] **V2-13** 内部 VST2 の latency / tail を VST2 / VST3 ホストへ伝える。`Hosted.Latency()` / `Tail()` は `format/vst2.Info` の正規化済みの値を使う。
 - [x] **X-21** VST2 dispatch / VST3 export の panic を recover する。
 - [ ] **X-25** 不明カテゴリを Effect にしない。
-- [ ] **X-26** `HasEditor` の意味を統一する。
+- [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **X-28** 環境変数取得を libc 経由に統一する。
 - [x] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う。Bridge が index と外側 ParamID を対応付け、安定 ID がない場合だけ index へフォールバックする。
 
@@ -412,7 +418,7 @@
 - [x] **V3-11** `restartComponent` のフラグを種類別に処理し、`RefreshInfo` を呼ぶ。
 - [x] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。activate 時の事前確保、view / MIDI scratch の再利用、`lib/vst3` のチャネルポインタ事前確保、lock-free ログリングを実装した。イベント payload など一部のブロック割り当ては残る。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
-- [ ] **X-08** X11 エラー時の無限ループを修正する。
+- [x] **X-08** X11 エラー時の無限ループを修正した。`PollForEvent` の連続エラーでエディタを終了する。
 - [x] **X-12** モジュールパスの正規化を修正する。
 - [x] **X-22** モジュールのアンロード・再ロード方針を整理する。JACK は VST2 / VST3 / CLAP とも終了まで保持する。
 - [x] **V3-03** JACK のレイテンシ補償に `Info.LatencySamples` を使う。
@@ -427,11 +433,11 @@
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 VST3 のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドが component / controller の生成から破棄までを扱う。
 - [x] **X-18** sidecar 設定のマージ条件を修正する。
-- [ ] **X-19** 内部 VST3 エディタの XEmbed 処理を追加する。
-- [ ] **X-20** エディタなしでも VST3 の restart / run loop を処理する。
+- [x] **X-19** 内部 VST3 エディタの XEmbed 処理を追加した。
+- [x] **X-20** エディタなしでも VST3 の restart / run loop / controller gesture を処理する。
 - [x] **X-21** VST3 export の panic を recover する。
 - [ ] **X-25** 不明カテゴリを Effect にしない。
-- [ ] **X-26** `HasEditor` の意味を統一する。
+- [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **V3-11** 内部 VST3 の restart flag をラッパー側でも処理する。
 
 #### 3.3.5 VST3 ラッパー（`plugwith-vst3`）
@@ -447,11 +453,11 @@
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 VST3 のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドが component / controller の生成から破棄までを扱う。
 - [x] **X-18** sidecar 設定のマージ条件を修正する。
-- [ ] **X-19** 内部 VST3 エディタの XEmbed 処理を追加する。
-- [ ] **X-20** エディタなしでも VST3 の restart / run loop を処理する。
+- [x] **X-19** 内部 VST3 エディタの XEmbed 処理を追加した。
+- [x] **X-20** エディタなしでも VST3 の restart / run loop / controller gesture を処理する。
 - [x] **X-21** VST3 export の panic を recover する。
 - [ ] **X-25** 不明カテゴリを Effect にしない。
-- [ ] **X-26** `HasEditor` の意味を統一する。
+- [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **V2-11** 編集キューを用途別に分ける。
 
 ### 3.4 CLAP
@@ -464,8 +470,8 @@
 - [x] **CL-04** `Open` 後に `Info` の MIDI / パラメータ情報を埋める。`format/clap.Open` は `infoFromInstance` で Inputs / Outputs / MIDI / NumParams / HasEditor を埋める。
 - [x] **CL-05** JACK の停止時に `stop_processing` が audio thread で確実に走るようにする（500ms 待って来ない場合は audio thread 印の専用スレッドで実行する）。
 - [x] **CL-06** 内部 CLAP GUI の create 前 / destroy 後 / `closed(was_destroyed)` を正しく扱う。`CheckEditorSize` は未作成ではキャッシュだけを返し、destroy 済み GUI への `hide` を抑止する。
-- [ ] **CL-07** CLAP の parameter module を Unit として扱わない。`ParamInfo.Unit` と `ParamLabel` が `info.Module` を返している。
-- [ ] **CL-08** `-gui` の事前チェックを `HasGUI` ではなく X11 対応で行う。
+- [x] **CL-07** CLAP の parameter module を Unit として扱わない。`ParamInfo.Module` に分離し、`Unit` と `ParamLabel` は空にした。
+- [x] **CL-08** `-gui` の事前チェックを `HasGUI` ではなく `HasEditor`（X11 対応）で行う。
 - [x] **CL-09** CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
 - [x] **CL-10** 再 activate 失敗を致命的状態として扱う。
 - [x] **CL-11** `format/clap` に `State` / `SetState` / `HasState` を公開する。ラッパー state と JACK の `-state` / `-save-state` で使用する。
@@ -493,14 +499,14 @@
 #### 3.4.3 JACK クライアント
 
 - [x] **CL-03** note dialect を見て `clap_event_note` に変換する経路を追加した。
-- [ ] **CL-08** `-gui` の事前チェックを `HasGUI` ではなく X11 対応で行う。
+- [x] **CL-08** `-gui` の事前チェックを `HasGUI` ではなく `HasEditor`（X11 対応）で行う。
 - [x] **CL-10** 再 activate 失敗を致命的状態として扱う。
 - [x] **CL-13** JACK transport を `lib/clap.ProcessContext` へ変換する。
 - [x] **CL-14** float64 処理を JACK から選択できるようにする。`-double` で CLAP の 64-bit 処理を選べる。
 - [x] **CL-15** parameter rescan / state dirty / latency / tail / port rescan を処理する。
 - [x] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。activate 時の事前確保、view / MIDI scratch の再利用、`lib/vst3` のチャネルポインタ事前確保、lock-free ログリングを実装した。イベント payload など一部のブロック割り当ては残る。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
-- [ ] **X-08** X11 エラー時の無限ループを修正する。
+- [x] **X-08** X11 エラー時の無限ループを修正した。`PollForEvent` の連続エラーでエディタを終了する。
 - [x] **X-12** パス正規化を修正する。
 - [x] **X-22** CLAP のアンロード方針を整理する。JACK は `KeepModuleLoaded: true` で終了まで保持する。
 - [x] **CL-05** JACK の停止時に `stop_processing` が audio thread で確実に走るようにする。
@@ -509,7 +515,7 @@
 
 - [x] **CL-05** 内部 CLAP の `Suspend` で `stop_processing` を audio thread に実行させる。
 - [x] **CL-06** 内部 CLAP GUI の create 前 / destroy 後 / `closed(was_destroyed)` を正しく扱う。
-- [ ] **CL-07** CLAP の parameter module を Unit として扱わない。
+- [x] **CL-07** CLAP の parameter module を Unit として扱わない。
 - [x] **CL-10** 再 activate 失敗を致命的状態として扱う。
 - [x] **CL-11 / CL-12 / CL-13** 内部 CLAP の state / latency / transport を `Hosted` 経由で VST2 ラッパーへ接続する。
 - [x] **CL-15** 内部 CLAP の requests を接続する。
@@ -519,10 +525,11 @@
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 CLAP のメインスレッド固定を修正する。
 - [x] **X-18** sidecar 設定のマージ条件を修正する。
-- [ ] **X-19** 内部 CLAP エディタの XEmbed 処理を追加する。
-- [ ] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
+- [x] **X-19** 内部 CLAP エディタの XEmbed 処理を追加した。
+- [x] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
 - [x] **X-21** CLAP export の panic を recover する。現行ツリーに CLAP ラッパーはないため対象外（`lib/clap` のホストコールバックは C 実装で Go export を持たない）。
-- [ ] **X-25 / X-26** カテゴリ不明、`HasEditor`。
+- [ ] **X-25** カテゴリ不明を Effect にしない。
+- [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **CL-18** plugin ID の大文字小文字を統一する。`lib/clap.selectPlugin` が `EqualFold` にフォールバックする。
 - [x] **CL-19** parameter rescan / clear / flush を `clapHosted` に反映する。
 - [x] **X-30** GUI コールバックのロック保持を修正する。`clapHosted` は `SizeWindow` をロック解放後に呼ぶ。
@@ -530,7 +537,7 @@
 #### 3.4.5 VST3 ラッパー（`plugwith-vst3`）
 
 - [x] **CL-05** 内部 CLAP の停止処理を修正する。
-- [ ] **CL-07** 内部 CLAP の parameter module を修正する。
+- [x] **CL-07** 内部 CLAP の parameter module を修正した。
 - [x] **CL-10** 再 activate 失敗を致命的状態として扱う。
 - [x] **CL-11 / CL-12 / CL-13** 内部 CLAP の state / latency / transport を VST3 ホストへ接続する。
 - [x] **CL-15** 内部 CLAP の requests を接続する。
@@ -542,10 +549,11 @@
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 CLAP のメインスレッド固定を修正する。
 - [x] **X-18** sidecar 設定のマージ条件を修正する。
-- [ ] **X-19** 内部 CLAP エディタの XEmbed 処理を追加する。
-- [ ] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
+- [x] **X-19** 内部 CLAP エディタの XEmbed 処理を追加した。
+- [x] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
 - [x] **X-21** CLAP export の panic を recover する。現行ツリーに CLAP ラッパーはないため対象外。
-- [ ] **X-25 / X-26** カテゴリ不明、`HasEditor`。
+- [ ] **X-25** カテゴリ不明を Effect にしない。
+- [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **X-30** GUI コールバックのロック保持を修正する。`clapHosted` は `SizeWindow` をロック解放後に呼ぶ。
 
 ### 3.5 ドキュメント・ビルド・テスト
@@ -937,7 +945,7 @@
   - ラッパーの `vst3Hosted` も同じ分類で処理する。parameter values / titles は `paramIndexes` と program cache を再構築し、`UpdateDisplay` で外側ホストへ通知する。IO / routing は `RefreshInfo` と再 activate を行い、外側 VST3 ホストの `restartComponent`（`kParamValuesChanged`）でパラメータ表示を更新する。
   - VST3 ラッパーの `Bridge` は `editUpdateDisplay` を処理するときに ParamID 対応表を無効化し、次の `getParameterInfo` で安定 ID を再構築する。
 - 検証: `lib/vst3` / `format/vst3` に `RefreshLatencyTail` のテストを追加した。`runtime/pluginhost` の実フィクスチャで latency 変更と IO 変更（ステレオ → モノ）を検証し、モノラル process が成功することを確認した。`runtime/jack` でフラグ分類、latency 変更、IO 変更、MIDI CC 変更を検証した。`runtime/vst3plugin` で `updateDisplay` 後の ParamID 対応表再構築を検証した。
-- 残スコープ: `RestartReloadComponent` はコンポーネントの再生成ではなく deactivate / `RefreshInfo` / activate で近似する。ラッパーは外側ホストのバスレイアウトを実行中に変更できないため、IO 変更は内部状態と `Describe` だけ更新し、外側ホストへ `kIoChanged` を送らない。VST3 SDK は latency 変更時の deactivate / activate を求めるが、本実装は active のまま `getLatencySamples` を再取得するため、activate 時にしか値を更新しないプラグインでは古い値が残り得る。未知の restart flag はログに残す。エディタを開いていない VST3 ラッパーでは idle が来ない（X-20）。実 DAW / 実 JACK サーバでの確認は未実施。
+- 残スコープ: `RestartReloadComponent` はコンポーネントの再生成ではなく deactivate / `RefreshInfo` / activate で近似する。ラッパーは外側ホストのバスレイアウトを実行中に変更できないため、IO 変更は内部状態と `Describe` だけ更新し、外側ホストへ `kIoChanged` を送らない。VST3 SDK は latency 変更時の deactivate / activate を求めるが、本実装は active のまま `getLatencySamples` を再取得するため、activate 時にしか値を更新しないプラグインでは古い値が残り得る。未知の restart flag はログに残す。エディタを開いていなくても 16ms のメインスレッドサービスが restart flag を処理する（X-20）。実 DAW / 実 JACK サーバでの確認は未実施。
 
 ### CL-15 `format/clap.Requests` が `lib/clap` の要求を捨てる（Medium・解決済み）
 
@@ -958,7 +966,7 @@
   - audio / note port rescan は active 中に保留し、次の deactivate で `RefreshInfo` を呼ぶ。
   - VST2 ラッパーは `effIdle` / `effEditIdle` の後に `writeEffect` を呼び、`AEffect.numParams` / `numPrograms` / latency を更新する。VST3 ラッパーは `editUpdateDisplay` で ParamID 対応表を無効化する。
 - 検証: 実フィクスチャの activate でパラメータを 10 → 11 に増やし、`EditorIdle` 後の `NumParams` / `ParamInfo` と `UpdateDisplay` 通知を検証した。latency / tail の更新も同じテストで確認した。`ParameterClear` が保留値を削除し、他のパラメータの値を残すことを検証した。
-- 残スコープ: パラメータの追加・削除は `ParamInfo` / `NumParams` の再取得で反映するが、外側 VST2 / VST3 ホストのオートメーション再マッピングはホスト依存で未検証。active 中の `request_flush` は audio thread で flush せず、次の `process` に保留中の自動化を任せる。エディタを開いていない VST3 ラッパーでは idle が来ない（X-20）。VST2 ラッパーの `AEffect.numParams` 再通知は `effIdle` / `effEditIdle` 後の `writeEffect` で行うが、結合テストはない。
+- 残スコープ: パラメータの追加・削除は `ParamInfo` / `NumParams` の再取得で反映するが、外側 VST2 / VST3 ホストのオートメーション再マッピングはホスト依存で未検証。active 中の `request_flush` は audio thread で flush せず、次の `process` に保留中の自動化を任せる。エディタを開いていなくても 16ms のメインスレッドサービスが request を処理する（X-20）。VST2 ラッパーの `AEffect.numParams` 再通知は `effIdle` / `effEditIdle` 後の `writeEffect` で行うが、結合テストはない。
 
 ### X-01 形式判定が 3 箇所に重複し、同じパスで結果が変わる（Medium・解決済み）
 
@@ -1048,11 +1056,11 @@
   - `runtime/jack/rtlog.go` に 64 スロット・256 バイトの lock-free ログリングを追加し、process からは CAS とコピーだけ、出力は service tick で行う。VST2 の run loop にも 16ms の service ticker を追加した。
 - 残る制約: MIDI payload、lib/clap のイベント payload、`lib/vst3` の MIDI / output event、`vst2plugin.floatChannels`、JACK の `midiToVST2` など、ブロックごとの割り当ては残る。RT ログはリング満杯時に新しいメッセージを捨てる。
 
-#### X-08 X11 の `PollForEvent` エラーで無限ループになる（Medium）
+#### X-08 X11 の `PollForEvent` エラーで無限ループになる（Medium・解決済み）
 
-- 根拠: `gui/x11/vst2.go`、`gui/x11/vst3.go`、`gui/x11/clap.go` の `pumpEvents` は、`PollForEvent` がエラーを返すと `continue` で同じループを回り続ける。
-- 影響: X11 接続が切れた場合にメインスレッドがビジー状態になり、JACK クライアントが CPU を 100% 使用して GUI も終了できなくなる。
-- 対応案: 同じエラーが連続したら `return true` にしてエディタを終了する。少なくとも致命的な `xgb` エラーを区別する。
+- 問題だった点: `gui/x11/vst2.go`、`gui/x11/vst3.go`、`gui/x11/clap.go` の `pumpEvents` は、`PollForEvent` がエラーを返すと `continue` で同じループを回り続けた。X11 接続が切れるとメインスレッドがビジー状態になり、GUI も終了できなくなった。
+- 解決した手法: `gui/x11/x11.go` に `eventPump` を追加した。同じ `PollForEvent` エラーが `maxConsecutiveEventErrors`（8 回）連続したら `signalDone()` する。さらに、イベントがないときに 1 秒間隔で `GetInputFocus` の往復を行い、`io.EOF` などが `maxConnectionProbeErrors`（3 回）連続したら終了する。xgb は接続断で event channel を close するため、以降 `PollForEvent` が `(nil, nil)` を返し続け、エラーだけでは検出できない。3 つの editor の `pumpEvents` を同じヘルパーへ統一した。`TestEventPumpStopsAfterConsecutiveErrors` / `TestEventPumpDetectsClosedConnection` で境界を検証した。Xvfb を kill する手動確認で CLAP エディタが約 3 秒で終了することも確認した。
+- 残る制約: 検出は最大で約 3 秒遅れる。接続が生きたまま同じプロトコルエラーを 8 回返す異常系でもエディタを閉じる。3 つのエディタの接続断を自動で再現する回帰テストは Xvfb の起動・停止を伴うため追加していない（`eventPump` の単体テストで代替）。
 
 #### X-09 形式ごとのホスト処理が並置され、共通抽象化がない（Low / Medium）
 
@@ -1066,17 +1074,23 @@
 - 影響: 一方だけ修正される（X-25 の category、設定の読み込みなど）。コード量とテスト対象が増える。
 - 対応案: `internal/midi`、`internal/wrapperstate` などへ集約する。
 
-#### X-19 ラッパー内の CLAP / VST3 エディタに XEmbed の埋め込み処理がない（Medium）
+#### X-19 ラッパー内の CLAP / VST3 エディタに XEmbed の埋め込み処理がない（Medium・解決済み）
 
-- 根拠: `runtime/pluginhost/inner_clap.go` の `OpenEditor` は `CreateGUI` → `SetGUIParent` → `ShowGUI` だけで、`gui/x11/clap.go` の `waitViewable` / `embedChildren` / フォーカス処理がない。`inner_vst3.OpenEditor` は `CreateView` → `AttachView` だけで、`gui/x11/vst3.go` の `embedChildren` / `focus` / `IRunLoop` 待ちがない。
-- 影響: VST2 / VST3 ホストに埋め込んだ CLAP / VST3 エディタが黒いまま、またはキーボード入力を受け取れない。JACK の `-gui` 経路では対策済みだが、ラッパー経路では同じ対策がない。
-- 対応案: `gui/x11` の埋め込みロジックをラッパー側でも再利用できる形に切り出す。少なくとも XEmbed `EMBEDDED_NOTIFY`、子ウィンドウ map、フォーカス移動を行う。
+- 問題だった点: `runtime/pluginhost/inner_clap.go` の `OpenEditor` は `CreateGUI` → `SetGUIParent` → `ShowGUI` だけで、`gui/x11/clap.go` の `waitViewable` / `embedChildren` / フォーカス処理がなかった。`inner_vst3.OpenEditor` も `CreateView` → `AttachView` だけで、`gui/x11/vst3.go` の `embedChildren` / `focus` / `IRunLoop` 待ちがなかった。ラッパー内の CLAP / VST3 エディタが黒いまま、またはキーボード入力を受け取れなかった。
+- 解決した手法:
+  - `gui/x11/embed.go` に `Embedder` を追加した。親ウィンドウ配下の子を深さ 4 まで走査し、`_XEMBED_INFO` を持つクライアントへ `XEMBED_EMBEDDED_NOTIFY` を送り、未 map の子を map し、最初の viewable 子へ `XSetInputFocus` と `XEMBED_WINDOW_ACTIVATE` / `XEMBED_FOCUS_IN` を送る。クリックされたポップアップにもフォーカスを移す。
+  - `inner_clap` / `inner_vst3` の `OpenEditor` で `Embedder` を開き、`EditorIdle` から `Pump()` する。エディタを閉じる / GUI を destroy する / `Close` する経路で X11 接続も閉じる。`DISPLAY` がない場合は埋め込みだけを諦め、エディタ自体は失敗させない。
+  - X11 のイベントマスクはラッパー自身の接続にだけ設定する。外側ホストやプラグインのマスクは変更しない。
+- 残る制約: 親ウィンドウの map 待ち（`waitViewable`）は行わない。子ウィンドウの走査は 100ms（起動後 3 秒）/ 1 秒（以降）間隔で、即時ではない。外側ホスト固有のイベントループや `get_resize_hints` は引き続き扱わない。実 DAW での表示確認は未実施で、`gui/x11` の Xvfb テストとラッパーのユニットテストだけを実行した。
 
-#### X-20 内部 CLAP / VST3 のホスト要求がエディタ idle でしか処理されない（Medium）
+#### X-20 内部 CLAP / VST3 のホスト要求がエディタ idle でしか処理されない（Medium・解決済み）
 
-- 根拠: `runtime/pluginhost/inner_clap.go` の `EditorIdle` はエディタが開いていなくても `TakeRequests` を呼ぶが、`EditorIdle` 自体が外側ホストの idle からしか呼ばれない。VST2 ラッパーは `effIdle` / `effEditIdle`、VST3 ラッパーは `IPlugView::onTimer` / `tick` から呼ぶ。`inner_vst3.EditorIdle` の run loop / resize は `editorOpen` のときだけ。`runtime/vst3plugin/shim.cpp` の `View::tick` は `attached_` な view がある場合だけ `goVST3EditorIdle` を呼ぶ。
-- 影響: エディタを開いていない内部 CLAP / VST3 の `request_restart` / `request_callback` / timer / state dirty が遅延または失われる。`plugwith-vst3` は VST3 ホストに汎用 idle がなく、エディタなしでは処理されない。
-- 対応案: 外側ホストの idle / timer とは独立したメインスレッドサービスを設け、エディタの有無に関係なく `OnMainThread` / `FireTimers` / `TakeRequests` / `TakeRestartFlags` を回す。
+- 問題だった点: `runtime/pluginhost/inner_clap.go` の `EditorIdle` はエディタが開いていなくても `TakeRequests` を呼ぶが、`EditorIdle` 自体が外側ホストの idle からしか呼ばれなかった。VST2 ラッパーは `effIdle` / `effEditIdle`、VST3 ラッパーは `IPlugView::onTimer` / `tick` から呼ぶ。`runtime/vst3plugin/shim.cpp` の `View::tick` は `attached_` な view がある場合だけ `goVST3EditorIdle` を呼び、`Controller::flushEdits` もその tick でしか走らなかった。エディタを開いていない内部 CLAP / VST3 の `request_restart` / `request_callback` / timer / state dirty と、VST3 の gesture 通知が遅延または失われた。
+- 解決した手法:
+  - `runtime/pluginhost/mainthread.go` の実行器に 16ms の ticker を追加し、`mainThreadHosted.serviceTick` で `Hosted.EditorIdle` を呼ぶ。エディタの有無に関係なく、CLAP の `OnMainThread` / `FireTimers` / `TakeRequests` と VST3 の `TakeRestartFlags` が回る。
+  - パラメータ rescan は `paramTableDirtyReporter`（`TakeParamTableDirty`）で検出し、wrapper のキャッシュをその時だけ再構築する。全 descriptor を毎 tick 比較しない。
+  - VST3 ラッパーの controller gesture は、実行器とは別に `Bridge` が持つ 16ms のサービス goroutine から `pw_vst3_flush_control_edits` → `Controller::flushEdits` を呼んで配信する。この経路は内部プラグインが VST2 / VST3 / CLAP のどれでも動く。外側ホストの `IComponentHandler` は wrapper へ再入できるため、実行器上で呼ぶと `b.mu` を待ってデッドロックし得る。C++ 側は bridge id のレジストリで controller を引き、`addRef` してから flush する。`flushEdits` は `View::tick` とサービス goroutine の同時呼び出しを mutex で直列化する。`TestVST3WrapperDeliversControllerGesturesWithoutEditor` がエディタなしの beginEdit / endEdit 配信を実フィクスチャで検証する。
+- 残る制約: サービス tick は 16ms 固定で、プラグインが要求する timer 間隔より細かい保証はない。VST3 の `IRunLoop` の FD / timer は view がある間だけ登録されるため、view のない状態では `PumpRunLoopTimers` に相当する処理はない。gesture の配信は外側ホストの UI スレッドとは限らない専用 goroutine から行われる。
 
 #### X-25 不明な `Kind` が VST2 の Effect になる（Low / Medium）
 
@@ -1084,11 +1098,15 @@
 - 影響: 分類できない VST3 / CLAP 内部プラグインが VST2 ホストに Effect として見える。ホストのカテゴリ別 UI や MIDI ポート判定が誤る。
 - 対応案: default を `PluginCategoryUnknown`（0）にする。
 
-#### X-26 `HasEditor` の意味が「controller がある」と「X11 view を作れる」で揺れる（Medium）
+#### X-26 `HasEditor` の意味が「controller がある」と「X11 view を作れる」で揺れる（Medium・解決済み）
 
-- 根拠: VST3 は `lib/vst3` の `hasEditor()` が `controller_ != nullptr` を返し、`format/vst3.Instance.HasEditor` はそれを委譲する。CLAP は `lib/clap.Instance` の `Info.HasEditor`（`clap.gui` 拡張の有無）で、X11 対応は見ていない。ラッパーの `clapHosted.HasEditor` は `HasGUI() && GUISupported(X11, false)` で判定が異なる。JACK の CLAP `-gui` 事前チェックは `inst.HasGUI()` のみ。JACK の VST3 事前チェックは `Info.HasEditor` のみ。
-- 影響: `-gui` を付けると起動後に「editor がない」エラーになる。VST2 ホストが `effEditOpen` を呼んで失敗する。`info` の `Editor:` と実際の起動可否が一致しない。`lib/vst3.State` は `HasEditor` を controller state の有無判定に使うため、意味を変えると state の保存・復元が壊れる。
-- 対応案: 「edit controller がある」と「X11 view を作れる」を別フィールドに分ける。`createView` / `isPlatformTypeSupported` を実際に試すか結果をキャッシュして `HasEditor` に反映する。`lib/vst3.State` の controller 判定は別の「controller がある」フラグへ移す。
+- 問題だった点: VST3 の `lib/vst3.Instance.HasEditor` は edit controller の有無を返し、`format/vst3.Instance.HasEditor` はそれを委譲していた。CLAP の `Info.HasEditor` は `clap.gui` 拡張の有無だけで、X11 対応を見ていなかった。ラッパーの `clapHosted.HasEditor` は `HasGUI() && GUISupported(X11, false)` で判定が異なり、JACK の CLAP `-gui` 事前チェックは `inst.HasGUI()` だけだった。`-gui` を付けると起動後に「editor がない」エラーになったり、`info` の `Editor:` と実際の起動可否が一致しなかった。
+- 解決した手法:
+  - 公開する `HasEditor` を全形式で「X11 の editor view を作れる」に統一した。`pluginhost.Hosted.HasEditor` の契約をコメントで明記し、ラッパーは埋め込み可否（CLAP は X11 embedded）を返す。
+  - CLAP は `lib/clap.Info.HasGUI` と `format/clap.Info.HasGUI` を追加し、`HasEditor` は `HasGUI && GUISupported(X11, false|true)` で求める。JACK の `-gui` 事前チェックは `inst.HasEditor()` を使い、非 X11 GUI には専用のエラーメッセージを返す（CL-08）。
+  - VST3 は `lib/vst3.Instance.HasController` を追加し、`State` / `SetState` の controller 判定をそちらへ移した。`HasEditor` は互換 alias として残し、X11 view の判定は既存の `HasEditorView` / `format/vst3.Instance.HasEditor` が担う。
+  - `gain.c` に `PWCLAP_GUI_API` を追加し、非 X11 の GUI を持つ fixture で `HasGUI=true` / `HasEditor=false` を検証した（`TestGUINonX11IsNotAnEditor`）。
+- 残る制約: `format/clap.Info.HasEditor` は `Open` のスナップショットで、descriptor-only `Probe` は false のまま。ラッパーの CLAP はフローティング専用 GUI を扱えないため、`HasEditor` は埋め込み可否のままである。
 
 #### X-31 オーディオスレッドから `mainThreadHosted` のディスパッチが呼ばれ得る（Medium・解決済み）
 
@@ -1162,17 +1180,17 @@
 - 問題だった点: `CLAP_PROCESS_ERROR` 以外の status を区別せず、`SLEEP` でも残りブロックを処理していた。イベント上限超過は部分適用ののちエラーになった。raw MIDI 固定で、`CLAP_NOTE_DIALECT_CLAP` しか受け付けない note port にノートが届かなかった。
 - 解決した手法: `ProcessSleep` で残りの出力を 0 で埋めて打ち切り、スキップしたフレーム分も `steady_time` を進める。`TAIL` / `CONTINUE_IF_NOT_QUIET` は継続する。入力イベントが 1 ブロックの上限を超えた場合は plugin を呼ぶ前に件数付きエラーを返し、保留パラメータは保持する。`format/clap` は `NoteInputs` の dialect を見て、raw MIDI 非対応かつ CLAP dialect 対応のとき MIDI note on/off を `clap_event_note` に変換する（CC / SysEx はそのモードでは破棄）。raw MIDI を送る場合は最初に MIDI dialect を宣言した port index を使う。`gain-clapnotes` フィクスチャと `TestProcessSleepStopsSplittingTheBlock` / `TestProcessTailKeepsSplittingTheBlock` / `TestProcessRejectsMoreEventsThanTheBlockLimit` / `TestProcessConvertsNotesForCLAPOnlyDialects` で検証した。
 
-#### CL-07 CLAP の `ParamInfo.Module` をパラメータの単位として扱っている（Low）
+#### CL-07 CLAP の `ParamInfo.Module` をパラメータの単位として扱っている（Low・解決済み）
 
-- 根拠: `runtime/pluginhost/inner_clap.go` は `clap_param_info.module` を `ParamInfo.Unit` に代入し、`ParamLabel` でも `info.Module` を返す。
-- 影響: VST2 / VST3 ホストに表示されるパラメータの単位がモジュール名になる。`value_to_text` の表示と組み合わせると不自然な表示になる。
-- 対応案: `Unit` は `value_to_text` から取得するか空にする。モジュール名は別フィールドとして保持する。
+- 問題だった点: `runtime/pluginhost/inner_clap.go` は `clap_param_info.module` を `ParamInfo.Unit` に代入し、`ParamLabel` でも `info.Module` を返していた。VST2 / VST3 ホストに表示されるパラメータの単位がモジュール名になり、`value_to_text` の表示と組み合わせると不自然だった。
+- 解決した手法: `pluginhost.ParamInfo` に `Module` を追加し、CLAP の module はそこへ入れる。`Unit` と `ParamLabel` は空にした。`value_to_text` は単位を値の表示に混ぜるため、単位の抽出には使わない。`TestCLAPHostedParamModuleIsNotAUnit` で `Unit=""` / `Module="Main"` / `ParamLabel=""` を検証した。
+- 残る制約: VST2 / VST3 ホストには module を表示する場所がないため、module は wrapper からは見えない。CLAP の desktop / macOS のパラメータ表示も従来どおり `value_to_text` に依存する。
 
-#### CL-08 `-gui` の事前チェックが `HasGUI` だけで、X11 対応を確認しない（Low / Medium）
+#### CL-08 `-gui` の事前チェックが `HasGUI` だけで、X11 対応を確認しない（Low / Medium・解決済み）
 
-- 根拠: `runtime/jack/clap.go` の `runCLAPClient` は `cfg.gui && !inst.HasGUI()` だけを確認する。`format/clap.Instance.HasGUI` は `clap.gui` 拡張の有無を返し、X11 API の対応は見ない。実際の `gui/x11/clap.go` の `CLAPEditor.start` は `GUISupported(clap.GUIApiX11, ...)` を確認し、非対応ならエラーを返す。
-- 影響: `-gui` を付けた起動が、プラグインのロード・JACK 接続の後に「X11 GUI 非対応」で失敗する。
-- 対応案: `-gui` の事前チェックで `GUISupported(clap.GUIApiX11, false)` または floating を確認する。X-26 の `HasEditor` 整理と合わせる。
+- 問題だった点: `runtime/jack/clap.go` の `runCLAPClient` は `cfg.gui && !inst.HasGUI()` だけを確認していた。`format/clap.Instance.HasGUI` は `clap.gui` 拡張の有無を返し、X11 API の対応は見ないため、プラグインのロードと JACK 接続の後に「X11 GUI 非対応」で失敗し得た。
+- 解決した手法: `format/clap.Instance.HasEditor()`（X11 embedded または floating の view を作れる）を事前チェックに使う。`HasGUI` が true で `HasEditor` が false の場合は、GUI はあるが X11 windowing API がない旨を区別して表示する。非 X11 GUI の fixture で `format/clap` の判定を検証した（`TestGUINonX11IsNotAnEditor`）。
+- 残る制約: JACK サーバ / 実プラグインを使った `-gui` の結合テストはない。`HasEditor` は X11 の embedded / floating のどちらか一方でも true なので、実際のモード選択は起動時の `GUISupported` で追加検証する。
 
 #### CL-09 CLAP の `info` が descriptor のみで、拡張情報を表示しない（Medium・解決済み）
 

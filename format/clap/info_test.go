@@ -119,6 +119,7 @@ func TestInfoFromInstanceFillsCapabilities(t *testing.T) {
 		Outputs:            4,
 		MIDIInputChannels:  1,
 		MIDIOutputChannels: 3,
+		HasGUI:             true,
 		HasEditor:          true,
 	}, 10)
 
@@ -143,8 +144,13 @@ func TestInfoFromInstanceFillsCapabilities(t *testing.T) {
 	if info.NumPrograms != nil {
 		t.Errorf("NumPrograms = %v, want nil", *info.NumPrograms)
 	}
-	if !info.HasEditor {
-		t.Error("HasEditor = false")
+	if !info.HasGUI {
+		t.Error("HasGUI = false")
+	}
+	// HasEditor needs the live instance's windowing API support, so
+	// infoFromInstance alone must not claim it.
+	if info.HasEditor {
+		t.Error("infoFromInstance set HasEditor without checking the windowing API")
 	}
 	if info.Kind != host.KindEffect {
 		t.Errorf("Kind = %q", info.Kind)
@@ -174,7 +180,7 @@ func TestInfoJSONShapeDescriptorOnly(t *testing.T) {
 	}
 	for _, key := range []string{
 		"path", "fileName", "format", "pluginName", "productName", "vendor",
-		"version", "kind", "hasEditor", "descriptorOnly", "details",
+		"version", "kind", "hasGUI", "hasEditor", "descriptorOnly", "details",
 	} {
 		if _, ok := decoded[key]; !ok {
 			t.Errorf("JSON is missing %q: %s", key, data)
@@ -215,8 +221,11 @@ func TestInfoJSONShapeOpened(t *testing.T) {
 		Outputs:            2,
 		MIDIInputChannels:  1,
 		MIDIOutputChannels: 0,
+		HasGUI:             true,
 		HasEditor:          true,
 	}, 10)
+	// Open / RefreshInfo fill the X11 capability after the conversion.
+	info.HasEditor = true
 	data, err := json.Marshal(info)
 	if err != nil {
 		t.Fatal(err)
@@ -240,8 +249,8 @@ func TestInfoJSONShapeOpened(t *testing.T) {
 	if decoded["numParams"] != float64(10) {
 		t.Errorf("numParams = %v", decoded["numParams"])
 	}
-	if decoded["hasEditor"] != true {
-		t.Errorf("hasEditor = %v", decoded["hasEditor"])
+	if decoded["hasGUI"] != true || decoded["hasEditor"] != true {
+		t.Errorf("hasGUI/hasEditor = %v/%v", decoded["hasGUI"], decoded["hasEditor"])
 	}
 }
 
@@ -262,6 +271,7 @@ func TestInfoJSONRoundTrip(t *testing.T) {
 		MIDIOutputChannels: &midiOut,
 		NumParams:          &numParams,
 		NumPrograms:        &numPrograms,
+		HasGUI:             true,
 		HasEditor:          true,
 		Details: Details{
 			ID:          "jp.nyarla.gain",

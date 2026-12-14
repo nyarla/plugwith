@@ -27,7 +27,7 @@ func (i *Instance) State() (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	if !i.HasEditor() {
+	if !i.HasController() {
 		return State{Component: component}, nil
 	}
 	controller, err := i.ControllerState()
@@ -48,7 +48,7 @@ func (i *Instance) SetState(state State) error {
 	if err := i.SetComponentState(state.Component); err != nil {
 		return err
 	}
-	if len(state.Controller) == 0 && !i.HasEditor() {
+	if len(state.Controller) == 0 && !i.HasController() {
 		return nil
 	}
 	if err := i.SetControllerState(state.Controller); err != nil {

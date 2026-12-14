@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nyarla/plugwith/format/clap"
+	"github.com/nyarla/plugwith/gui/x11"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -35,10 +36,18 @@ type clapHosted struct {
 	height      int
 	editorOpen  bool
 	editorShown bool
+	// embed performs the XEmbed handshake on the outer host's parent window.
+	// The wrapper has no X11 event loop of its own, so the main-thread
+	// service pumps it from EditorIdle (X-19).
+	embed       *x11.Embedder
 	showPending bool
 	showRetryAt time.Time
 	params      atomic.Pointer[[]clap.ParamInfo]
 	paramIDs    map[uint32]int
+	// paramsDirty is set when rebuildParamsLocked replaces the list. The
+	// wrapper's main-thread service consumes it to refresh its own snapshot
+	// without comparing every descriptor on every tick (X-20).
+	paramsDirty bool
 	// pendingValues/pendingFlags replace the old map so an audio-thread
 	// QueueParamValue write never allocates. Both are sized to the cached
 	// parameter list and protected by mu.
@@ -137,6 +146,7 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 // The host keeps using parameter indexes, so pending automation for indexes
 // that no longer exist is dropped.
 func (a *clapHosted) rebuildParamsLocked() {
+	a.paramsDirty = true
 	if a.inst == nil {
 		return
 	}
@@ -230,15 +240,28 @@ func (a *clapHosted) paramInfo(index int) (clap.ParamInfo, bool) {
 	return a.inst.ParameterInfo(index)
 }
 
+// TakeParamTableDirty reports and clears a parameter-list change made by a
+// rescan. It implements paramTableDirtyReporter for the main-thread service.
+func (a *clapHosted) TakeParamTableDirty() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	dirty := a.paramsDirty
+	a.paramsDirty = false
+	return dirty
+}
+
 func (a *clapHosted) ParamInfo(index int) ParamInfo {
 	info, ok := a.paramInfo(index)
 	if !ok {
 		return ParamInfo{}
 	}
 	p := ParamInfo{
-		ID:          info.ID,
-		Name:        info.Name,
-		Unit:        info.Module,
+		ID:   info.ID,
+		Name: info.Name,
+		// CLAP has no unit in its parameter descriptor. The module is a
+		// grouping label, so it must not be reported as a unit (CL-07).
+		Unit:        "",
+		Module:      info.Module,
 		Value:       a.ParamValue(index),
 		Default:     normalizeCLAP(info, info.Default),
 		Flags:       int32(info.Flags),
@@ -364,9 +387,9 @@ func (a *clapHosted) ParamDisplayAt(index int, value float32) string {
 }
 
 func (a *clapHosted) ParamLabel(index int) string {
-	if info, ok := a.paramInfo(index); ok {
-		return info.Module
-	}
+	// clap_param_info carries no unit, and value_to_text mixes the unit into
+	// the displayed value. Report an empty label instead of the module name
+	// so VST2 hosts do not show "Main" next to every value (CL-07).
 	return ""
 }
 
@@ -774,6 +797,9 @@ func (a *clapHosted) midiEventsFromCLAP(events []clap.MIDIEvent) []MIDIEvent {
 }
 
 func (a *clapHosted) HasEditor() bool {
+	// The wrapper embeds the editor into the outer host's X11 window, so a
+	// floating-only GUI cannot be exposed. This is "an X11 embedded view can
+	// be created", not "the plugin has clap.gui" (X-26).
 	return a.inst.HasGUI() && a.inst.GUISupported(clap.GUIApiX11, false)
 }
 
@@ -827,6 +853,7 @@ func (a *clapHosted) retryShowLocked() {
 // that a later OpenEditor can create a fresh GUI.
 func (a *clapHosted) finishEditorLocked(pluginDestroyed bool) {
 	a.showPending = false
+	a.closeEmbedLocked()
 	if !a.editorOpen {
 		return
 	}
@@ -844,6 +871,7 @@ func (a *clapHosted) finishEditorLocked(pluginDestroyed bool) {
 }
 
 func (a *clapHosted) closeEditorLocked() {
+	a.closeEmbedLocked()
 	if !a.editorOpen {
 		// Also drop stale requests left by a GUI that was already released.
 		a.inst.TakeGUIRequests()
@@ -854,6 +882,34 @@ func (a *clapHosted) closeEditorLocked() {
 	a.editorOpen = false
 	a.editorShown = false
 	a.inst.TakeGUIRequests()
+}
+
+func (a *clapHosted) openEmbedLocked(parent uintptr) {
+	a.closeEmbedLocked()
+	if parent == 0 {
+		return
+	}
+	embedder, err := x11.OpenEmbedder(parent, "CLAP editor", a.logger, a.debug)
+	if err != nil {
+		// Embedding is an addition to the outer host's own handling; an
+		// unavailable DISPLAY must not fail the editor open.
+		if a.debug {
+			a.logger.Printf("cannot start XEmbed for the CLAP editor: %v", err)
+		}
+		return
+	}
+	embedder.Embed()
+	a.embed = embedder
+}
+
+func (a *clapHosted) closeEmbedLocked() {
+	if a.embed == nil {
+		return
+	}
+	if err := a.embed.Close(); err != nil && a.debug {
+		a.logger.Printf("cannot close the CLAP editor X11 connection: %v", err)
+	}
+	a.embed = nil
 }
 
 func (a *clapHosted) EditorCanResize() bool {
@@ -949,6 +1005,7 @@ func (a *clapHosted) OpenEditor(parent uintptr) error {
 		a.inst.DestroyGUI()
 		return err
 	}
+	a.openEmbedLocked(parent)
 	if w, h, ok := a.inst.GUISize(); ok {
 		a.width, a.height = w, h
 	}
@@ -995,9 +1052,12 @@ func (a *clapHosted) EditorIdle() {
 	if a.inst == nil {
 		return
 	}
+	// OnMainThread and the plugin timers do not depend on an editor. The
+	// wrapper's periodic service calls this without an editor, so a plugin
+	// timer or main-thread callback keeps running (X-20).
+	a.inst.OnMainThread()
+	a.inst.FireTimers()
 	if a.editorOpen {
-		a.inst.OnMainThread()
-		a.inst.FireTimers()
 		requests := a.inst.TakeGUIRequests()
 		if requests.Closed {
 			// clap_host_gui.closed may arrive for a window the plugin
@@ -1026,6 +1086,9 @@ func (a *clapHosted) EditorIdle() {
 				}
 			}
 			a.retryShowLocked()
+		}
+		if a.embed != nil {
+			a.embed.Pump()
 		}
 	} else {
 		// Clear requests that arrived after the editor was closed so a

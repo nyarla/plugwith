@@ -918,7 +918,8 @@ func (i *Instance) refreshInfoLocked() {
 	i.info.DoubleProcessing = supportsDouble(i.audioInputs) && supportsDouble(i.audioOutputs)
 	i.info.LatencySamples = uint32(C.pwclap_plugin_latency(i.plugin))
 	i.info.TailSamples = uint32(C.pwclap_plugin_tail(i.plugin))
-	i.info.HasEditor = C.pwclap_plugin_has_gui(i.plugin) != 0
+	i.info.HasGUI = C.pwclap_plugin_has_gui(i.plugin) != 0
+	i.info.HasEditor = i.info.HasGUI
 	i.inPorts = portChannels(i.audioInputs)
 	i.outPorts = portChannels(i.audioOutputs)
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
@@ -107,18 +108,23 @@ type Bridge struct {
 	// automation that has to be returned as output parameter changes.
 	automationEdits editQueue
 	controlEdits    editQueue
+
+	// serviceStop ends the controller-gesture service goroutine. It is
+	// created once by newBridge and never replaced.
+	serviceStop chan struct{}
 }
 
 func newBridge() uint64 {
 	logger := newLogger()
 	b := &Bridge{
-		logger:     logger,
-		debug:      debugEnabled(),
-		cfg:        loadConfig(logger),
-		sampleRate: 44100,
-		blockSize:  512,
-		width:      320,
-		height:     240,
+		logger:      logger,
+		debug:       debugEnabled(),
+		cfg:         loadConfig(logger),
+		sampleRate:  44100,
+		blockSize:   512,
+		width:       320,
+		height:      240,
+		serviceStop: make(chan struct{}),
 	}
 	bridgeRegistry.Lock()
 	id := bridgeRegistry.next
@@ -127,6 +133,10 @@ func newBridge() uint64 {
 	b.refs = 1
 	bridgeRegistry.items[id] = b
 	bridgeRegistry.Unlock()
+	// Start the gesture service only after b.id is published. ServiceIdle
+	// reads it without a lock, and the goroutine start creates the
+	// happens-before edge for that read.
+	go b.serviceLoop()
 	return id
 }
 
@@ -407,6 +417,9 @@ func (b *Bridge) Close() {
 	defer b.mu.Unlock()
 	if b.closed.Swap(true) {
 		return
+	}
+	if b.serviceStop != nil {
+		close(b.serviceStop)
 	}
 	b.automationEdits.reset()
 	b.controlEdits.reset()
@@ -1054,6 +1067,38 @@ func (b *Bridge) EditorIdle() {
 	if b.host != nil {
 		b.host.EditorIdle()
 	}
+}
+
+// serviceLoop delivers controller gestures every 16 ms. It runs separately
+// from the view timer so an outer host that never opens an editor still
+// receives beginEdit / endEdit (X-20).
+func (b *Bridge) serviceLoop() {
+	ticker := time.NewTicker(16 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-b.serviceStop:
+			return
+		case <-ticker.C:
+			b.ServiceIdle()
+		}
+	}
+}
+
+// ServiceIdle flushes the queued controller gestures. The outer host may never call the editor idle
+// when no editor is open, so without this a beginEdit / endEdit pair from the
+// inner plugin would stay queued forever (X-20).
+//
+// It deliberately takes no b.mu and runs off the plugin main thread: the
+// outer host's handler may re-enter the wrapper and take b.mu, while another
+// outer thread may hold b.mu and wait for the plugin main thread. The bridge
+// id is immutable after newBridge, and the C++ side re-checks that the
+// controller still exists.
+func (b *Bridge) ServiceIdle() {
+	if b.isClosed() {
+		return
+	}
+	C.pw_vst3_flush_control_edits(C.uint64_t(b.id))
 }
 
 func (b *Bridge) EditorSize() (int, int, bool) {

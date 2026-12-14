@@ -132,6 +132,19 @@ func chooseCLAPProcessMode(supportsDouble, wantDouble bool) (processMode, error)
 	return processModeDouble, nil
 }
 
+// clapGUIError checks the -gui precondition before the plugin is activated or
+// JACK is connected. HasGUI is the clap.gui extension; HasEditor additionally
+// requires an X11 windowing API (CL-08 / X-26).
+func clapGUIError(name string, hasGUI, hasEditor bool) error {
+	if hasEditor {
+		return nil
+	}
+	if hasGUI {
+		return fmt.Errorf("plugin %s provides a CLAP GUI but no X11 windowing API", name)
+	}
+	return fmt.Errorf("plugin %s does not provide a CLAP GUI", name)
+}
+
 func runCLAPClient(path string, cfg config) error {
 	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
 
@@ -158,8 +171,10 @@ func runCLAPClient(path string, cfg config) error {
 	}
 	defer inst.Close()
 
-	if cfg.gui && !inst.HasGUI() {
-		return fmt.Errorf("plugin %s does not provide a CLAP GUI", host.DisplayName(inst.Info.PluginName, inst.Info.FileName))
+	if cfg.gui {
+		if err := clapGUIError(host.DisplayName(inst.Info.PluginName, inst.Info.FileName), inst.HasGUI(), inst.HasEditor()); err != nil {
+			return err
+		}
 	}
 
 	plan, err := makeCLAPPortPlan(inst.AudioInputs(), inst.AudioOutputs(), inst.NoteInputs(), inst.NoteOutputs())

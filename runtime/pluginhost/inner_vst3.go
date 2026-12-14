@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/gui/x11"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -46,10 +47,18 @@ type vst3Hosted struct {
 	width      int
 	height     int
 	editorOpen bool
+	// embed performs the XEmbed handshake on the outer host's parent window.
+	// The wrapper has no X11 event loop of its own, so the main-thread
+	// service pumps it from EditorIdle (X-19).
+	embed      *x11.Embedder
 	lastRunErr string
 
-	paramIndexes   map[uint32]int
-	parameters     atomic.Pointer[[]vst3host.Parameter]
+	paramIndexes map[uint32]int
+	parameters   atomic.Pointer[[]vst3host.Parameter]
+	// paramsDirty is set when rebuildParametersLocked replaces the list. The
+	// wrapper's main-thread service consumes it to refresh its own snapshot
+	// without comparing every descriptor on every tick (X-20).
+	paramsDirty    bool
 	outputChanges  []ParamChange
 	midiEventCache []MIDIEvent
 
@@ -163,6 +172,7 @@ func (a *vst3Hosted) NumParams() int {
 // rebuildParametersLocked re-reads the controller parameter list. It must run
 // on the plugin main thread.
 func (a *vst3Hosted) rebuildParametersLocked() {
+	a.paramsDirty = true
 	count := a.inst.ParameterCount()
 	if count < 0 {
 		count = 0
@@ -177,6 +187,17 @@ func (a *vst3Hosted) rebuildParametersLocked() {
 		}
 	}
 	a.parameters.Store(&parameters)
+}
+
+// TakeParamTableDirty reports and clears a parameter-list change made by a
+// restartComponent request or a state restore. It implements
+// paramTableDirtyReporter for the main-thread service.
+func (a *vst3Hosted) TakeParamTableDirty() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	dirty := a.paramsDirty
+	a.paramsDirty = false
+	return dirty
 }
 
 // parameterMeta returns the cached descriptor for a parameter. The wrapper
@@ -774,6 +795,7 @@ func (a *vst3Hosted) OpenEditor(parent uintptr) error {
 		return err
 	}
 	a.editorOpen = true
+	a.openEmbedLocked(parent)
 	if a.callbacks.SizeWindow != nil {
 		a.callbacks.SizeWindow(a.width, a.height)
 	}
@@ -783,12 +805,46 @@ func (a *vst3Hosted) OpenEditor(parent uintptr) error {
 func (a *vst3Hosted) CloseEditor() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.closeEditorLocked()
+}
+
+func (a *vst3Hosted) closeEditorLocked() {
+	a.closeEmbedLocked()
 	if !a.editorOpen {
 		return
 	}
 	a.inst.DetachView()
 	a.inst.DestroyView()
 	a.editorOpen = false
+}
+
+// openEmbedLocked starts the XEmbed handshake for the outer host's parent.
+// It is best-effort: an unavailable DISPLAY or a rejected connection must not
+// fail the editor open, only leave the plugin window unmapped (X-19).
+func (a *vst3Hosted) openEmbedLocked(parent uintptr) {
+	a.closeEmbedLocked()
+	if parent == 0 {
+		return
+	}
+	embedder, err := x11.OpenEmbedder(parent, "VST3 editor", a.logger, a.debug)
+	if err != nil {
+		if a.debug {
+			a.logger.Printf("cannot start XEmbed for the VST3 editor: %v", err)
+		}
+		return
+	}
+	embedder.Embed()
+	a.embed = embedder
+}
+
+func (a *vst3Hosted) closeEmbedLocked() {
+	if a.embed == nil {
+		return
+	}
+	if err := a.embed.Close(); err != nil && a.debug {
+		a.logger.Printf("cannot close the VST3 editor X11 connection: %v", err)
+	}
+	a.embed = nil
 }
 
 func (a *vst3Hosted) EditorIdle() {
@@ -824,6 +880,9 @@ func (a *vst3Hosted) EditorIdle() {
 		if a.callbacks.SizeWindow != nil {
 			a.callbacks.SizeWindow(width, height)
 		}
+	}
+	if a.embed != nil {
+		a.embed.Pump()
 	}
 }
 
@@ -926,11 +985,7 @@ func (a *vst3Hosted) dispatchRunLoopLocked() {
 func (a *vst3Hosted) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.editorOpen {
-		a.inst.DetachView()
-		a.inst.DestroyView()
-		a.editorOpen = false
-	}
+	a.closeEditorLocked()
 	if a.active {
 		a.inst.Deactivate()
 		a.active = false
