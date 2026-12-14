@@ -7,7 +7,6 @@ import (
 	"text/tabwriter"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
-	"github.com/nyarla/plugwith/host"
 )
 
 // vst2Format labels VST2 probe results on the wire. CLAP results use
@@ -90,42 +89,6 @@ func writeVST2Info(w io.Writer, info *vst2host.Info, short bool) {
 		}
 	}
 
-	tw.Flush()
-}
-
-// writeVST2Scan prints one line per successfully inspected plugin. With short,
-// only the plugin name and path are printed.
-func writeVST2Scan(w io.Writer, results []vst2host.Result, short bool) {
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	if short {
-		fmt.Fprintf(tw, "%s\t%s\n", "Name", "Path")
-		for _, r := range results {
-			if r.Info == nil {
-				continue
-			}
-			fmt.Fprintf(tw, "%s\t%s\n", host.DisplayName(r.Info.PluginName, r.Info.FileName), r.Info.Path)
-		}
-		tw.Flush()
-		return
-	}
-	fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-		"Name", "Vendor", "Category", "Kind", "I/O", "Params", "Programs", "Path")
-	for _, r := range results {
-		if r.Info == nil {
-			continue
-		}
-		info := r.Info
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
-			host.DisplayName(info.PluginName, info.FileName),
-			orDash(info.Vendor),
-			info.CategoryName,
-			info.Kind,
-			vst2IOString(info),
-			info.NumParams,
-			info.NumPrograms,
-			info.Path,
-		)
-	}
 	tw.Flush()
 }
 

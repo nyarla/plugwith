@@ -167,23 +167,71 @@ func probeResultWriter() (io.Writer, func() error, error) {
 	return f, f.Close, nil
 }
 
-// pluginInfo is a probe result of one format. Exactly one of the fields is
-// set.
+// pluginInfo is a probe result of one format. Format is the wire format name
+// and exactly one of the VST2, VST3 and CLAP fields is set.
 type pluginInfo struct {
-	VST2 *vst2host.Info
-	VST3 *vst3host.Info
-	CLAP *clap.Info
+	Format string
+	VST2   *vst2host.Info
+	VST3   *vst3host.Info
+	CLAP   *clap.Info
 }
 
-// jsonValue returns the underlying information in a form that json can encode.
-func (p pluginInfo) jsonValue() any {
+// formatName returns the format name carried by the probe response. The
+// concrete field is used as a fallback for results built without a wire
+// response, for example by tests.
+func (p pluginInfo) formatName() string {
+	if p.Format != "" {
+		return p.Format
+	}
 	switch {
 	case p.CLAP != nil:
-		return p.CLAP
+		return clap.Format
 	case p.VST3 != nil:
-		return p.VST3
+		return vst3host.Format
+	case p.VST2 != nil:
+		return vst2Format
 	default:
-		return p.VST2
+		return ""
+	}
+}
+
+// jsonValue returns the underlying information in a form that json can
+// encode. With short set, the detail lists that the text output omits are
+// removed as well, so -json and text apply the same -short rule.
+func (p pluginInfo) jsonValue(short bool) any {
+	switch {
+	case p.CLAP != nil:
+		if !short {
+			return p.CLAP
+		}
+		copy := *p.CLAP
+		copy.Details.Description = ""
+		copy.Details.URL = ""
+		copy.Details.ManualURL = ""
+		copy.Details.SupportURL = ""
+		copy.Details.Features = nil
+		return &copy
+	case p.VST3 != nil:
+		if !short {
+			return p.VST3
+		}
+		copy := *p.VST3
+		copy.Buses = nil
+		copy.Parameters = nil
+		copy.Programs = nil
+		copy.ProgramLists = nil
+		return &copy
+	case p.VST2 != nil:
+		if !short {
+			return p.VST2
+		}
+		copy := *p.VST2
+		copy.Parameters = nil
+		copy.Programs = nil
+		copy.Capabilities = nil
+		return &copy
+	default:
+		return nil
 	}
 }
 
@@ -361,21 +409,26 @@ func decodeProbeResponses(responses []probeResponse) ([]pluginInfo, error) {
 				errs = append(errs, fmt.Errorf("invalid CLAP probe result: %w", err))
 				continue
 			}
-			infos = append(infos, pluginInfo{CLAP: &info})
+			infos = append(infos, pluginInfo{Format: response.Format, CLAP: &info})
 		case vst3host.Format:
 			var info vst3host.Info
 			if err := json.Unmarshal(response.Info, &info); err != nil {
 				errs = append(errs, fmt.Errorf("invalid VST3 probe result: %w", err))
 				continue
 			}
-			infos = append(infos, pluginInfo{VST3: &info})
-		default:
+			infos = append(infos, pluginInfo{Format: response.Format, VST3: &info})
+		case vst2Format:
 			var info vst2host.Info
 			if err := json.Unmarshal(response.Info, &info); err != nil {
 				errs = append(errs, fmt.Errorf("invalid VST2 probe result: %w", err))
 				continue
 			}
-			infos = append(infos, pluginInfo{VST2: &info})
+			infos = append(infos, pluginInfo{Format: response.Format, VST2: &info})
+		default:
+			// The format is negotiated between the parent and the probe
+			// child, so an unknown value means the wire data is corrupt or
+			// comes from an incompatible child. Do not guess VST2.
+			errs = append(errs, fmt.Errorf("unknown probe format %q", response.Format))
 		}
 	}
 	if len(infos) == 0 {

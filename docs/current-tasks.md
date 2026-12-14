@@ -44,7 +44,7 @@
 | 機能 | VST2 | VST3 | CLAP |
 | --- | --- | --- | --- |
 | `plugwith info` | インスタンスを作って能力情報を取得 | インスタンスを作って能力情報を取得 | descriptor のみ（インスタンスを作らない） |
-| `plugwith scan` | 対応（`.so` の再帰探索） | 未対応（明示パスも結果に出さず捨てる） | 未対応（明示 `.clap` はエラー） |
+| `plugwith scan` | 対応（VST2 拡張子の再帰探索） | 対応（`.vst3` バンドルの再帰探索と明示パス） | 対応（`.clap` の再帰探索と明示パス） |
 | `plugwith paths` | VST2 の既定パスのみ | 未対応 | 未対応 |
 | JACK 音声処理 | 対応 | 対応 | 対応（float32 のみ） |
 | JACK float64 | 対応（プラグインが対応する場合） | 対応（プラグインが対応する場合） | 未対応（`lib/clap` は対応、JACK / `format` は未公開） |
@@ -226,9 +226,8 @@
 
 2. **X-01（形式判定の集約）— 完了**
    - `format.Detect` に拡張子・VST3 バンドル・ELF エントリポイントの判定と優先順位を集約し、standalone / JACK / pluginhost が同じ結果を使うようにした。詳細は「4. 解決済み課題」を参照する。
-3. **X-03 / X-04 / X-05（scan と CLI 出力）**
-   - `scan` は VST2 のみ。VST3 は黙って捨て、CLAP はエラーにする。存在しないディレクトリ 1 つで全体が失敗する。JSON の形・件数・`-short` の扱いも不統一。
-   - 完了条件: 形式混在の scan、対象外の明示、ディレクトリ単位の継続、成功 entry のみの件数、常に配列の JSON、`-short` の適用。
+3. **X-03 / X-04 / X-05（scan と CLI 出力）— 完了**
+   - `scan` を VST2 / VST3 / CLAP の混在に対応し、明示パス・`.vst3` バンドル・`.clap` を扱うようにした。存在しないパスは警告して残りの走査を継続する。JSON は常に配列になり、失敗件数の分母から bundled CLAP の複数 info を除外し、`-short` を JSON にも適用した。詳細は「4. 解決済み課題」を参照する。
 4. **X-12 / X-13 / X-18 / X-28 / X-29（パス・ID・設定・環境）**
    - `Probe` と `Open` で `Info.Path` が変わる。`VersionNumber` が衝突する。`UniqueIDFor` と VST3 クラス ID がパスに依存する。sidecar が環境変数指定時に読まれない。非 Linux の `Preflight` と `Open` が一致しない。
    - 完了条件: 入口での絶対化・正規化、バージョン位取りの修正、プラグイン固有 ID の優先、フィールド単位の sidecar マージ、プラットフォーム判定の統一。
@@ -269,9 +268,9 @@
 - [x] **X-00b** VST2 の `Plugin.Close` リークと `effEditTop` の数値依存を解消する（旧 `V2-04`）。
 - [x] **X-01** 形式判定を `format.Detect` に集約した。`.clap` / `.vst3` 拡張子を優先し、それ以外は VST2 → CLAP → VST3 の ELF エントリポイント順で判定する。判定結果は format と根拠（`Evidence` / `Detail`）を返す。
 - [x] **X-02** probe のタイムアウトを子プロセス・孫プロセス・fd 3 まで含めて確実にする。
-- [ ] **X-03** `scan` を VST3 / CLAP に拡張するか、少なくとも「探索対象外」を結果に明示する。
-- [ ] **X-04** `runInfo` / `runScan` のエラー件数、空行、`-short`、JSON 形状、不明 format を修正する。
-- [ ] **X-05** 存在しないディレクトリを渡しても、他のディレクトリの走査を継続できるようにする。
+- [x] **X-03** `scan` を VST2 / VST3 / CLAP の混在に対応した。ディレクトリの再帰探索で `.so` / `.vst3` バンドル / `.clap` を見つけ、明示パスは拡張子に関係なく調べる。`.vst3` バンドルは 1 件として扱い、内部の `.so` を二重に列挙しない。
+- [x] **X-04** `runInfo` / `runScan` の空行、失敗件数、JSON 形状、不明 format、`-short` を修正した。JSON は常に配列で、失敗件数の分母は入力パス数（bundled CLAP の info 数ではない）。`-short` は text / JSON の両方で詳細リストを省略する。
+- [x] **X-05** 存在しないパスを `ScanWarning` として報告し、残りのディレクトリ / 明示パスの走査を継続するようにした。
 - [ ] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を VST2 / VST3 / CLAP に配線する。JACK の `jack_transport_query` を VST2 `TimeInfo` / VST3 `ProcessContext` / CLAP transport へ変換し、出力ポートへ latency を設定する。
 - [ ] **X-08** X11 の `PollForEvent` が恒久的にエラーを返した場合に無限ループせず、エディタを終了する。
@@ -321,9 +320,9 @@
 
 - [x] **X-01** 拡張子のない `.so` を standalone / JACK / pluginhost で同じ形式と判定する。
 - [x] **X-02** probe のハングを修正する。
-- [ ] **X-03** VST2 以外の `scan` を実装するか、対象外を明示する。
-- [ ] **X-04** JSON / エラー表示を修正する。
-- [ ] **X-05** `scan` の存在しないディレクトリ処理を修正する。
+- [x] **X-03** VST2 以外の `scan` を実装した。`format.DiscoverPlugins` が `.vst3` バンドルと `.clap` も探索する。
+- [x] **X-04** JSON / エラー表示を修正した。JSON は常に配列で、`-short` を適用する。
+- [x] **X-05** `scan` の存在しないディレクトリ処理を修正した。警告して残りの走査を継続する。
 - [ ] **X-12** `Probe` / `Open` のパス正規化を統一する。
 - [x] **V2-13** VST2 の latency / tail を `info` に表示する。
 
@@ -393,8 +392,8 @@
 
 #### 3.3.2 スタンドアロン CLI
 
-- [ ] **X-03** VST3 の `scan` と明示パス対応を追加する、または結果に「未対応」を明示する。
-- [ ] **X-04** JSON / エラー表示を修正する。
+- [x] **X-03** VST3 の `scan` と明示パス対応を追加した。`.vst3` バンドルは 1 件として探索し、明示パスは拡張子に関係なく調べる。
+- [x] **X-04** JSON / エラー表示を修正した。JSON は常に配列で、`-short` を適用する。
 - [ ] **X-12** `Probe` のパスを正規化する。
 - [ ] **V3-01** `info` の `Editor: no` と `Open` 後の `HasEditor` の差を仕様として明記する。
 - [x] **V3-09** `info` のプログラム表示と `Open` 後の program list API の差を整理する。`info` は `Probe` のスナップショット、`Open` 後は `Instance.ProgramLists` / `ProgramNames` / `CurrentProgram` / `SetProgram` を使う。
@@ -483,8 +482,8 @@
 - [x] **CL-01** NULL descriptor でクラッシュしないことを確認する。
 - [x] **CL-12** latency / tail を `info` に表示する。
 - [x] **X-02** probe のハングを修正する。
-- [ ] **X-03** CLAP の `scan` を実装する、または「未対応」を明示する。
-- [ ] **X-04** JSON / エラー表示を修正する。
+- [x] **X-03** CLAP の `scan` を実装した。`.clap` をディレクトリから再帰探索し、明示パスも調べる。
+- [x] **X-04** JSON / エラー表示を修正した。JSON は常に配列で、`-short` を適用する。
 - [ ] **X-12** `Probe` のパスを正規化する。
 
 #### 3.4.3 JACK クライアント
@@ -550,9 +549,9 @@
 - [ ] **DOC-01** `README.md` の「既知の制限」を runtime 別に整理し、`plugwith` / `plugwith-jack-client` / `plugwith-vst2` / `plugwith-vst3` のどこを指すか明記する。
 - [ ] **DOC-02** `README.md` の VST3 / CLAP の state・パラメータ・レイテンシ記述を実装と一致させる。`format/clap` の state / latency / transport は公開済みで、残る未公開は double / `Requests` の一部 / `KeepModuleLoaded`。
 - [ ] **DOC-03** `README.md` の「今後の予定」から実装済み項目（VST3 のパラメータ収集、VST3 の program list、VST2 latency など）を外し、未実装項目だけにする。
-- [ ] **DOC-04** `README.md` の scan 制限に、VST3 の明示パスが「結果もエラーも出さず捨てられる」こと、CLAP の明示 `.clap` がエラーになることを追記する。
+- [x] **DOC-04** `README.md` の scan 記述を X-03 / X-04 / X-05 の実装に合わせて更新した。VST3 バンドルと CLAP の再帰探索、明示パス、存在しないパスのスキップ、常に配列の JSON を記載した。
 - [ ] **DOC-05** `README.md` の「1 つの共有ライブラリにつき 1 つの内部プラグイン」を「1 つの `.so` は 1 つの内部プラグイン設定を持つ。同じ設定で複数インスタンスは作れる」と正確に書く。
-- [ ] **DOC-06** CLAP の現状（`info` は descriptor のみ、`scan` 未対応、JACK / `format` の double 未公開、プリセット UI なし）を README と利用者向け文書に反映する。state / latency / transport は実装済みなので「未実装」と書かない。
+- [ ] **DOC-06** CLAP の現状（`info` は descriptor のみ、JACK / `format` の double 未公開、プリセット UI なし）を README と利用者向け文書に反映する。state / latency / transport / `scan` は実装済みなので「未実装」と書かない。
 - [ ] **DOC-07** `README.md` のライセンス節にプロジェクト本体の `UNLICENSE`（パブリックドメイン）を明示し、`default.nix` の `meta.license` を設定する。
 - [ ] **DOC-08** README / 利用者向け文書の重複・古い記述を整理し、本書を現状把握の基準にする。
 - [ ] **DOC-09** VST3 の `Editor:` が probe では常に `no`、`Open` 後は edit controller の有無で `yes` になることを README に明記する。CLAP の `HasEditor` が X11 対応を意味しない点も書く。
@@ -565,7 +564,7 @@
 - [ ] **B-07** `.gitignore` に `/result`、`*.log`、`.tmp-arion-*`、`*.vst3/`、`*.clap`、`*.conf` などを追加する。
 - [ ] **B-08** `flake.nix` の `description = "infolista";` をプロジェクトの説明に更新する。
 - [ ] **B-09** `go.mod` の `go 1.26.11` を `go 1.26` とし、必要なら `toolchain` でパッチ版を指定する。
-- [ ] **T-01** `runtime/standalone` の `reorderArgs`、`runInfo` / `runScan` の出力・JSON 形状、不明 format、`-short` のテストを追加する。probe の timeout / 子プロセス失敗 / fd 3 / プロセスグループは既にテスト済み。
+- [x] **T-01** `runtime/standalone` の `reorderArgs`、`runInfo` / `runScan` の出力・JSON 形状、不明 format、`-short` のテストを追加した。`format.DiscoverPlugins` の混在探索・存在しないパス・明示パスもテスト済み。probe の timeout / 子プロセス失敗 / fd 3 / プロセスグループは既にテスト済み。
 - [ ] **T-02** `runtime/pluginhost` の `ApplyConfig`、`VersionNumber`、`UniqueIDFor` の異常系テストを追加する。形式判定は `format.Detect` に移し、`format/detect_test.go` でテスト済み。state / latency / tail / transport / output changes / programs / multibus はテスト済み。
 - [ ] **T-03** JACK の process / buffer / sample rate / shutdown を実 JACK またはモックで検証する結合テストを追加する。state envelope / VST3 state / transport / port plan は単体テスト済み。
 - [ ] **T-04** X11 の接続、XEmbed、フォーカス、`PollForEvent` エラー、リサイズのテストを追加する。現状はサイズ計算のテストだけ。
@@ -902,27 +901,63 @@
   - 非 Linux の `Preflight` と `Open` のプラットフォーム判定は X-29 のまま。
   - 実サードパーティプラグインでの確認ではなく、ELF シンボルを持つスタブと既存のフィクスチャで検証した。
 
+### X-03 `scan` が VST3 を黙って捨て、CLAP を実質走査しない（Medium・解決済み）
+
+- 問題だった点:
+  - `runtime/standalone/run.go` の `runScan` は `vst2host.PluginPaths` と `vst2.ScanPaths` だけを使い、`infos[0].VST2 == nil` の結果を捨てていた。明示 `.clap` は `CLAP scanning is not implemented yet` を返し、明示 VST3 は結果にもエラーにもならなかった。
+  - VST3 バンドル内の `.so` を VST2 として probe してから捨てる無駄もあった。
+- 解決した手法:
+  - `format/scan.go` に `DiscoverPlugins(roots []string) ([]string, []ScanWarning)` を追加した。`.clap` / `.vst3` と `lib/vst2.FileExtension` を大小文字を無視して候補にし、通常のディレクトリは再帰探索する。
+  - `.vst3` バンドルディレクトリは 1 プラグインとして追加し、`fs.SkipDir` で内部の `Contents/*-linux/*.so` を列挙しない。明示されたファイルは拡張子に関係なく候補にする。重複はパスで排除し、結果はソートする。
+  - `runtime/standalone` は `vst2host.PluginPaths` の代わりに `format.DiscoverPlugins` を使い、probe は既存の `format.Detect` に任せる。これにより拡張子なしの VST2 / VST3 / CLAP も形式どおりに分類される。
+  - `scan` のテキスト表示は `Name / Format / Vendor / Category / Kind / I/O / Params / Programs / Path` の混在表にし、`-short` では `Name / Format / Path` だけにした。VST3 の Category はサブカテゴリ、CLAP は features を使う。
+  - JSON は成功 entry と失敗 entry の両方を含み、各 entry に `format` を追加した。bundled CLAP / VST3 は 1 パスにつき複数の成功 entry を返す。
+- 検証:
+  - `format/scan_test.go` で、VST2 / VST3 バンドル / CLAP の混在、バンドル内部の `.so` を二重列挙しないこと、大文字拡張子、明示バンドルと拡張子なし明示ファイル、`~` 展開、存在しないパスの警告を検証した。
+  - `runtime/standalone/run_test.go` で、混在 scan の表、`-short`、JSON の配列形状、存在しないパスを挟んだ継続を検証した。
+  - 実フィクスチャ（`format/vst2` / `lib/vst3` / `lib/clap`）を一時ディレクトリへ置き、`plugwith scan` が 3 形式を同一表に表示し、壊れた `.so` をエラーとして報告することを手動でも確認した。
+- 残スコープ:
+  - `[path]` 省略時の既定ディレクトリは VST2 のものだけ。ディレクトリ内の拡張子なしプラグインは（明示パスと違って）探索しない。
+  - 非 Linux の VST3 / CLAP バンドルレイアウトと、実サードパーティプラグインでの scan は未検証。
+
+### X-04 `runInfo` / `runScan` のエラー表示と JSON が不正確（Medium・解決済み）
+
+- 問題だった点:
+  - `runInfo` のテキスト出力は entry の index で空行を入れるため、先頭がエラー entry だと最初の成功 entry の前に空行が入った。
+  - 失敗数を `len(probeErrs)` / `len(entries)` で計算するため、bundled CLAP の複数 info で分母が水増しされた。
+  - `-short` を JSON に適用せず、JSON は 1 件ならオブジェクト、複数なら配列で形が変わった。`decodeProbeResponses` は不明な `Format` を VST2 としてデコードした。
+- 解決した手法:
+  - info / scan で `reportEntry` と `writeReport` / `writeScanReport` を共有し、JSON を常に配列にした。entry は `path` / `format` / `info` / `error` を持つ。
+  - テキストの空行は「実際に出力した info ブロックの間」だけに入れ、エラー entry を挟んでも先頭に空行を出さない。
+  - 失敗件数は、入力されたプラグインのパス数を分母にし、1 パスにつき最大 1 回だけ失敗として数える。bundled library の部分失敗は成功 entry を残したまま 1 回だけ数える。
+  - `pluginInfo.jsonValue(short)` を追加し、`-short` を JSON にも適用した。VST2 は parameters / programs / capabilities、VST3 は buses / parameters / programs / programLists、CLAP は details の description / URL / manualURL / supportURL / features を落とす。
+  - `decodeProbeResponses` は `VST2` / `VST3` / `CLAP` だけを受け付け、それ以外を `unknown probe format` エラーにした。
+  - CLAP の bundled descriptor の部分失敗は、成功した info entry を残したまま error entry を JSON に追加し、stderr にも出力する。`info` は失敗があれば終了コード 1、`scan` は 1 件でも成功すれば終了コード 0 のまま（全滅時は `N of M plugins could not be inspected` を返す）。VST3 の複数クラス probe は 1 クラスでも成功すれば失敗を返さない既存契約のため、この経路では error entry は出ない。
+- 検証:
+  - `runtime/standalone/run_test.go` で、単一 entry でも JSON が配列になること、先頭エラー時の空行、bundled CLAP の分母が 2 パス（3 entry）になること、不明 format の拒否、text / JSON の `-short`、混在 scan の JSON と `-short`、部分失敗の info / error entry、全滅時の JSON を検証した。
+  - `format/scan_test.go` の探索結果と合わせて、`runScan` の継続・全滅時の件数も検証した。
+- 残スコープ:
+  - JSON は常に配列になり、entry に `format` が増えた。旧形式の単一オブジェクトを期待する利用者は更新が必要。
+  - `vst2host.Result` の strict な `PluginPaths` は API として残している。CLI の scan は `format.DiscoverPlugins` を使う。
+
+### X-05 存在しないディレクトリを 1 つ渡すと `scan` 全体が失敗する（Medium・解決済み）
+
+- 問題だった点:
+  - `format/vst2/scan.go` の `PluginPaths` は `os.Stat` のエラーを即 return し、`runScan` もそのエラーで全体を終了していた。既定ディレクトリは `ExistingDirs` で除外するが、明示指定は除外しなかった。
+- 解決した手法:
+  - `format.DiscoverPlugins` は root ごとに `os.Stat` / `filepath.WalkDir` のエラーを `ScanWarning` に変え、次の root の走査を続ける。`ScanWarning` は `Unwrap` を持つので `errors.Is(err, os.ErrNotExist)` で原因を調べられる。
+  - `runScanWith` は警告を stderr に出力したうえで残りの候補を probe する。候補が 0 件のときだけエラーにし、候補の全滅時は件数付きのエラーを返す。
+  - 既定の VST2 ディレクトリは従来どおり `ExistingDirs` で欠損を除外する。
+- 検証:
+  - `format/scan_test.go` で、存在しない root を先に渡しても既存 root の候補が返ること、警告が `os.ErrNotExist` をラップすることを検証した。
+  - `runtime/standalone/run_test.go` で、`runScanWith` が存在しない root の警告を出しつつ既存ディレクトリの VST2 / CLAP を表示することを検証した。
+  - CLI でも `plugwith scan missing existing` が既存側の結果を返し、終了コード 0 になることを確認した。
+- 残スコープ:
+  - `format/vst2.PluginPaths` は「エラーを返す」契約のまま残している。CLI は `format.DiscoverPlugins` を使うため、ユーザー向けの scan は継続する。
+
 ## 5. 未解決課題の詳細
 
 ### 5.1 横断
-
-#### X-03 `scan` が VST3 を黙って捨て、CLAP を実質走査しない（Medium）
-
-- 根拠: `runtime/standalone/run.go` の `runScan` は `vst2host.PluginPaths` と `vst2.ScanPaths` だけを使い、`infos[0].VST2 == nil` の結果を捨てる。明示 `.clap` は `CLAP scanning is not implemented yet` を返し、明示 VST3 は結果にもエラーにもならない。
-- 影響: ユーザーには VST3 が存在しないように見える。VST3 バンドル内の `.so` を VST2 として probe してから捨てる無駄もある。
-- 対応案: 形式ごとの `Scan` / `PluginPaths` を用意し、`scan` で形式を混在表示する。少なくとも「探索対象外」を結果に明示する。
-
-#### X-04 `runInfo` / `runScan` のエラー表示と JSON が不正確（Medium）
-
-- 根拠: `runInfo` の text 出力は entry の `idx > 0` で空行を入れるため、先頭がエラー entry だと最初の成功 entry の前に空行が入る。失敗数を `len(probeErrs)` / `len(entries)` で計算するため、bundled CLAP の複数 info で分母が水増しされる。`-short` を JSON に適用せず、JSON は 1 件ならオブジェクト、複数なら配列で形が変わる。`decodeProbeResponses` は不明な `Format` を VST2 としてデコードする。
-- 影響: エラーメッセージの件数が実際と合わない。JSON 利用者が単一 / 複数を事前に知らないとパースできない。
-- 対応案: 成功 entry だけを数える。常に配列を返すか、`version` フィールドで形を明示する。`-short` を JSON にも適用する。不明 format はエラーにする。
-
-#### X-05 存在しないディレクトリを 1 つ渡すと `scan` 全体が失敗する（Medium）
-
-- 根拠: `format/vst2/scan.go` の `PluginPaths` は `os.Stat` のエラーを即 return する。既定ディレクトリは `ExistingDirs` で除外するが、明示指定は除外しない。
-- 影響: `plugwith scan dir1 missing dir2` が dir1 の結果も返さず失敗する。
-- 対応案: 明示指定でも存在しないパスは警告してスキップするオプションを用意し、少なくとも他のディレクトリの走査は継続する。
 
 #### X-06 リアルタイムスレッド内の割り当て・ロック・ログが広範囲に残る（Medium）
 
@@ -1102,7 +1137,7 @@
 
 - 根拠: `runtime/standalone/clap.go` の `probeCLAPInProcess` は `clap.ProbeWith` を呼ぶ。`format/clap.ProbeWith` は `lib/clap.Module.Plugins()` の descriptor だけを列挙し、プラグインインスタンスを作らない。`lib/clap.Module.Probe` はインスタンスを作れるが使っていない。
 - 影響: `Probe` の `Inputs` / `Outputs` / `MIDIInputChannels` / `NumParams` / `NumPrograms` は nil、`HasEditor` は descriptor の GUI 拡張有無だけになる。CLAP の `plugwith info` だけでは音声ポート数・パラメータ数・MIDI・レイテンシ・state 対応を判断できない。
-- 対応案: 子プロセス内で安全にインスタンスを作る opt-in の `ProbeInstance` を追加する、または `info` の出力に「descriptor のみ」と明示する。X-03 の scan 対応と合わせて設計する。
+- 対応案: 子プロセス内で安全にインスタンスを作る opt-in の `ProbeInstance` を追加する、または `info` の出力に「descriptor のみ」と明示する。CLAP の `info` は引き続き descriptor のみで、`scan` も同じ probe を使う。
 
 #### CL-14 `format/clap` が double 処理を公開しない（Low / Medium）
 
@@ -1135,7 +1170,7 @@
 - README の「既知の制限」が runtime 別になっていない。`plugwith` / `plugwith-jack-client` / ラッパーのどこを指すか明記する。
 - README の VST3 / CLAP の state・パラメータ・レイテンシ記述が実装より古い。特に CLAP の state / latency / transport は実装済みなので「未実装」と書かない。
 - README の「今後の予定」から実装済み項目を外す。
-- scan の VST3 / CLAP の扱い、ラッパーの「1 共有ライブラリ 1 内部プラグイン」の表現、ライセンス、`HasEditor` の意味を修正する。
+- ラッパーの「1 共有ライブラリ 1 内部プラグイン」の表現、ライセンス、`HasEditor` の意味を修正する。
 - README の重複・古い記述を整理し、本書を基準にする。
 
 #### X-23 / B-01〜B-09（Low / Medium）

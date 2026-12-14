@@ -11,12 +11,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
-	"github.com/nyarla/plugwith/format/clap"
-	vst2host "github.com/nyarla/plugwith/format/vst2"
-	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/format"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -32,7 +29,8 @@ Usage:
 
 Commands:
   info <plugin>...   show information about VST2, VST3 and CLAP plugins
-  scan [dir]...      find and inspect VST2 plugins in directories
+  scan [path]...     find and inspect VST2, VST3 and CLAP plugins in
+                     directories or explicit plugin paths
                      (default: the platform VST2 directories)
   paths              print the platform VST2 directories
   version            print the plugwith version
@@ -41,15 +39,16 @@ Commands:
 "plugwith <plugin>..." is a shortcut for "plugwith info <plugin>...".
 
 Options for info and scan:
-  -json              print machine readable JSON
-  -short             omit the parameter, program and capability lists
+  -json              print machine readable JSON (always an array)
+  -short             omit the parameter, program, capability and bus lists
   -debug             print plugin dispatches and host callbacks
   -timeout <dur>     give up on a plugin after this duration (default 30s)
                      0 disables the timeout
 
 The format is detected from the .clap / .vst3 extension, or from the
-VST2 / CLAP / VST3 entry points in that order for other paths. Scanning
-directories for CLAP and VST3 plugins is not implemented yet.
+VST2 / CLAP / VST3 entry points in that order for other paths. scan walks
+directories recursively and treats a .vst3 bundle as one plugin. Missing
+paths are reported and skipped so the other paths are still scanned.
 
 Every plugin is inspected in a separate process, so a plugin that crashes
 or hangs is reported as an error instead of taking plugwith down.
@@ -104,137 +103,110 @@ func (o *options) register(fs *flag.FlagSet) {
 	fs.DurationVar(&o.timeout, "timeout", defaultProbeTimeout, "per plugin probe timeout")
 }
 
+// pluginProber inspects one plugin. It is a function type so that the output
+// and counting rules can be tested without loading native plugins.
+type pluginProber func(path string, opts options) ([]pluginInfo, error)
+
+// pluginDiscoverer returns the candidate plugin paths for scan. It is a
+// function type for the same reason as pluginProber.
+type pluginDiscoverer func(roots []string) ([]string, []format.ScanWarning)
+
+// reportEntry is one line of info or scan output. Info is set for a
+// successfully inspected plugin and Err is set when the path could not be
+// inspected or only partly inspected.
+type reportEntry struct {
+	Path string
+	Info pluginInfo
+	Err  error
+}
+
 func runInfo(args []string) error {
+	return runInfoWith(probePlugin, args, os.Stdout, os.Stderr)
+}
+
+func runInfoWith(probe pluginProber, args []string, stdout, stderr io.Writer) error {
 	var opts options
 	fs := newFlagSet("info", &opts)
 	if err := fs.Parse(reorderArgs(args)); err != nil {
 		return err
 	}
-	if fs.NArg() == 0 {
+	paths := fs.Args()
+	if len(paths) == 0 {
 		return errors.New("info: at least one plugin path is required")
 	}
 
-	entries := make([]jsonEntry, 0, fs.NArg())
+	entries := make([]reportEntry, 0, len(paths))
 	var probeErrs []error
-	for _, path := range fs.Args() {
-		infos, err := probePlugin(path, opts)
+	for _, path := range paths {
+		infos, err := probe(path, opts)
 		if len(infos) == 0 {
 			if err == nil {
 				err = errors.New("plugin could not be inspected")
 			}
-			entries = append(entries, jsonEntry{Path: path, Error: err.Error()})
+			entries = append(entries, reportEntry{Path: path, Err: err})
 			probeErrs = append(probeErrs, fmt.Errorf("%s: %w", path, err))
 			continue
 		}
 		for _, info := range infos {
-			entries = append(entries, jsonEntry{Path: path, Info: info.jsonValue()})
+			entries = append(entries, reportEntry{Path: path, Info: info})
 		}
 		if err != nil {
+			// A bundled library can report some usable plugins and some
+			// broken ones. Keep the usable info entries, add an error entry
+			// so the JSON form records the partial failure too, and count the
+			// failure once for this path.
+			entries = append(entries, reportEntry{Path: path, Err: err})
 			probeErrs = append(probeErrs, fmt.Errorf("%s: %w", path, err))
 		}
 	}
 
-	if opts.json {
-		// A single plugin is printed as an object, several as an array.
-		if len(entries) == 1 {
-			if err := writeJSON(os.Stdout, entries[0]); err != nil {
-				return err
-			}
-		} else if err := writeJSON(os.Stdout, entries); err != nil {
-			return err
-		}
-	} else {
-		for idx, entry := range entries {
-			if entry.Info == nil {
-				continue
-			}
-			if idx > 0 {
-				fmt.Println()
-			}
-			switch info := entry.Info.(type) {
-			case *vst2host.Info:
-				writeVST2Info(os.Stdout, info, opts.short)
-			case *vst3host.Info:
-				writeVST3Info(os.Stdout, info, opts.short)
-			case *clap.Info:
-				writeCLAPInfo(os.Stdout, info, opts.short)
-			}
-		}
+	if err := writeReport(stdout, entries, opts); err != nil {
+		return err
 	}
-	if len(probeErrs) > 0 {
-		if len(entries) > 1 {
-			for _, err := range probeErrs {
-				fmt.Fprintf(os.Stderr, "plugwith: %v\n", err)
-			}
-			return fmt.Errorf("%d of %d plugins could not be inspected", len(probeErrs), len(entries))
-		}
+	if len(probeErrs) == 0 {
+		return nil
+	}
+	if len(paths) == 1 {
 		return probeErrs[0]
 	}
-	return nil
+	for _, err := range probeErrs {
+		fmt.Fprintf(stderr, "plugwith: %v\n", err)
+	}
+	// The denominator is the number of requested plugin paths. Counting
+	// entries would inflate it for a bundled library that exports several
+	// plugins.
+	return fmt.Errorf("%d of %d plugins could not be inspected", len(probeErrs), len(paths))
 }
 
-func runScan(args []string) error {
-	var opts options
-	fs := newFlagSet("scan", &opts)
-	if err := fs.Parse(reorderArgs(args)); err != nil {
-		return err
-	}
-	dirs := fs.Args()
-	if len(dirs) == 0 {
-		// The platform directories are often missing; skip them instead of
-		// failing the scan.
-		dirs = vst2host.ExistingDirs(vst2.ScanPaths())
-		if len(dirs) == 0 {
-			return fmt.Errorf("no VST2 directories found (checked %s)", strings.Join(vst2.ScanPaths(), ", "))
-		}
-	}
-
-	paths, err := vst2host.PluginPaths(dirs)
-	if err != nil {
-		return err
-	}
-	if len(paths) == 0 {
-		return fmt.Errorf("no VST2 plugins found in %v", dirs)
-	}
-	results := make([]vst2host.Result, 0, len(paths))
-	for _, path := range paths {
-		infos, err := probePlugin(path, opts)
-		if len(infos) == 0 {
-			if err == nil {
-				err = errors.New("plugin could not be inspected")
-			}
-			results = append(results, vst2host.Result{Path: path, Err: err})
-			continue
-		}
-		if infos[0].VST2 == nil && infos[0].CLAP != nil {
-			// Directory scanning only looks for VST2 plugins for now.
-			results = append(results, vst2host.Result{Path: path, Err: errors.New("CLAP scanning is not implemented yet")})
-			continue
-		}
-		for _, info := range infos {
-			if info.VST2 == nil {
-				continue
-			}
-			results = append(results, vst2host.Result{Path: path, Info: info.VST2, Err: err})
-		}
-	}
-
+// writeReport prints info results as text or JSON. The JSON form is always an
+// array so a consumer does not have to guess the shape from the number of
+// entries.
+func writeReport(w io.Writer, entries []reportEntry, opts options) error {
 	if opts.json {
-		entries := make([]jsonEntry, 0, len(results))
-		for _, r := range results {
-			entry := jsonEntry{Path: r.Path, Info: r.Info}
-			if r.Err != nil {
-				entry.Error = r.Err.Error()
-			}
-			entries = append(entries, entry)
+		values := make([]jsonEntry, 0, len(entries))
+		for _, entry := range entries {
+			values = append(values, entry.json(opts.short))
 		}
-		return writeJSON(os.Stdout, entries)
+		return writeJSON(w, values)
 	}
 
-	writeVST2Scan(os.Stdout, results, opts.short)
-	for _, r := range results {
-		if r.Err != nil {
-			fmt.Fprintf(os.Stderr, "plugwith: %s: %v\n", r.Path, r.Err)
+	printed := 0
+	for _, entry := range entries {
+		info := entry.Info
+		if info.VST2 == nil && info.VST3 == nil && info.CLAP == nil {
+			continue
+		}
+		if printed > 0 {
+			fmt.Fprintln(w)
+		}
+		printed++
+		switch {
+		case info.VST2 != nil:
+			writeVST2Info(w, info.VST2, opts.short)
+		case info.VST3 != nil:
+			writeVST3Info(w, info.VST3, opts.short)
+		case info.CLAP != nil:
+			writeCLAPInfo(w, info.CLAP, opts.short)
 		}
 	}
 	return nil
@@ -281,10 +253,27 @@ func reorderArgs(args []string) []string {
 
 // jsonEntry is the JSON representation of a probe result. Info is either
 // a *vst2host.Info (VST2), a *vst3host.Info (VST3) or a *clap.Info (CLAP).
+// Format is repeated at the entry level so a mixed-format scan is readable
+// without inspecting the info fields.
 type jsonEntry struct {
-	Path  string `json:"path"`
-	Info  any    `json:"info,omitempty"`
-	Error string `json:"error,omitempty"`
+	Path   string `json:"path"`
+	Format string `json:"format,omitempty"`
+	Info   any    `json:"info,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+func (e reportEntry) json(short bool) jsonEntry {
+	entry := jsonEntry{Path: e.Path}
+	if name := e.Info.formatName(); name != "" {
+		entry.Format = name
+	}
+	if e.Err != nil {
+		entry.Error = e.Err.Error()
+	}
+	if info := e.Info.jsonValue(short); info != nil {
+		entry.Info = info
+	}
+	return entry
 }
 
 func writeJSON(w io.Writer, v any) error {
