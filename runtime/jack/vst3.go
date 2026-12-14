@@ -46,6 +46,21 @@ type vst3Runtime struct {
 	inDouble  [][]float64
 	outDouble [][]float64
 
+	// The per-block channel views, MIDI input events and output-event
+	// scratch are reused so process does not allocate on every callback
+	// (X-06).
+	inFloatViews   [][]float32
+	outFloatViews  [][]float32
+	inDoubleViews  [][]float64
+	outDoubleViews [][]float64
+	midiEventCache []vst3host.MIDIEvent
+	blockEvents    []vst3host.MIDIEvent
+	outEventCache  []vst3host.MIDIEvent
+
+	// logs carries process-callback messages to the service loop without
+	// locking or allocating on the audio thread (X-06).
+	logs rtLog
+
 	midiOutBuffer jacklib.MidiBuffer
 
 	mu sync.Mutex
@@ -198,6 +213,10 @@ func (r *vst3Runtime) registerPorts() error {
 	return nil
 }
 
+// errVST3Process is the stable prefix for process failures queued from the
+// realtime callback.
+var errVST3Process = errors.New("VST3 process failed")
+
 // process is the JACK realtime callback. Plugin calls and buffer changes are
 // serialized by the mutex.
 func (r *vst3Runtime) process(nframes uint32) int {
@@ -226,7 +245,7 @@ func (r *vst3Runtime) process(nframes uint32) int {
 
 	var events []vst3host.MIDIEvent
 	if r.midiIn != nil {
-		events = vst3MIDIEvents(r.midiIn.GetMidiEvents(nframes), frames)
+		events = r.vst3MIDIEvents(r.midiIn.GetMidiEvents(nframes), frames)
 	}
 
 	// Copy JACK input to the plugin buffers before processing. Output
@@ -254,16 +273,17 @@ func (r *vst3Runtime) process(nframes uint32) int {
 	}
 
 	var outEvents []vst3host.MIDIEvent
+	outEvents = r.outEventCache[:0]
 	for offset := 0; offset < frames; {
 		blockFrames := r.maxFrames
 		if blockFrames > frames-offset {
 			blockFrames = frames - offset
 		}
-		blockEvents := vst3EventSlice(events, offset, blockFrames)
+		blockEvents := r.vst3EventSlice(events, offset, blockFrames)
 		result, err := r.processBlock(offset, blockFrames, blockEvents)
 		if err != nil {
 			if r.sizeWarning.CompareAndSwap(false, true) {
-				orDiscardLogger(r.logger).Printf("VST3 process failed: %v", err)
+				r.logs.logProcessFailure(errVST3Process, err)
 			}
 			break
 		}
@@ -274,6 +294,7 @@ func (r *vst3Runtime) process(nframes uint32) int {
 		}
 		offset += blockFrames
 	}
+	r.outEventCache = outEvents[:0]
 
 	switch r.mode {
 	case processModeDouble:
@@ -298,28 +319,33 @@ func (r *vst3Runtime) process(nframes uint32) int {
 	return 0
 }
 
-func (r *vst3Runtime) processBlock(offset, frames int, events []vst3host.MIDIEvent) ([]vst3host.MIDIEvent, error) {
+// prepareBlockViews fills the reusable channel views for one split block.
+func (r *vst3Runtime) prepareBlockViews(offset, frames int) {
 	switch r.mode {
 	case processModeDouble:
-		inputs := make([][]float64, r.inChannels)
-		for ch := range inputs {
-			inputs[ch] = r.inDouble[ch][offset : offset+frames]
+		for ch := range r.inDoubleViews {
+			r.inDoubleViews[ch] = r.inDouble[ch][offset : offset+frames]
 		}
-		outputs := make([][]float64, r.outChannels)
-		for ch := range outputs {
-			outputs[ch] = r.outDouble[ch][offset : offset+frames]
+		for ch := range r.outDoubleViews {
+			r.outDoubleViews[ch] = r.outDouble[ch][offset : offset+frames]
 		}
-		return r.inst.ProcessDouble(frames, inputs, outputs, events)
 	default:
-		inputs := make([][]float32, r.inChannels)
-		for ch := range inputs {
-			inputs[ch] = r.inFloat[ch][offset : offset+frames]
+		for ch := range r.inFloatViews {
+			r.inFloatViews[ch] = r.inFloat[ch][offset : offset+frames]
 		}
-		outputs := make([][]float32, r.outChannels)
-		for ch := range outputs {
-			outputs[ch] = r.outFloat[ch][offset : offset+frames]
+		for ch := range r.outFloatViews {
+			r.outFloatViews[ch] = r.outFloat[ch][offset : offset+frames]
 		}
-		return r.inst.ProcessFloat(frames, inputs, outputs, events)
+	}
+}
+
+func (r *vst3Runtime) processBlock(offset, frames int, events []vst3host.MIDIEvent) ([]vst3host.MIDIEvent, error) {
+	r.prepareBlockViews(offset, frames)
+	switch r.mode {
+	case processModeDouble:
+		return r.inst.ProcessDouble(frames, r.inDoubleViews, r.outDoubleViews, events)
+	default:
+		return r.inst.ProcessFloat(frames, r.inFloatViews, r.outFloatViews, events)
 	}
 }
 
@@ -350,6 +376,7 @@ func (r *vst3Runtime) sampleRateChanged(sampleRate uint32) int {
 // service runs on the plugin's main thread. It applies deferred sample rate
 // changes and handles the component restart requests by kind.
 func (r *vst3Runtime) service() {
+	r.logs.drain(r.logger)
 	if flags := r.inst.TakeRestartFlags(); flags != 0 {
 		r.handleRestartFlags(flags)
 	}
@@ -521,11 +548,35 @@ func (r *vst3Runtime) ensureBuffersLocked(frames int) {
 		r.outDouble = allocDoubles(r.outChannels, capacity)
 		r.inFloat = nil
 		r.outFloat = nil
+		r.inFloatViews = nil
+		r.outFloatViews = nil
+		if cap(r.inDoubleViews) < r.inChannels {
+			r.inDoubleViews = make([][]float64, r.inChannels)
+		} else {
+			r.inDoubleViews = r.inDoubleViews[:r.inChannels]
+		}
+		if cap(r.outDoubleViews) < r.outChannels {
+			r.outDoubleViews = make([][]float64, r.outChannels)
+		} else {
+			r.outDoubleViews = r.outDoubleViews[:r.outChannels]
+		}
 	default:
 		r.inFloat = allocFloats(r.inChannels, capacity)
 		r.outFloat = allocFloats(r.outChannels, capacity)
 		r.inDouble = nil
 		r.outDouble = nil
+		r.inDoubleViews = nil
+		r.outDoubleViews = nil
+		if cap(r.inFloatViews) < r.inChannels {
+			r.inFloatViews = make([][]float32, r.inChannels)
+		} else {
+			r.inFloatViews = r.inFloatViews[:r.inChannels]
+		}
+		if cap(r.outFloatViews) < r.outChannels {
+			r.outFloatViews = make([][]float32, r.outChannels)
+		} else {
+			r.outFloatViews = r.outFloatViews[:r.outChannels]
+		}
 	}
 	r.capacity = capacity
 }
@@ -541,11 +592,8 @@ func allocDoubles(channels, frames int) [][]float64 {
 	return buffers
 }
 
-func vst3MIDIEvents(events []*jacklib.MidiData, frames int) []vst3host.MIDIEvent {
-	if len(events) == 0 {
-		return nil
-	}
-	result := make([]vst3host.MIDIEvent, 0, len(events))
+func (r *vst3Runtime) vst3MIDIEvents(events []*jacklib.MidiData, frames int) []vst3host.MIDIEvent {
+	r.midiEventCache = r.midiEventCache[:0]
 	for _, event := range events {
 		if event == nil || len(event.Buffer) == 0 {
 			continue
@@ -565,29 +613,26 @@ func vst3MIDIEvents(events []*jacklib.MidiData, frames int) []vst3host.MIDIEvent
 			}
 			data = data[:length]
 		}
-		result = append(result, vst3host.MIDIEvent{Frame: frame, Data: data})
+		r.midiEventCache = append(r.midiEventCache, vst3host.MIDIEvent{Frame: frame, Data: data})
 	}
-	return result
+	return r.midiEventCache
 }
 
 // vst3EventSlice returns the events that fall inside [offset, offset+frames)
 // and shifts their frame numbers to the start of the block.
-func vst3EventSlice(events []vst3host.MIDIEvent, offset, frames int) []vst3host.MIDIEvent {
-	if len(events) == 0 {
-		return nil
-	}
+func (r *vst3Runtime) vst3EventSlice(events []vst3host.MIDIEvent, offset, frames int) []vst3host.MIDIEvent {
+	r.blockEvents = r.blockEvents[:0]
 	end := offset + frames
-	result := make([]vst3host.MIDIEvent, 0, len(events))
 	for _, event := range events {
 		if int(event.Frame) < offset || int(event.Frame) >= end {
 			continue
 		}
-		result = append(result, vst3host.MIDIEvent{
+		r.blockEvents = append(r.blockEvents, vst3host.MIDIEvent{
 			Frame: event.Frame - uint32(offset),
 			Data:  event.Data,
 		})
 	}
-	return result
+	return r.blockEvents
 }
 
 // makeVST3PortPlan builds the JACK ports that reflect a VST3 plugin's

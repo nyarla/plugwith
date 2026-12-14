@@ -529,6 +529,7 @@ static double gain_param_value(gain_plugin *p, clap_id id) {
 
 static uint32_t gain_params_count(const clap_plugin_t *plugin) {
 	gain_plugin *p = gain_of(plugin);
+	GAIN_THREAD_TRACE("params_count", p->host);
 	return p->extra_param ? 11 : 10;
 }
 
@@ -537,6 +538,7 @@ static bool gain_params_get_info(const clap_plugin_t *plugin, uint32_t index,
 	if (info == NULL || index >= gain_params_count(plugin)) {
 		return false;
 	}
+	GAIN_THREAD_TRACE("params_get_info", gain_of(plugin)->host);
 	memset(info, 0, sizeof(*info));
 	info->id = (clap_id)(index + 1);
 	info->flags = gain_param_flags((int)index);
@@ -555,6 +557,7 @@ static bool gain_params_get_value(const clap_plugin_t *plugin, clap_id id,
 	if (out_value == NULL || id < 1 || id > 11) {
 		return false;
 	}
+	GAIN_THREAD_TRACE("params_get_value", p->host);
 	*out_value = gain_param_value(p, id);
 	return true;
 }

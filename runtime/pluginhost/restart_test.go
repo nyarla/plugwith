@@ -100,8 +100,12 @@ func TestCLAPHostedParameterClearDropsPendingValues(t *testing.T) {
 		t.Fatalf("hosted adapter type = %T, want *clapHosted", host.(*mainThreadHosted).Hosted)
 	}
 	inner.mu.Lock()
-	_, cleared := inner.pending[1]
-	held, kept := inner.pending[0]
+	cleared := len(inner.pendingFlags) > 1 && inner.pendingFlags[1]
+	kept := len(inner.pendingFlags) > 0 && inner.pendingFlags[0]
+	held := float32(0)
+	if len(inner.pendingValues) > 0 {
+		held = inner.pendingValues[0]
+	}
 	inner.mu.Unlock()
 	if cleared {
 		t.Error("pending value for the cleared parameter was kept")

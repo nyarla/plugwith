@@ -270,6 +270,9 @@ func (b *Bridge) ensureHostLocked() {
 		if width, height, ok := b.host.EditorRect(); ok {
 			b.width, b.height = width, height
 		}
+		// Build the index-to-ParamID map while the host is being adopted so
+		// a later audio-thread parameter query only reads the cache (X-31).
+		b.ensureParamMapLocked()
 		return
 	}
 	opts := pluginhost.OpenOptions{
@@ -298,6 +301,9 @@ func (b *Bridge) ensureHostLocked() {
 	if width, height, ok := b.host.EditorRect(); ok {
 		b.width, b.height = width, height
 	}
+	// Build the index-to-ParamID map while the host is being opened so a
+	// later audio-thread parameter query only reads the cache (X-31).
+	b.ensureParamMapLocked()
 }
 
 // queueAutomationEdit records a value change. Automations always take the
@@ -653,13 +659,21 @@ func (b *Bridge) paramIndexByIDLocked(paramID uint32) (int, bool) {
 	return index, ok
 }
 
+func (b *Bridge) paramCountLocked() int {
+	if b.host == nil {
+		return 0
+	}
+	b.ensureParamMapLocked()
+	return len(b.paramIDs)
+}
+
 // HostParamInfo is the parameter description the outer VST3 host consumes.
 // The returned ParamID is the stable inner ID, not the index (V3-12).
 func (b *Bridge) HostParamInfo(index int) (pluginhost.ParamInfo, uint32, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureHostLocked()
-	if b.closed.Load() || b.host == nil || index < 0 || index >= b.host.NumParams() {
+	if b.closed.Load() || b.host == nil || index < 0 || index >= b.paramCountLocked() {
 		return pluginhost.ParamInfo{}, 0, false
 	}
 	paramID, ok := b.paramIDLocked(index)
@@ -745,21 +759,14 @@ func (b *Bridge) ParamCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureHostLocked()
-	if b.host == nil {
-		return 0
-	}
-	count := b.host.NumParams()
-	if count > maxWrapperParams {
-		count = maxWrapperParams
-	}
-	return count
+	return b.paramCountLocked()
 }
 
 func (b *Bridge) ParamInfo(index int) (pluginhost.ParamInfo, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureHostLocked()
-	if b.host == nil || index < 0 || index >= b.host.NumParams() {
+	if b.host == nil || index < 0 || index >= b.paramCountLocked() {
 		return pluginhost.ParamInfo{}, false
 	}
 	return b.host.ParamInfo(index), true
@@ -769,7 +776,7 @@ func (b *Bridge) ParamValue(index int) float64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureHostLocked()
-	if b.host == nil || index < 0 || index >= b.host.NumParams() {
+	if b.host == nil || index < 0 || index >= b.paramCountLocked() {
 		return 0
 	}
 	return float64(b.host.ParamValue(index))
@@ -1189,11 +1196,13 @@ func (b *Bridge) processDoubleLocked(frames int, inputs, outputs [][]float64, ev
 // deliver them on the next call instead of dropping them.
 func (b *Bridge) collectOutputParameterChangesLocked() {
 	changes := b.host.TakeOutputParameterChanges()
+	count := b.paramCountLocked()
+	out := b.lastParamChanges
 	for _, change := range changes {
-		if change.Index < 0 || change.Index >= b.host.NumParams() {
+		if change.Index < 0 || change.Index >= count {
 			continue
 		}
-		if len(b.lastParamChanges) >= maxPendingEditEvents {
+		if len(out) >= maxPendingEditEvents {
 			break
 		}
 		value := change.Value
@@ -1204,8 +1213,9 @@ func (b *Bridge) collectOutputParameterChangesLocked() {
 			value = 1
 		}
 		change.Value = value
-		b.lastParamChanges = append(b.lastParamChanges, change)
+		out = append(out, change)
 	}
+	b.lastParamChanges = out
 }
 
 func clearFloatOutputs(frames int, outputs [][]float32) {

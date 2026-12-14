@@ -388,3 +388,44 @@ func TestOutputEventsAfterDeactivateAndClose(t *testing.T) {
 		t.Errorf("OutputParameterChanges after Close = %+v", changes)
 	}
 }
+
+// TestProcessReusesChannelPointerBuffers pins the X-06 behavior: the channel
+// pointer arrays are allocated at Activate and reused by every process call
+// instead of being malloc'd per block.
+func TestProcessReusesChannelPointerBuffers(t *testing.T) {
+	instance := openFixtureInstance(t)
+	info := instance.Info()
+	if info.Inputs <= 0 || info.Outputs <= 0 {
+		t.Skipf("fixture has %d inputs and %d outputs", info.Inputs, info.Outputs)
+	}
+	if err := instance.Activate(48000, 64, SampleFloat32); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	inPtrs := instance.inPtrs
+	outPtrs := instance.outPtrs
+	if inPtrs == nil || outPtrs == nil {
+		t.Fatalf("channel pointers after Activate = %v/%v, want both allocated", inPtrs, outPtrs)
+	}
+
+	inputs := make([][]float32, info.Inputs)
+	outputs := make([][]float32, info.Outputs)
+	for ch := range inputs {
+		inputs[ch] = make([]float32, 4)
+	}
+	for ch := range outputs {
+		outputs[ch] = make([]float32, 4)
+	}
+	for i := 0; i < 4; i++ {
+		if _, err := instance.ProcessFloat(4, inputs, outputs, nil); err != nil {
+			t.Fatalf("ProcessFloat: %v", err)
+		}
+		if instance.inPtrs != inPtrs || instance.outPtrs != outPtrs {
+			t.Fatalf("process call %d replaced the channel pointer arrays", i)
+		}
+	}
+
+	instance.Deactivate()
+	if instance.inPtrs != nil || instance.outPtrs != nil {
+		t.Error("Deactivate kept the channel pointer arrays")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nyarla/plugwith/format/clap"
@@ -36,8 +37,13 @@ type clapHosted struct {
 	editorShown bool
 	showPending bool
 	showRetryAt time.Time
-	params      []clap.ParamInfo
+	params      atomic.Pointer[[]clap.ParamInfo]
 	paramIDs    map[uint32]int
+	// pendingValues/pendingFlags replace the old map so an audio-thread
+	// QueueParamValue write never allocates. Both are sized to the cached
+	// parameter list and protected by mu.
+	pendingValues []float32
+	pendingFlags  []bool
 
 	// portsDirty records an audio/note port rescan request that arrived
 	// while the plugin was active. CLAP allows the host to re-read the port
@@ -56,12 +62,8 @@ type clapHosted struct {
 	// resuming with silence.
 	fatalErr error
 
-	outputChanges []ParamChange
-
-	// pending holds the normalized values set by the host since the last
-	// process call. CLAP has no main-thread set_value in clap.params, so
-	// values are delivered as CLAP_EVENT_PARAM_VALUE during process.
-	pending map[int]float32
+	outputChanges  []ParamChange
+	midiEventCache []MIDIEvent
 }
 
 // openCLAPHosted creates the inner plugin on the shared main thread and wraps
@@ -109,22 +111,24 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 		blockSize:  512,
 		width:      320,
 		height:     240,
-		pending:    make(map[int]float32),
 	}
 	if count := inst.ParameterCount(); count > 0 {
 		if count > 4096 {
 			count = 4096
 		}
-		a.params = make([]clap.ParamInfo, 0, count)
+		params := make([]clap.ParamInfo, 0, count)
 		for index := 0; index < count; index++ {
 			if info, ok := inst.ParameterInfo(index); ok {
-				a.params = append(a.params, info)
+				params = append(params, info)
 			}
 		}
-		a.paramIDs = make(map[uint32]int, len(a.params))
-		for index, info := range a.params {
+		a.params.Store(&params)
+		a.paramIDs = make(map[uint32]int, len(params))
+		for index, info := range params {
 			a.paramIDs[info.ID] = index
 		}
+		a.pendingValues = make([]float32, len(params))
+		a.pendingFlags = make([]bool, len(params))
 	}
 	return a, nil
 }
@@ -139,10 +143,13 @@ func (a *clapHosted) rebuildParamsLocked() {
 	// Pending automation is keyed by index. Carry it across the rescan by
 	// stable ID so a reordered list does not apply a value to a different
 	// parameter.
-	pendingByID := make(map[uint32]float32, len(a.pending))
-	for index, value := range a.pending {
-		if index >= 0 && index < len(a.params) {
-			pendingByID[a.params[index].ID] = value
+	oldParams := a.paramList()
+	oldValues := a.pendingValues
+	oldFlags := a.pendingFlags
+	pendingByID := make(map[uint32]float32, len(oldValues))
+	for index, value := range oldValues {
+		if index < len(oldFlags) && oldFlags[index] && index < len(oldParams) {
+			pendingByID[oldParams[index].ID] = value
 		}
 	}
 	count := a.inst.ParameterCount()
@@ -158,17 +165,21 @@ func (a *clapHosted) rebuildParamsLocked() {
 			params = append(params, info)
 		}
 	}
-	a.params = params
+	a.params.Store(&params)
 	a.paramIDs = make(map[uint32]int, len(params))
 	for index, info := range params {
 		a.paramIDs[info.ID] = index
 	}
-	clear(a.pending)
+	values := make([]float32, len(params))
+	flags := make([]bool, len(params))
 	for id, value := range pendingByID {
 		if index, ok := a.paramIDs[id]; ok {
-			a.pending[index] = value
+			values[index] = value
+			flags[index] = true
 		}
 	}
+	a.pendingValues = values
+	a.pendingFlags = flags
 }
 
 func (a *clapHosted) SetCallbacks(callbacks Callbacks) {
@@ -193,14 +204,28 @@ func (a *clapHosted) Describe() Description {
 	}
 }
 
-func (a *clapHosted) NumParams() int { return len(a.params) }
+func (a *clapHosted) paramList() []clap.ParamInfo {
+	if params := a.params.Load(); params != nil {
+		return *params
+	}
+	return nil
+}
+
+func (a *clapHosted) NumParams() int { return len(a.paramList()) }
+
+// clearPendingLocked drops all queued host values. a.mu must be held.
+func (a *clapHosted) clearPendingLocked() {
+	for index := range a.pendingFlags {
+		a.pendingFlags[index] = false
+	}
+}
 
 func (a *clapHosted) paramInfo(index int) (clap.ParamInfo, bool) {
 	if index < 0 {
 		return clap.ParamInfo{}, false
 	}
-	if index < len(a.params) {
-		return a.params[index], true
+	if params := a.paramList(); index < len(params) {
+		return params[index], true
 	}
 	return a.inst.ParameterInfo(index)
 }
@@ -238,7 +263,8 @@ func (a *clapHosted) ParamValue(index int) float32 {
 		return 0
 	}
 	a.mu.Lock()
-	if value, ok := a.pending[index]; ok {
+	if index < len(a.pendingFlags) && a.pendingFlags[index] {
+		value := a.pendingValues[index]
 		a.mu.Unlock()
 		return value
 	}
@@ -250,18 +276,16 @@ func (a *clapHosted) ParamValue(index int) float32 {
 	return normalizeCLAP(info, value)
 }
 
-func (a *clapHosted) SetParamValue(index int, value float32) {
-	info, ok := a.paramInfo(index)
-	if !ok || info.ReadOnly() {
-		return
-	}
+// clapParameterValue converts a normalized host value to the plain value
+// clap.params expects and the normalized value stored in the pending cache.
+func clapParameterValue(info clap.ParamInfo, value float32) (plain float64, normalized float32) {
 	if value < 0 {
 		value = 0
 	}
 	if value > 1 {
 		value = 1
 	}
-	plain := denormalizeCLAP(info, value)
+	plain = denormalizeCLAP(info, value)
 	if info.Stepped() {
 		plain = float64(int64(plain + 0.5))
 	}
@@ -271,13 +295,59 @@ func (a *clapHosted) SetParamValue(index int, value float32) {
 	if plain > info.Max {
 		plain = info.Max
 	}
+	normalized = value
 	if info.Stepped() && info.Max > info.Min {
-		value = normalizeCLAP(info, plain)
+		normalized = normalizeCLAP(info, plain)
 	}
+	return plain, normalized
+}
+
+func (a *clapHosted) SetParamValue(index int, value float32) {
+	info, ok := a.paramInfo(index)
+	if !ok || info.ReadOnly() {
+		return
+	}
+	plain, normalized := clapParameterValue(info, value)
 	a.mu.Lock()
-	a.pending[index] = value
+	if index < len(a.pendingValues) {
+		a.pendingValues[index] = normalized
+		a.pendingFlags[index] = true
+	}
 	a.mu.Unlock()
 	a.inst.QueueParameter(info.ID, plain)
+}
+
+// ParamWritesAreAudioSafe marks QueueParamValue as a queue-only operation
+// that never calls into clap.params and never uses mainThreadHosted dispatch.
+func (a *clapHosted) ParamWritesAreAudioSafe() {}
+
+// QueueParamValue is the audio-thread parameter write path. It uses only the
+// cached parameter snapshot and hands the value to lib/clap's fixed audio
+// queue; no clap.params callback or main-thread dispatch is involved.
+func (a *clapHosted) QueueParamValue(index int, value float32) {
+	info, ok := a.paramInfoCached(index)
+	if !ok || info.ReadOnly() {
+		return
+	}
+	plain, normalized := clapParameterValue(info, value)
+	a.mu.Lock()
+	if index < len(a.pendingValues) {
+		a.pendingValues[index] = normalized
+		a.pendingFlags[index] = true
+	}
+	a.mu.Unlock()
+	a.inst.QueueParameterValue(info.ID, plain)
+}
+
+func (a *clapHosted) paramInfoCached(index int) (clap.ParamInfo, bool) {
+	if index < 0 {
+		return clap.ParamInfo{}, false
+	}
+	params := a.paramList()
+	if index < len(params) {
+		return params[index], true
+	}
+	return clap.ParamInfo{}, false
 }
 
 func (a *clapHosted) ParamDisplay(index int) string {
@@ -362,7 +432,7 @@ func (a *clapHosted) SetState(data []byte) error {
 	}
 	// The restored state replaces queued host automation and output
 	// parameter changes from before the restore.
-	clear(a.pending)
+	a.clearPendingLocked()
 	a.outputChanges = nil
 	return nil
 }
@@ -403,8 +473,10 @@ func (a *clapHosted) TakeOutputParameterChanges() []ParamChange {
 	if len(a.outputChanges) == 0 {
 		return nil
 	}
-	out := make([]ParamChange, len(a.outputChanges))
-	copy(out, a.outputChanges)
+	// Hand over the internal slice and clear its length. Callers consume it
+	// synchronously after process, before the next block overwrites it, so a
+	// per-block copy is unnecessary (X-06).
+	out := a.outputChanges
 	a.outputChanges = a.outputChanges[:0]
 	return out
 }
@@ -416,7 +488,7 @@ func (a *clapHosted) collectOutputChangesLocked(changes []clap.ParameterChange) 
 		a.outputChanges = a.outputChanges[:0]
 		return
 	}
-	out := make([]ParamChange, 0, len(changes))
+	out := a.outputChanges[:0]
 	for _, change := range changes {
 		index, ok := a.paramIDs[change.ID]
 		if !ok {
@@ -642,10 +714,10 @@ func (a *clapHosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 	})
 	leave()
 	if err == nil {
-		clear(a.pending)
+		a.clearPendingLocked()
 		a.collectOutputChangesLocked(result.ParameterChanges)
 	}
-	return midiEventsFromCLAP(result.Events), err
+	return a.midiEventsFromCLAP(result.Events), err
 }
 
 func (a *clapHosted) ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error) {
@@ -690,18 +762,15 @@ func clapEvents(events []MIDIEvent) []clap.MIDIEvent {
 	return out
 }
 
-func midiEventsFromCLAP(events []clap.MIDIEvent) []MIDIEvent {
-	if len(events) == 0 {
-		return nil
-	}
-	out := make([]MIDIEvent, 0, len(events))
+func (a *clapHosted) midiEventsFromCLAP(events []clap.MIDIEvent) []MIDIEvent {
+	a.midiEventCache = a.midiEventCache[:0]
 	for _, event := range events {
 		if len(event.Data) == 0 {
 			continue
 		}
-		out = append(out, MIDIEvent{Frame: int32(event.Frame), Data: event.Data})
+		a.midiEventCache = append(a.midiEventCache, MIDIEvent{Frame: int32(event.Frame), Data: event.Data})
 	}
-	return out
+	return a.midiEventCache
 }
 
 func (a *clapHosted) HasEditor() bool {
@@ -1034,8 +1103,10 @@ func (a *clapHosted) applyParameterRequestsLocked(requests clap.Requests) bool {
 			// queued automation values stay valid.
 			continue
 		}
-		if index, ok := a.paramIDs[clear.ID]; ok {
-			delete(a.pending, index)
+		a.inst.ClearQueuedParameterValue(clear.ID)
+		if index, ok := a.paramIDs[clear.ID]; ok && index < len(a.pendingFlags) {
+			a.pendingFlags[index] = false
+			a.pendingValues[index] = 0
 		}
 	}
 	if requests.ParameterFlush {
@@ -1053,7 +1124,7 @@ func (a *clapHosted) applyParameterRequestsLocked(requests clap.Requests) bool {
 					a.logger.Printf("cannot flush CLAP parameters: %v", err)
 				}
 			} else {
-				clear(a.pending)
+				a.clearPendingLocked()
 				a.collectOutputChangesLocked(changes)
 			}
 		}

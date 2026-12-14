@@ -435,6 +435,25 @@ func (i *Instance) QueueParameter(id uint32, value float64) {
 	i.core.SetParameterValue(id, value)
 }
 
+// QueueParameterValue queues a plain parameter value for the next process
+// call without consulting the plugin's clap.params callbacks. The caller must
+// use the cached descriptor to validate the ID and convert the value. It is
+// the audio-thread safe counterpart of QueueParameter.
+func (i *Instance) QueueParameterValue(id uint32, value float64) {
+	if i == nil || i.core == nil {
+		return
+	}
+	i.core.QueueParameterValue(id, value)
+}
+
+// ClearQueuedParameterValue removes audio-queued values for one parameter.
+func (i *Instance) ClearQueuedParameterValue(id uint32) {
+	if i == nil || i.core == nil {
+		return
+	}
+	i.core.ClearQueuedParameterValue(id)
+}
+
 // EnterAudioThread marks the calling OS thread as the plugin's audio thread
 // until the returned function is called. It is used by the JACK process
 // callback so that start_processing, stop_processing and process all see the

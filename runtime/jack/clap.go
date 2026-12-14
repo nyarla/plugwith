@@ -31,6 +31,10 @@ const defaultMaxBlock = 8192
 // is no audio thread left to make that call.
 const audioStopTimeout = 500 * time.Millisecond
 
+// errCLAPProcess is the stable prefix for process failures queued from the
+// realtime callback.
+var errCLAPProcess = errors.New("CLAP process failed")
+
 // clapRuntime owns the JACK client and the CLAP plugin instance.
 type clapRuntime struct {
 	inst   *clap.Instance
@@ -54,6 +58,18 @@ type clapRuntime struct {
 	outFloats  [][]float32
 	inDoubles  [][]float64
 	outDoubles [][]float64
+
+	// Channel views and the MIDI conversion scratch are allocated when the
+	// buffers grow, not for every process block (X-06).
+	inFloatViews   [][]float32
+	outFloatViews  [][]float32
+	inDoubleViews  [][]float64
+	outDoubleViews [][]float64
+	midiEventCache []clap.MIDIEvent
+
+	// logs carries messages from the process callback to the service loop
+	// without locking or allocating on the audio thread (X-06).
+	logs rtLog
 
 	// mode selects 32-bit or 64-bit audio for every process call. CLAP
 	// supports 64-bit as an optional per-port format; -double selects it when
@@ -538,7 +554,7 @@ func (r *clapRuntime) process(nframes uint32) int {
 
 	var events []clap.MIDIEvent
 	if r.midiIn != nil {
-		events = clapMIDIEvents(r.midiIn.GetMidiEvents(nframes), frames)
+		events = r.clapMIDIEvents(r.midiIn.GetMidiEvents(nframes), frames)
 	}
 
 	for ch, port := range r.audioIn {
@@ -584,7 +600,7 @@ func (r *clapRuntime) process(nframes uint32) int {
 	}
 	if err != nil {
 		if r.sizeWarning.CompareAndSwap(false, true) {
-			orDiscardLogger(r.logger).Printf("CLAP process failed: %v", err)
+			r.logs.logProcessFailure(errCLAPProcess, err)
 		}
 	} else {
 		r.sizeWarning.Store(false)
@@ -627,35 +643,31 @@ func (r *clapRuntime) process(nframes uint32) int {
 }
 
 func (r *clapRuntime) clapInputs(frames int) [][]float32 {
-	inputs := make([][]float32, len(r.inFloats))
-	for ch := range r.inFloats {
-		inputs[ch] = r.inFloats[ch][:frames]
+	for ch := range r.inFloatViews {
+		r.inFloatViews[ch] = r.inFloats[ch][:frames]
 	}
-	return inputs
+	return r.inFloatViews
 }
 
 func (r *clapRuntime) clapOutputs(frames int) [][]float32 {
-	outputs := make([][]float32, len(r.outFloats))
-	for ch := range r.outFloats {
-		outputs[ch] = r.outFloats[ch][:frames]
+	for ch := range r.outFloatViews {
+		r.outFloatViews[ch] = r.outFloats[ch][:frames]
 	}
-	return outputs
+	return r.outFloatViews
 }
 
 func (r *clapRuntime) clapDoubleInputs(frames int) [][]float64 {
-	inputs := make([][]float64, len(r.inDoubles))
-	for ch := range r.inDoubles {
-		inputs[ch] = r.inDoubles[ch][:frames]
+	for ch := range r.inDoubleViews {
+		r.inDoubleViews[ch] = r.inDoubles[ch][:frames]
 	}
-	return inputs
+	return r.inDoubleViews
 }
 
 func (r *clapRuntime) clapDoubleOutputs(frames int) [][]float64 {
-	outputs := make([][]float64, len(r.outDoubles))
-	for ch := range r.outDoubles {
-		outputs[ch] = r.outDoubles[ch][:frames]
+	for ch := range r.outDoubleViews {
+		r.outDoubleViews[ch] = r.outDoubles[ch][:frames]
 	}
-	return outputs
+	return r.outDoubleViews
 }
 
 func (r *clapRuntime) writeMIDI(event clap.MIDIEvent, frames int) {
@@ -685,6 +697,7 @@ func (r *clapRuntime) sampleRateChanged(sampleRate uint32) int {
 // service runs on the main thread. It answers host callbacks and applies
 // deferred activation changes.
 func (r *clapRuntime) service() {
+	r.logs.drain(r.logger)
 	// GUI toolkits (notably DPF/DGL) drive their UI from clap.timer-support.
 	r.inst.FireTimers()
 
@@ -806,9 +819,33 @@ func (r *clapRuntime) ensureBuffersLocked(frames int) {
 	if r.mode == processModeDouble {
 		r.inDoubles = allocDoubles(r.inChannels, capacity)
 		r.outDoubles = allocDoubles(r.outChannels, capacity)
+		r.inFloatViews = nil
+		r.outFloatViews = nil
+		if cap(r.inDoubleViews) < r.inChannels {
+			r.inDoubleViews = make([][]float64, r.inChannels)
+		} else {
+			r.inDoubleViews = r.inDoubleViews[:r.inChannels]
+		}
+		if cap(r.outDoubleViews) < r.outChannels {
+			r.outDoubleViews = make([][]float64, r.outChannels)
+		} else {
+			r.outDoubleViews = r.outDoubleViews[:r.outChannels]
+		}
 	} else {
 		r.inFloats = allocFloats(r.inChannels, capacity)
 		r.outFloats = allocFloats(r.outChannels, capacity)
+		r.inDoubleViews = nil
+		r.outDoubleViews = nil
+		if cap(r.inFloatViews) < r.inChannels {
+			r.inFloatViews = make([][]float32, r.inChannels)
+		} else {
+			r.inFloatViews = r.inFloatViews[:r.inChannels]
+		}
+		if cap(r.outFloatViews) < r.outChannels {
+			r.outFloatViews = make([][]float32, r.outChannels)
+		} else {
+			r.outFloatViews = r.outFloatViews[:r.outChannels]
+		}
 	}
 	r.capacity = capacity
 }
@@ -824,11 +861,8 @@ func allocFloats(channels, frames int) [][]float32 {
 	return buffers
 }
 
-func clapMIDIEvents(events []*jacklib.MidiData, frames int) []clap.MIDIEvent {
-	if len(events) == 0 {
-		return nil
-	}
-	result := make([]clap.MIDIEvent, 0, len(events))
+func (r *clapRuntime) clapMIDIEvents(events []*jacklib.MidiData, frames int) []clap.MIDIEvent {
+	r.midiEventCache = r.midiEventCache[:0]
 	for _, event := range events {
 		if event == nil || len(event.Buffer) == 0 {
 			continue
@@ -848,9 +882,9 @@ func clapMIDIEvents(events []*jacklib.MidiData, frames int) []clap.MIDIEvent {
 			}
 			data = data[:length]
 		}
-		result = append(result, clap.MIDIEvent{Frame: frame, Data: data})
+		r.midiEventCache = append(r.midiEventCache, clap.MIDIEvent{Frame: frame, Data: data})
 	}
-	return result
+	return r.midiEventCache
 }
 
 func makeCLAPPortPlan(audioIn, audioOut []clap.AudioPort, noteIn, noteOut []clap.NotePort) (portPlan, error) {

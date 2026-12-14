@@ -837,3 +837,60 @@ func TestActivateArgumentsOverrideOpenOptions(t *testing.T) {
 			inst.SampleRate(), inst.MinFrames(), inst.MaxFrames())
 	}
 }
+
+// TestProcessReusesEventScratch pins the X-06 behavior: the event envelope
+// and result slices are reused between process calls instead of being
+// allocated per block.
+func TestProcessReusesEventScratch(t *testing.T) {
+	inst := openFixture(t, "gain", OpenOptions{})
+	activateFixture(t, inst)
+	in := [][]float32{{1, 1, 1, 1}, {1, 1, 1, 1}}
+	out := [][]float32{{0, 0, 0, 0}, {0, 0, 0, 0}}
+	events := []Event{MIDIEvent(0, 0, []byte{0x90, 60, 100})}
+
+	result, err := inst.ProcessFloat(4, in, out, events)
+	if err != nil {
+		t.Fatalf("ProcessFloat: %v", err)
+	}
+	if len(result.Events) == 0 {
+		t.Fatal("ProcessFloat returned no output events")
+	}
+	if cap(inst.queuedEvents) == 0 || cap(inst.resultEvents) == 0 {
+		t.Fatalf("scratch capacities = %d/%d, want both allocated", cap(inst.queuedEvents), cap(inst.resultEvents))
+	}
+	queuedPtr := &inst.queuedEvents[:1][0]
+	resultPtr := &inst.resultEvents[0]
+
+	if _, err := inst.ProcessFloat(4, in, out, events); err != nil {
+		t.Fatalf("second ProcessFloat: %v", err)
+	}
+	if got := &inst.queuedEvents[:1][0]; got != queuedPtr {
+		t.Error("the event queue scratch was reallocated")
+	}
+	if got := &inst.resultEvents[0]; got != resultPtr {
+		t.Error("the result event scratch was reallocated")
+	}
+}
+
+// TestQueueParameterValueDeliversNextProcess covers the audio-thread queue
+// path: it bypasses clap.params validation and is delivered as a
+// CLAP_EVENT_PARAM_VALUE by the next process call.
+func TestQueueParameterValueDeliversNextProcess(t *testing.T) {
+	inst := openFixture(t, "gain", OpenOptions{})
+	activateFixture(t, inst)
+	parameter, ok := inst.Parameter(0)
+	if !ok {
+		t.Fatal("Parameter(0) is missing")
+	}
+	// The gain fixture maps normalized 0.25 to -10 dB.
+	inst.QueueParameterValue(parameter.ID, -10)
+	in := [][]float32{{1, 1}, {1, 1}}
+	out := [][]float32{{0, 0}, {0, 0}}
+	if _, err := inst.ProcessFloat(2, in, out, nil); err != nil {
+		t.Fatalf("ProcessFloat: %v", err)
+	}
+	const gain = float32(0.31622776601683794)
+	if diff := out[0][0] - gain; diff < -1e-4 || diff > 1e-4 {
+		t.Errorf("output after QueueParameterValue = %v, want %v", out[0][0], gain)
+	}
+}

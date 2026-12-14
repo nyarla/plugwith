@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
@@ -54,6 +55,7 @@ type vst2Runtime struct {
 	outChannels int
 	capacity    int
 	frames      int
+	bufferSize  int
 	allocated   bool
 
 	inFloat   vst2.FloatBuffer
@@ -77,6 +79,10 @@ type vst2Runtime struct {
 	doneOnce sync.Once
 
 	sizeWarning atomic.Bool
+
+	// logs carries process-callback messages to the service loop without
+	// locking or allocating on the audio thread (X-06).
+	logs rtLog
 }
 
 func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*vst2Runtime, error) {
@@ -168,6 +174,11 @@ func (r *vst2Runtime) signalDone() {
 	r.doneOnce.Do(func() { close(r.done) })
 }
 
+// service drains messages queued by the process callback on the main thread.
+func (r *vst2Runtime) service() {
+	r.logs.drain(r.logger)
+}
+
 func (r *vst2Runtime) registerPorts() error {
 	for i := 1; i <= r.plan.audioIn; i++ {
 		name := fmt.Sprintf("audio_in_%d", i)
@@ -215,9 +226,10 @@ func (r *vst2Runtime) configureLocked(sampleRate, bufferSize int) {
 	}
 	r.host.SampleRate = signal.Frequency(sampleRate)
 	r.host.BufferSize = bufferSize
+	r.bufferSize = bufferSize
 	r.plugin.SetSampleRate(signal.Frequency(sampleRate))
 	r.plugin.SetBufferSize(bufferSize)
-	r.allocateLocked(bufferSize)
+	r.allocateLocked(vst2RealtimeBufferFrames(bufferSize))
 }
 
 func (r *vst2Runtime) bufferSizeChanged(nframes uint32) int {
@@ -229,9 +241,18 @@ func (r *vst2Runtime) bufferSizeChanged(nframes uint32) int {
 		return 0
 	}
 	r.host.BufferSize = size
+	r.bufferSize = size
 	r.plugin.SetBufferSize(size)
-	r.allocateLocked(size)
+	r.allocateLocked(vst2RealtimeBufferFrames(size))
 	return 0
+}
+
+// vst2RealtimeBufferFrames is the number of frames the VST2 runtime
+// preallocates. Reserving the same default maximum as VST3 and CLAP keeps the
+// common JACK block size allocation-free while still covering the current
+// client buffer size (X-06).
+func vst2RealtimeBufferFrames(bufferSize int) int {
+	return maxInt(bufferSize, defaultMaxBlock)
 }
 
 func (r *vst2Runtime) sampleRateChanged(sampleRate uint32) int {
@@ -305,14 +326,7 @@ func (r *vst2Runtime) process(nframes uint32) int {
 	if frames <= 0 {
 		return 0
 	}
-	if frames > r.capacity {
-		if r.sizeWarning.CompareAndSwap(false, true) {
-			r.logger.Printf("JACK buffer size grew to %d, resizing plugin buffers", frames)
-		}
-		r.host.BufferSize = frames
-		r.plugin.SetBufferSize(frames)
-		r.allocateLocked(frames)
-	}
+	r.updateBufferSizeLocked(frames)
 	r.frames = frames
 	r.updateTransport()
 
@@ -338,6 +352,23 @@ func (r *vst2Runtime) process(nframes uint32) int {
 	r.midiOutBuffer = nil
 	r.frames = 0
 	return 0
+}
+
+// updateBufferSizeLocked tells the plugin about the current JACK block size
+// and grows the preallocated buffers only when the block exceeds them. The
+// common case (512 through 8192 frames) does not allocate (X-06).
+func (r *vst2Runtime) updateBufferSizeLocked(frames int) {
+	if frames != r.bufferSize {
+		r.bufferSize = frames
+		r.host.BufferSize = frames
+		r.plugin.SetBufferSize(frames)
+	}
+	if frames > r.capacity {
+		if r.sizeWarning.CompareAndSwap(false, true) {
+			r.logs.logBufferGrowth(frames)
+		}
+		r.allocateLocked(frames)
+	}
 }
 
 // enterProcessLevel marks the host as processing realtime and returns a
@@ -586,15 +617,23 @@ func runVST2Client(path string, cfg config) error {
 	if editor != nil {
 		editorDone = editor.Done()
 	}
-	select {
-	case <-ctx.Done():
-		logger.Printf("shutting down")
-	case <-r.done:
-		logger.Printf("JACK server shut down")
-	case <-editorDone:
-		logger.Printf("editor closed, shutting down")
+	ticker := time.NewTicker(16 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			logger.Printf("shutting down")
+			return nil
+		case <-r.done:
+			logger.Printf("JACK server shut down")
+			return nil
+		case <-editorDone:
+			logger.Printf("editor closed, shutting down")
+			return nil
+		case <-ticker.C:
+			r.service()
+		}
 	}
-	return nil
 }
 
 // makeVST2PortPlan builds the JACK ports that reflect a VST2 plugin's type

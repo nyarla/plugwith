@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -47,8 +48,10 @@ type vst3Hosted struct {
 	editorOpen bool
 	lastRunErr string
 
-	paramIndexes  map[uint32]int
-	outputChanges []ParamChange
+	paramIndexes   map[uint32]int
+	parameters     atomic.Pointer[[]vst3host.Parameter]
+	outputChanges  []ParamChange
+	midiEventCache []MIDIEvent
 
 	// fatalErr records a failed reactivation. The plugin is inactive from
 	// then on and the adapter keeps reporting the error instead of
@@ -116,9 +119,10 @@ func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error)
 	if width, height, ok := inst.ViewSize(); ok {
 		a.width, a.height = width, height
 	}
-	// Build the stable-ID to wrapper-index map on the main thread so the
-	// first process call that emits automation does not have to query every
-	// parameter on the audio thread.
+	// Cache the parameter descriptors on the main thread. The audio thread
+	// uses them for parameter writes and automation mapping without entering
+	// the controller (X-31).
+	a.rebuildParametersLocked()
 	a.buildParamIndexesLocked()
 	a.buildProgramCacheLocked()
 	return a, nil
@@ -150,11 +154,29 @@ func (a *vst3Hosted) NumParams() int {
 	if len(a.info.Parameters) > 0 {
 		return len(a.info.Parameters)
 	}
+	if parameters := a.parameters.Load(); parameters != nil {
+		return len(*parameters)
+	}
+	return 0
+}
+
+// rebuildParametersLocked re-reads the controller parameter list. It must run
+// on the plugin main thread.
+func (a *vst3Hosted) rebuildParametersLocked() {
 	count := a.inst.ParameterCount()
+	if count < 0 {
+		count = 0
+	}
 	if count > 4096 {
 		count = 4096
 	}
-	return count
+	parameters := make([]vst3host.Parameter, 0, count)
+	for index := 0; index < count; index++ {
+		if parameter, ok := a.inst.Parameter(index); ok {
+			parameters = append(parameters, parameter)
+		}
+	}
+	a.parameters.Store(&parameters)
 }
 
 // parameterMeta returns the cached descriptor for a parameter. The wrapper
@@ -167,7 +189,10 @@ func (a *vst3Hosted) parameterMeta(index int) (vst3host.Parameter, bool) {
 	if index < len(a.info.Parameters) {
 		return a.info.Parameters[index], true
 	}
-	return a.inst.Parameter(index)
+	if parameters := a.parameters.Load(); parameters != nil && index < len(*parameters) {
+		return (*parameters)[index], true
+	}
+	return vst3host.Parameter{}, false
 }
 
 func (a *vst3Hosted) ParamInfo(index int) ParamInfo {
@@ -373,8 +398,11 @@ func (a *vst3Hosted) SetState(data []byte) error {
 		return err
 	}
 	// The restored state replaces any automation that was queued for the
-	// next process call.
+	// next process call. A controller state may also restore a different
+	// parameter list.
 	a.outputChanges = nil
+	a.rebuildParametersLocked()
+	a.buildParamIndexesLocked()
 	return nil
 }
 
@@ -420,8 +448,10 @@ func (a *vst3Hosted) TakeOutputParameterChanges() []ParamChange {
 	if len(a.outputChanges) == 0 {
 		return nil
 	}
-	out := make([]ParamChange, len(a.outputChanges))
-	copy(out, a.outputChanges)
+	// Hand over the internal slice and clear its length. Callers consume it
+	// synchronously after process, before the next block overwrites it, so a
+	// per-block copy is unnecessary (X-06).
+	out := a.outputChanges
 	a.outputChanges = a.outputChanges[:0]
 	return out
 }
@@ -434,7 +464,7 @@ func (a *vst3Hosted) collectOutputChangesLocked() {
 		a.outputChanges = a.outputChanges[:0]
 		return
 	}
-	out := make([]ParamChange, 0, len(changes))
+	out := a.outputChanges[:0]
 	for _, change := range changes {
 		value := change.Value
 		if value < 0 {
@@ -594,7 +624,7 @@ func (a *vst3Hosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 	if !a.doubleMode {
 		out, err := a.inst.ProcessFloat(frames, inputs, outputs, vst3Events(events))
 		a.collectOutputChangesLocked()
-		return midiEvents(out), err
+		return a.midiEvents(out), err
 	}
 
 	doubleIn := make([][]float64, len(inputs))
@@ -615,7 +645,7 @@ func (a *vst3Hosted) ProcessFloat(frames int, inputs, outputs [][]float32, event
 			outputs[ch][i] = float32(doubleOut[ch][i])
 		}
 	}
-	return midiEvents(out), err
+	return a.midiEvents(out), err
 }
 
 func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error) {
@@ -634,7 +664,7 @@ func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, even
 	if a.doubleMode {
 		out, err := a.inst.ProcessDouble(frames, inputs, outputs, vst3Events(events))
 		a.collectOutputChangesLocked()
-		return midiEvents(out), err
+		return a.midiEvents(out), err
 	}
 
 	floatIn := make([][]float32, len(inputs))
@@ -655,7 +685,7 @@ func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, even
 			outputs[ch][i] = float64(floatOut[ch][i])
 		}
 	}
-	return midiEvents(out), err
+	return a.midiEvents(out), err
 }
 
 func vst3Events(events []MIDIEvent) []vst3host.MIDIEvent {
@@ -676,18 +706,15 @@ func vst3Events(events []MIDIEvent) []vst3host.MIDIEvent {
 	return out
 }
 
-func midiEvents(events []vst3host.MIDIEvent) []MIDIEvent {
-	if len(events) == 0 {
-		return nil
-	}
-	out := make([]MIDIEvent, 0, len(events))
+func (a *vst3Hosted) midiEvents(events []vst3host.MIDIEvent) []MIDIEvent {
+	a.midiEventCache = a.midiEventCache[:0]
 	for _, event := range events {
 		if len(event.Data) == 0 {
 			continue
 		}
-		out = append(out, MIDIEvent{Frame: int32(event.Frame), Data: event.Data})
+		a.midiEventCache = append(a.midiEventCache, MIDIEvent{Frame: int32(event.Frame), Data: event.Data})
 	}
-	return out
+	return a.midiEventCache
 }
 
 func (a *vst3Hosted) ParamDisplayAt(index int, value float32) string {
@@ -849,6 +876,7 @@ func (a *vst3Hosted) handleRestartFlagsLocked() bool {
 		}
 	}
 	if paramsChanged || infoRefresh {
+		a.rebuildParametersLocked()
 		a.buildParamIndexesLocked()
 		a.buildProgramCacheLocked()
 	}

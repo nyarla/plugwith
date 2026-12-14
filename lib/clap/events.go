@@ -314,10 +314,12 @@ func (l *eventList) pushAll(events []Event, offset uint32) error {
 	if len(events) == 0 {
 		return nil
 	}
-	sorted := append([]Event(nil), events...)
-	sort.SliceStable(sorted, func(a, b int) bool { return sorted[a].Time < sorted[b].Time })
+	// Process builds the event list in a reusable scratch slice, so sorting
+	// in place avoids a copy on every block (X-06). The unsorted order is not
+	// part of the caller's contract.
+	sort.SliceStable(events, func(a, b int) bool { return events[a].Time < events[b].Time })
 	var firstErr error
-	for _, event := range sorted {
+	for _, event := range events {
 		event.Time += offset
 		if !l.push(event) && firstErr == nil {
 			firstErr = fmt.Errorf("clap: cannot queue %s", event)
@@ -334,7 +336,16 @@ func (l *eventList) events(offset uint32) []Event {
 	if count == 0 {
 		return nil
 	}
-	events := make([]Event, 0, count)
+	return l.appendEvents(make([]Event, 0, count), offset)
+}
+
+// appendEvents appends the output events to dst. Process calls it with a
+// reusable scratch slice so a normal block only copies the event payloads.
+func (l *eventList) appendEvents(events []Event, offset uint32) []Event {
+	if l.ptr == nil {
+		return events
+	}
+	count := l.size()
 	for index := 0; index < count; index++ {
 		var info C.pwclap_event_info
 		if C.pwclap_event_list_get_info(l.ptr, C.uint32_t(index), &info) == 0 {

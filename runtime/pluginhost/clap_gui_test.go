@@ -706,3 +706,45 @@ func TestCLAPHostedEditorIdleResizeReentry(t *testing.T) {
 		t.Fatal("the SizeWindow callback did not re-enter the host")
 	}
 }
+
+// TestCLAPQueueParamValueDoesNotEnterParams verifies the audio-thread write
+// path: it must not call clap.params.count/get_info/get_value (X-31, B4).
+func TestCLAPQueueParamValueDoesNotEnterParams(t *testing.T) {
+	fixture := buildTracedCLAPFixture(t)
+	tracePath := filepath.Join(t.TempDir(), "clap-param-trace")
+	t.Setenv("PWCLAP_THREAD_TRACE", tracePath)
+
+	host, err := openCLAPHosted(fixture, "", OpenOptions{
+		SampleRate: 48000,
+		BlockSize:  64,
+		Logger:     discardLogger(),
+	})
+	if err != nil {
+		t.Fatalf("openCLAPHosted: %v", err)
+	}
+	defer host.Close()
+	callOffMain(t, host.Resume)
+	callOffMain(t, func() error {
+		host.SetParamValue(0, 0.25)
+		return nil
+	})
+	callOffMain(t, func() error {
+		inputs := [][]float32{make([]float32, 64), make([]float32, 64)}
+		outputs := [][]float32{make([]float32, 64), make([]float32, 64)}
+		_, err := host.ProcessFloat(64, inputs, outputs, nil)
+		return err
+	})
+
+	before := len(readPluginThreadTrace(t, tracePath, true))
+	callOffMain(t, func() error {
+		host.SetParamValue(0, 0.5)
+		return nil
+	})
+	after := readPluginThreadTrace(t, tracePath, true)
+	for _, event := range after[before:] {
+		switch event.Event {
+		case "params_count", "params_get_info", "params_get_value":
+			t.Errorf("SetParamValue on the non-main path entered clap.params: %+v", event)
+		}
+	}
+}

@@ -61,6 +61,21 @@ type Plugin struct {
 	category int32
 	inputs   int
 	outputs  int
+	// numParams is the cached inner parameter count. The host may query
+	// parameters from its audio thread, so the process and dispatch paths
+	// read this field instead of crossing the pluginhost main-thread
+	// dispatch (X-31). writeEffect refreshes it on the main thread.
+	numParams   int
+	paramsKnown bool
+	// MIDI capabilities and tail are cached with the AEffect fields so the
+	// process path and effGetTailSize do not dispatch to the main thread
+	// (X-31).
+	canReceiveMIDI bool
+	canSendMIDI    bool
+	midiKnown      bool
+	tailSamples    int
+	tailKnown      bool
+	tailLoaded     bool
 
 	pendingEvents []MIDIEvent
 
@@ -169,8 +184,15 @@ func (p *Plugin) writeEffect() {
 	if p.effect == nil {
 		return
 	}
+	p.numParams = maxInt(0, p.host.NumParams())
+	p.paramsKnown = true
+	p.canReceiveMIDI = p.host.CanReceiveMIDI()
+	p.canSendMIDI = p.host.CanSendMIDI()
+	p.midiKnown = true
+	p.tailSamples, p.tailKnown = p.host.Tail()
+	p.tailLoaded = true
 	p.effect.numPrograms = C.int32_t(maxInt(0, p.host.NumPrograms()))
-	p.effect.numParams = C.int32_t(maxInt(0, p.host.NumParams()))
+	p.effect.numParams = C.int32_t(p.numParams)
 	p.effect.numInputs = C.int32_t(p.inputs)
 	p.effect.numOutputs = C.int32_t(p.outputs)
 	latency, ok := p.host.Latency()
@@ -217,6 +239,38 @@ func (p *Plugin) reportError(format string, args ...any) {
 		p.errorCount = 0
 	}
 	p.logger.Printf("%s", message)
+}
+
+// midiCapabilitiesLocked returns the cached MIDI capability flags. p.mu must
+// be held.
+func (p *Plugin) midiCapabilitiesLocked() (receive, send bool) {
+	if !p.midiKnown {
+		p.canReceiveMIDI = p.host.CanReceiveMIDI()
+		p.canSendMIDI = p.host.CanSendMIDI()
+		p.midiKnown = true
+	}
+	return p.canReceiveMIDI, p.canSendMIDI
+}
+
+// tailLocked returns the cached tail. An unknown tail is cached as unknown so
+// effGetTailSize does not dispatch again. p.mu must be held.
+func (p *Plugin) tailLocked() (int, bool) {
+	if !p.tailLoaded {
+		p.tailSamples, p.tailKnown = p.host.Tail()
+		p.tailLoaded = true
+	}
+	return p.tailSamples, p.tailKnown
+}
+
+// paramCountLocked returns the cached parameter count. Tests and wrappers
+// that assign a Hosted directly may not have called writeEffect yet, so the
+// first read populates the cache. p.mu must be held.
+func (p *Plugin) paramCountLocked() int {
+	if !p.paramsKnown {
+		p.numParams = maxInt(0, p.host.NumParams())
+		p.paramsKnown = true
+	}
+	return p.numParams
 }
 
 func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, opt float32) int64 {
@@ -293,8 +347,10 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 		p.pendingEvents = parseEvents(ptr)
 		return 0
 	case opCanBeAutomated:
-		if index >= 0 && int(index) < p.host.NumParams() && p.host.CanAutomate(int(index)) {
-			return 1
+		if index >= 0 && int(index) < p.paramCountLocked() {
+			if p.host.ParamInfo(int(index)).Automatable {
+				return 1
+			}
 		}
 		return 0
 	case opString2Parameter:
@@ -327,7 +383,7 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 	case opCanDo:
 		return p.canDo(readCString(ptr, 128))
 	case opGetTailSize:
-		if samples, ok := p.host.Tail(); ok {
+		if samples, ok := p.tailLocked(); ok {
 			if samples < 0 {
 				// VST2 has no infinite-tail value. Report "unknown" rather
 				// than letting a negative int leak into the host.
@@ -346,7 +402,7 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 		p.writeEffect()
 		return 0
 	case opGetParameterProperties:
-		if index < 0 || int(index) >= p.host.NumParams() {
+		if index < 0 || int(index) >= p.paramCountLocked() {
 			return 0
 		}
 		fillParameterProperties(p.host.ParamInfo(int(index)), ptr)
@@ -354,12 +410,12 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 	case opGetVstVersion:
 		return 2400
 	case opGetNumMidiInputChannels:
-		if p.host.CanReceiveMIDI() {
+		if receive, _ := p.midiCapabilitiesLocked(); receive {
 			return 1
 		}
 		return 0
 	case opGetNumMidiOutputChannels:
-		if p.host.CanSendMIDI() {
+		if _, send := p.midiCapabilitiesLocked(); send {
 			return 1
 		}
 		return 0
@@ -369,7 +425,7 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 }
 
 func (p *Plugin) paramString(index int32, get func(int) string) string {
-	if index < 0 || int(index) >= p.host.NumParams() {
+	if index < 0 || int(index) >= p.paramCountLocked() {
 		return ""
 	}
 	return get(int(index))
@@ -402,11 +458,11 @@ func (p *Plugin) pinProperties(ptr unsafe.Pointer, index int32, input bool) int6
 func (p *Plugin) canDo(name string) int64 {
 	switch name {
 	case "sendVstEvents", "sendVstMidiEvent", "sendVstMidiEventFlagIsRealtime":
-		if p.host.CanSendMIDI() {
+		if _, send := p.midiCapabilitiesLocked(); send {
 			return 1
 		}
 	case "receiveVstEvents", "receiveVstMidiEvent":
-		if p.host.CanReceiveMIDI() {
+		if receive, _ := p.midiCapabilitiesLocked(); receive {
 			return 1
 		}
 	case "receiveVstTimeInfo":
@@ -545,7 +601,7 @@ func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
 		p.reportError("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
 		state.InnerChunk = nil
 	}
-	count := p.host.NumParams()
+	count := p.paramCountLocked()
 	if count > maxStateParams {
 		count = maxStateParams
 	}
@@ -644,7 +700,7 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 func (p *Plugin) setParam(index int32, value float32) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || index < 0 || int(index) >= p.host.NumParams() {
+	if p.closed || index < 0 || int(index) >= p.paramCountLocked() {
 		return
 	}
 	if value < 0 {
@@ -659,7 +715,7 @@ func (p *Plugin) setParam(index int32, value float32) {
 func (p *Plugin) getParam(index int32) float32 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || index < 0 || int(index) >= p.host.NumParams() {
+	if p.closed || index < 0 || int(index) >= p.paramCountLocked() {
 		return 0
 	}
 	return p.host.ParamValue(int(index))
@@ -810,7 +866,7 @@ func (p *Plugin) updateTimeInfo() {
 // through the audioMaster callback instead, so they return no changes here.
 func (p *Plugin) flushOutputParameterChanges() {
 	for _, change := range p.host.TakeOutputParameterChanges() {
-		if change.Index < 0 || change.Index >= p.host.NumParams() {
+		if change.Index < 0 || change.Index >= p.paramCountLocked() {
 			continue
 		}
 		value := change.Value
@@ -825,7 +881,10 @@ func (p *Plugin) flushOutputParameterChanges() {
 }
 
 func (p *Plugin) sendEvents(events []MIDIEvent) {
-	if len(events) == 0 || p.master == 0 || !p.host.CanSendMIDI() {
+	if len(events) == 0 || p.master == 0 {
+		return
+	}
+	if _, send := p.midiCapabilitiesLocked(); !send {
 		return
 	}
 	vstEvents := make([]vst2.Event, 0, len(events))

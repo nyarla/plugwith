@@ -111,19 +111,20 @@ func TestVST3AudioInputPortNames(t *testing.T) {
 }
 
 func TestVST3EventSlice(t *testing.T) {
+	runtime := &vst3Runtime{}
 	events := []vst3host.MIDIEvent{
 		{Frame: 0, Data: []byte{0x90, 60, 100}},
 		{Frame: 4, Data: []byte{0x80, 60, 0}},
 		{Frame: 8, Data: []byte{0x90, 62, 90}},
 	}
-	got := vst3EventSlice(events, 4, 4)
+	got := runtime.vst3EventSlice(events, 4, 4)
 	if len(got) != 1 {
 		t.Fatalf("vst3EventSlice returned %d events, want 1", len(got))
 	}
 	if got[0].Frame != 0 || got[0].Data[1] != 60 {
 		t.Errorf("vst3EventSlice = %+v", got[0])
 	}
-	if got := vst3EventSlice(events, 8, 4); len(got) != 1 || got[0].Frame != 0 {
+	if got := runtime.vst3EventSlice(events, 8, 4); len(got) != 1 || got[0].Frame != 0 {
 		t.Errorf("second slice = %+v", got)
 	}
 }

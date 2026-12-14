@@ -120,9 +120,15 @@ type Hosted interface {
 	// factory was queried.
 	SetCallbacks(Callbacks)
 
+	// NumParams, ParamInfo and ParamValue are also called from the audio
+	// thread. Implementations must answer from cached data there; the
+	// pluginhost dispatcher builds that cache when the plugin is opened.
 	NumParams() int
 	ParamInfo(index int) ParamInfo
 	ParamValue(index int) float32
+	// SetParamValue may be called from the audio thread. The pluginhost
+	// dispatcher answers it with a deferred write to the shared main thread;
+	// implementations do not need to be audio-thread safe themselves.
 	SetParamValue(index int, value float32)
 	ParamDisplay(index int) string
 	ParamDisplayAt(index int, value float32) string
@@ -174,7 +180,9 @@ type Hosted interface {
 
 	// TakeOutputParameterChanges returns and clears the parameter automation
 	// emitted by the most recent process call. It is called from the audio
-	// thread and must not block on the main thread.
+	// thread and must not block on the main thread. The returned slice is
+	// only valid until the next process call; callers must consume it before
+	// then.
 	TakeOutputParameterChanges() []ParamChange
 
 	SupportsDouble() bool

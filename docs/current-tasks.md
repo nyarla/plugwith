@@ -87,7 +87,7 @@
 | ラッパーの state | VST2 chunk + パラメータ | 内部 VST3 の component / controller state + パラメータ | 内部 CLAP の state + パラメータ | 内部 state を丸ごと保存・復元する |
 | モジュール保持 | `KeepLoaded`（JACK / ラッパーは保持） | 終了まで保持 | `KeepModuleLoaded` / `KeepLoaded`（JACK / ラッパーは保持） | 共通オプションにする |
 
-今回の更新で X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
+今回の更新で X-06、X-31、X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
 
 ### 1.4 重要な制約
 
@@ -113,14 +113,15 @@
 
 #### 音声処理・リアルタイム性
 
-- JACK のリアルタイムスレッド内で、MIDI 変換、イベントリスト構築、バッファ拡張時の再確保、ログ出力など Go の割り当てやロックが発生する。
-- 通常のバッファサイズでは動作するが、厳密なリアルタイム性（割り当て禁止、ロック禁止、優先度制御）は保証しない。
+- JACK の process 経路は、activate 時の最大ブロック事前確保（VST2 / VST3 / CLAP）、チャネルビュー・MIDI 変換用 scratch の再利用、`lib/vst3` のチャネルポインタ配列の事前確保、lock-free なログリング（`runtime/jack/rtlog.go`）を使う（X-06）。
+- MIDI イベント payload、lib/clap のイベント envelope、ラッパー側の一部変換バッファなど、ブロックごとに残る割り当てはある。通常のバッファサイズでは動作するが、厳密なリアルタイム性（割り当て禁止、ロック禁止、優先度制御）は保証しない。
 - VST3 / CLAP は activate 時の最大ブロックを最低 8192 フレームとし、JACK のバッファがそれを超える場合は 1 サイクルを複数の `process` に分割する。分割処理は 1 回の `process` と同じ結果になる保証はない。
 - VST2 は JACK のバッファが大きくなったとき、process callback 内でプラグインのバッファを再確保する。
 - VST3 の activate / deactivate と CLAP の停止待ちはメインスレッドとオーディオスレッドの同期を伴う。CLAP の停止待ちは最大 500ms。500ms 以内に process callback が来ない場合は、audio thread として印を付けたホスト側の専用スレッドで `stop_processing` を実行してから deactivate する。
 - 再 activate に失敗した場合は致命的状態として扱う。JACK は旧サンプルレートへの復帰を 1 回試し、復帰できなければクライアントをエラー終了する。ラッパーは旧設定への復帰を試し、失敗したら `Resume` と `Process` がエラーを返し続ける（再ロードまで復帰しない）。
 - JACK のポート構成はプラグインの宣言に依存する。VST2 はカテゴリとフラグ、VST3 は audio bus / event bus、CLAP は audio-ports / note-ports を使う。音声 bus も event bus も持たないプラグインは起動エラーになる。複数の audio bus は JACK のチャンネル数へ合算して平坦化する。VST3 の aux audio 入力は `sidechain_in_*` として区別する。
-- `mainThreadHosted` はオーディオ処理以外の `Hosted` 呼び出しをメインスレッドへ送る。`ProcessFloat` / `ProcessDouble`、`SetTimeInfo`、`TakeOutputParameterChanges` はオーディオスレッドに残すが、パラメータ参照や `NumParams` はメインスレッド待ちになり得る（X-31）。
+- `mainThreadHosted` はオーディオ処理以外の `Hosted` 呼び出しをメインスレッドへ送る。`ProcessFloat` / `ProcessDouble`、`SetTimeInfo`、`TakeOutputParameterChanges` はオーディオスレッドに残す。パラメータ一覧・名前・値・automation 可否・MIDI / tail 能力は open 時のキャッシュから返し、オーディオスレッドから実行器を待たない（X-31）。state / editor / activate は引き続きメインスレッド必須。
+- 非メインスレッドからの `SetParamValue` は、CLAP は固定長の音声キュー、VST3 / 内部 VST2 は実行器の固定長 deferred ring に積む。どちらも呼び出し元を待たせない。
 
 #### スレッドモデル
 
@@ -214,6 +215,9 @@
 | VST3 ラッパーのパラメータ / プログラム | 4096 件 | `runtime/vst3plugin/bridge.go` |
 | VST3 ラッパーの編集キュー（automation / control 各） | 4096 件 | `runtime/vst3plugin/edits.go` |
 | VST2 ラッパーの `effGetParamName` / `Display` / `Label` | 8 バイトで切り詰め | `runtime/vst2plugin/vst2defs.go` |
+| JACK の RT ログリング | 64 件、1 件 256 バイト | `runtime/jack/rtlog.go` |
+| `mainThreadHosted` のパラメータキャッシュ / deferred ring | 4096 件 | `runtime/pluginhost/mainthread.go` |
+| CLAP の音声スレッド用パラメータリング | 4096 件 | `lib/clap/instance.go` |
 
 ## 2. 次に取り組むべきタスク（推奨順）
 
@@ -244,9 +248,9 @@
 
 ### P3: リアルタイム性・GUI
 
-7. **X-06 / X-31（RT スレッド）**
-    - JACK の process 内の割り当て・ロック・ログ、`mainThreadHosted` のメインスレッド待ちを削減する。
-    - 完了条件: activate 時の事前確保、lock-free なログキュー、オーディオスレッドから呼ばれる `Hosted` メソッドのキャッシュ化。
+7. **X-06 / X-31（RT スレッド）— 完了**
+    - JACK の process 内の割り当て・ロック・ログ、`mainThreadHosted` のメインスレッド待ちを削減した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-14_x-06-x-31-rt-threads.md` を参照する。
+    - 完了条件: activate 時の事前確保、lock-free なログキュー、オーディオスレッドから呼ばれる `Hosted` メソッドのキャッシュ化を実装した。
 8. **X-08 / X-19 / X-20 / CL-07 / CL-08 / X-26**
     - X11 の恒久エラー、ラッパー内 XEmbed、エディタなしの main-thread サービス、CLAP の parameter unit、`-gui` 事前チェック、`HasEditor` の意味を揃える。
     - 完了条件: `PollForEvent` エラーで終了、`EMBEDDED_NOTIFY` / map / focus、エディタなしでも `OnMainThread` / timer / request を処理、`HasEditor` と実際の view 可否を一致させる。
@@ -271,7 +275,7 @@
 - [x] **X-03** `scan` を VST2 / VST3 / CLAP の混在に対応した。ディレクトリの再帰探索で `.so` / `.vst3` バンドル / `.clap` を見つけ、明示パスは拡張子に関係なく調べる。`.vst3` バンドルは 1 件として扱い、内部の `.so` を二重に列挙しない。
 - [x] **X-04** `runInfo` / `runScan` の空行、失敗件数、JSON 形状、不明 format、`-short` を修正した。JSON は常に配列で、失敗件数の分母は入力パス数（bundled CLAP の info 数ではない）。`-short` は text / JSON の両方で詳細リストを省略する。
 - [x] **X-05** 存在しないパスを `ScanWarning` として報告し、残りのディレクトリ / 明示パスの走査を継続するようにした。
-- [ ] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。
+- [x] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。activate 時の事前確保、view / MIDI scratch の再利用、`lib/vst3` のチャネルポインタ事前確保、lock-free ログリングを実装した。イベント payload など一部のブロック割り当ては残る。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を VST2 / VST3 / CLAP に配線する。JACK の `jack_transport_query` を VST2 `TimeInfo` / VST3 `ProcessContext` / CLAP transport へ変換し、出力ポートへ latency を設定する。
 - [ ] **X-08** X11 の `PollForEvent` が恒久的にエラーを返した場合に無限ループせず、エディタを終了する。
 - [ ] **X-09** `Hosted` 抽象の形式固有フィールドを整理し、JACK / ラッパーの共通処理を集約する。
@@ -294,7 +298,7 @@
 - [x] **X-28** ラッパーの環境変数取得を `os.Getenv` と libc `getenv` で統一する。
 - [x] **X-29** 非 Linux の `Preflight` と `Open` の対応判定を一致させる。
 - [x] **X-30** CLAP GUI の外側ホストコールバックを `clapHosted.mu` の外で呼ぶ。`OpenEditor` / `EditorIdle` の `SizeWindow` をロック解放後に実行し、`TryLock` で再入を検出する回帰テストを追加した。
-- [ ] **X-31** オーディオスレッドから `mainThreadHosted` のディスパッチを呼ばない、または待ち時間をなくす（新規）。
+- [x] **X-31** オーディオスレッドから `mainThreadHosted` のディスパッチを呼ばない、または待ち時間をなくす（新規）。パラメータ・MIDI / tail 能力をキャッシュし、`SetParamValue` は CLAP の固定長音声キューまたは実行器の deferred ring に積む。state / editor / activate だけをメインスレッドへ送る。
 - [ ] **X-32** 親プロセスの SIGINT / SIGTERM で probe 子プロセスを残さない（新規）。
 - [x] **X-33** `lib/vst3.SetState` が失敗時にも保留オートメーションを破棄する。`SetState` の冒頭で `defer ClearPendingParameters()` を実行し、half setter は保留を消さない契約を維持する。
 - [ ] **X-25** 形式非依存の `Kind` から VST2 カテゴリへの変換で、不明を Effect ではなく Unknown にする。
@@ -309,7 +313,7 @@
 - [x] **V2-03** `AEffect` ミラーのレイアウトを起動時に検証する。`lib/vst2/effect.go` の `EffectAvailable` / `EffectHeader` が C 側と照合する（32 ビット実機は未検証）。
 - [x] **V2-04** 上流の `Plugin.Close` リークと `effEditTop` の数値依存を解消する。`lib/vst2` がコールバックを正しいキーで解除し、`PlugEditTop` を公開する。
 - [x] **V2-05** JACK の VST2 process callback の前後で `ProcessLevel` を realtime / user に切り替える。
-- [x] **V2-06** VST2 エディタと audio thread の同時呼び出しを直列化する。`lib/vst2.Plugin` の `Dispatch` と `ProcessFloat` / `ProcessDouble` は同じ mutex を共有する（GUI が audio を待たせる副作用は X-06）。
+- [x] **V2-06** VST2 エディタと audio thread の同時呼び出しを直列化する。`lib/vst2.Plugin` の `Dispatch` と `ProcessFloat` / `ProcessDouble` は同じ mutex を共有する（GUI が audio を待たせる副作用は X-06 の範囲。主な process 割り当ては X-06 で削減済み）。
 - [x] **V2-13** VST2 の latency / tail を `Info` とラッパーへ公開する。`format/vst2.Info` に `LatencySamples` / `TailSamples` を追加し、負値は 0、`effGetTailSize == 1` は無限テールとして正規化する。
 - [x] **X-12** パス正規化と state の `Config.Plugin` の絶対化を統一する。
 - [x] **X-13** VST2 の `VersionNumber` / `UniqueIDFor` とラッパーの ID 生成を修正する。
@@ -329,12 +333,12 @@
 #### 3.2.3 JACK クライアント
 
 - [x] **V2-05** `ProcessLevel` を process callback の前後で realtime / user に切り替える。
-- [ ] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。
+- [x] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。activate 時の事前確保、view / MIDI scratch の再利用、`lib/vst3` のチャネルポインタ事前確保、lock-free ログリングを実装した。イベント payload など一部のブロック割り当ては残る。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
 - [ ] **X-08** X11 エラー時の無限ループを修正する。
 - [x] **X-01** JACK の形式判定を `format.Detect` に統一する。
 - [x] **V2-13** `Host.TimeInfo` と latency / tail を JACK のポート遅延へ反映する。
-- [x] **V2-06** エディタと audio の Plugin 呼び出しは `lib/vst2` の mutex で直列化される（リアルタイム性の副作用は X-06）。
+- [x] **V2-06** エディタと audio の Plugin 呼び出しは `lib/vst2` の mutex で直列化される（リアルタイム性の副作用は X-06 の範囲。主な process 割り当ては X-06 で削減済み）。
 
 #### 3.2.4 VST2 ラッパー（`plugwith-vst2`）
 
@@ -406,7 +410,7 @@
 - [ ] **V3-07** output parameter changes を JACK のパラメータ / ホスト通知へ反映する。JACK クライアントはパラメータホストを持たないため、現状は通知先がない。
 - [x] **V3-08** JACK transport を `lib/vst3.ProcessContext` へ変換する。
 - [x] **V3-11** `restartComponent` のフラグを種類別に処理し、`RefreshInfo` を呼ぶ。
-- [ ] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。
+- [x] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。activate 時の事前確保、view / MIDI scratch の再利用、`lib/vst3` のチャネルポインタ事前確保、lock-free ログリングを実装した。イベント payload など一部のブロック割り当ては残る。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
 - [ ] **X-08** X11 エラー時の無限ループを修正する。
 - [x] **X-12** モジュールパスの正規化を修正する。
@@ -494,7 +498,7 @@
 - [x] **CL-13** JACK transport を `lib/clap.ProcessContext` へ変換する。
 - [x] **CL-14** float64 処理を JACK から選択できるようにする。`-double` で CLAP の 64-bit 処理を選べる。
 - [x] **CL-15** parameter rescan / state dirty / latency / tail / port rescan を処理する。
-- [ ] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。
+- [x] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。activate 時の事前確保、view / MIDI scratch の再利用、`lib/vst3` のチャネルポインタ事前確保、lock-free ログリングを実装した。イベント payload など一部のブロック割り当ては残る。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
 - [ ] **X-08** X11 エラー時の無限ループを修正する。
 - [x] **X-12** パス正規化を修正する。
@@ -784,7 +788,7 @@
   - `mainThreadHosted` が `Describe`、パラメータ、state、sample rate / block size、activate / deactivate、GUI、idle、`Close` を実行器へディスパッチする。`ProcessFloat` / `ProcessDouble`、`SetTimeInfo`、`TakeOutputParameterChanges` はオーディオスレッドに残す。
   - `openCLAPHosted` / `openVST3Hosted` は `clap.Open` / `vst3host.Open` 自体をメインスレッドで実行する。実行器はプロセス共有なので、複数インスタンス、factory probe の template、VST3 / CLAP 混在でも同じメインスレッドを見る。
   - `mainthread_test.go` / `mainthread_dispatch_test.go` / `mainthread_native_test.go` / 両ラッパーの c-shared 結合テストで、ライフサイクルが同一 OS スレッドで動くことを確認した。
-- 残る制約: 外側ホストのメインスレッドとは別スレッドである。RT 経路の待ち合わせは X-31。
+- 残る制約: 外側ホストのメインスレッドとは別スレッドである。RT 経路のパラメータ待ち合わせは X-31 で解消した（state / editor / activate はメインスレッド必須）。
 
 ### X-21 VST2 dispatch / VST3 Go export に panic recover がない（High・解決済み）
 
@@ -1034,11 +1038,15 @@
 
 ### 5.1 横断
 
-#### X-06 リアルタイムスレッド内の割り当て・ロック・ログが広範囲に残る（Medium）
+#### X-06 リアルタイムスレッド内の割り当て・ロック・ログが広範囲に残る（Medium・解決済み）
 
-- 根拠: `runtime/jack/vst2.go` の `process` はバッファ拡張時に audio thread で確保する。`runtime/jack/clap.go` の `clapInputs` / `clapOutputs` は毎ブロック `[][]float32` を割り当てる。`runtime/jack/vst3.go` の `processBlock` も毎ブロックスライスを割り当てる。`lib/vst3` の `ProcessFloat` / `ProcessDouble` は毎ブロック `C.malloc` する。`lib/clap` の process は入力イベントのコピー・ソート・出力スライスを毎ブロック割り当てる。JACK の各 runtime は audio thread からログ出力する。
-- 影響: GC スパイク、ロック競合、ページフォールトによる xrun。
-- 対応案: activate 時にバッファ・イベント領域を事前確保して再利用する。ログは lock-free なリングバッファに積み、メインスレッドで出力する。JACK の buffer size callback も事前最大サイズ確保へ寄せる。
+- 問題だった点: `runtime/jack` の process がバッファ拡張時や毎ブロックにスライスを確保し、`lib/vst3` の process が毎ブロック `C.malloc` し、JACK の各 runtime が audio thread から直接ログを出力していた。
+- 解決した手法:
+  - JACK VST2 / VST3 / CLAP は activate 時に最低 8192 フレームを事前確保し、VST2 は実バッファサイズの変化をプラグインへ通知したまま、拡張時だけ再確保する。
+  - CLAP / VST3 のチャネルビュー、MIDI 変換、出力イベントは再利用 scratch にした。`lib/vst3` のチャネルポインタ配列は Activate で `C.malloc` し、Deactivate / Close / Activate 失敗で解放する。
+  - `lib/clap` は入力イベントと結果イベントの envelope を再利用し、process 中は `pushAll` を in-place ソートにした。結果イベントは mutex 内でコピーして返すため、`format/clap` の並行 `Process` 契約を維持する。
+  - `runtime/jack/rtlog.go` に 64 スロット・256 バイトの lock-free ログリングを追加し、process からは CAS とコピーだけ、出力は service tick で行う。VST2 の run loop にも 16ms の service ticker を追加した。
+- 残る制約: MIDI payload、lib/clap のイベント payload、`lib/vst3` の MIDI / output event、`vst2plugin.floatChannels`、JACK の `midiToVST2` など、ブロックごとの割り当ては残る。RT ログはリング満杯時に新しいメッセージを捨てる。
 
 #### X-08 X11 の `PollForEvent` エラーで無限ループになる（Medium）
 
@@ -1082,11 +1090,15 @@
 - 影響: `-gui` を付けると起動後に「editor がない」エラーになる。VST2 ホストが `effEditOpen` を呼んで失敗する。`info` の `Editor:` と実際の起動可否が一致しない。`lib/vst3.State` は `HasEditor` を controller state の有無判定に使うため、意味を変えると state の保存・復元が壊れる。
 - 対応案: 「edit controller がある」と「X11 view を作れる」を別フィールドに分ける。`createView` / `isPlatformTypeSupported` を実際に試すか結果をキャッシュして `HasEditor` に反映する。`lib/vst3.State` の controller 判定は別の「controller がある」フラグへ移す。
 
-#### X-31 オーディオスレッドから `mainThreadHosted` のディスパッチが呼ばれ得る（Medium・新規）
+#### X-31 オーディオスレッドから `mainThreadHosted` のディスパッチが呼ばれ得る（Medium・解決済み）
 
-- 根拠: `mainThreadHosted` は `NumParams` / `ParamInfo` / `ParamValue` / `State` などをメインスレッド実行器へ送る。`runtime/vst2plugin.flushOutputParameterChanges` は process 直後の audio thread で `p.host.NumParams()` を呼び、外側ホストのパラメータ問い合わせも `getParam` 経由で `NumParams` / `ParamValue` を呼び得る。
-- 影響: メインスレッドが長い操作（state 保存、editor、再 activate）中の場合、audio thread が 1 ブロック以上待たされ、xrun や音切れになる。ラッパーの内部 VST3 / CLAP はパラメータ参照も実行器経由なので、VST2 ホストのオーディオスレッドからの問い合わせに弱い。
-- 対応案: `NumParams` / パラメータ情報を open 時にキャッシュし、audio thread からはキャッシュだけを読む。state / editor / activate などメインスレッド必須の操作だけをディスパッチする。`p.host.NumParams()` の呼び出しを process 外へ移す。
+- 問題だった点: `mainThreadHosted` の `NumParams` / `ParamInfo` / `ParamValue` と `SetParamValue` が audio thread から実行器を待ち得た。`vst2plugin.flushOutputParameterChanges` は process 直後に `NumParams` を呼び、外側ホストの `getParameter` も `ParamValue` を呼んだ。
+- 解決した手法:
+  - open 時に `paramSnapshot`（ParamInfo、atomic な値、automation 可否）を構築し、`NumParams` / `ParamInfo` / `ParamValue` / `ParamName` / `ParamLabel` / `CanAutomate` は snapshot から返す。state / editor / 再 activate 後に snapshot を更新する。
+  - VST2 ラッパーは `numParams`、MIDI 能力、tail をキャッシュし、`process` / `sendEvents` / `effGetTailSize` / `effCanBeAutomated` / パラメータ取得から実行器を呼ばない。
+  - `SetParamValue` は、メインスレッドからは inline、それ以外は固定長 deferred ring に積む。CLAP は cached descriptor と `lib/clap` の固定長音声リングだけを使う queue-only 経路、VST3 は実行器で controller を更新する deferred 経路にした。どちらも audio thread を待たせない。
+  - `lib/clap` の音声リングは次回 process で `CLAP_EVENT_PARAM_VALUE` として配送し、`ClearQueuedParameterValue` で CL-19 の clear にも追従する。
+- 残る制約: VST3 の deferred 書き込みは実行器の空きに依存するため、音声ブロックへの反映が 1 ブロック以上遅れることがある。CLAP の `a.mu` は state 保存中に audio 側の queue-only 書き込みと短く競合し得る（プラグイン呼び出し・実行器待ちはない）。`CanReceiveMIDI` / `CanSendMIDI` / `TailSamples` など VST3 ラッパーの一部問い合わせは引き続き実行器へ送る。
 
 #### X-32 親プロセスの SIGINT / SIGTERM で probe 子プロセスが残る（Low・新規）
 
