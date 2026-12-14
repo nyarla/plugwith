@@ -20,6 +20,13 @@ type OpenOptions struct {
 	// useful for hosts that run until the process exits and for plugins that
 	// crash while their module is being unloaded.
 	KeepModuleLoaded bool
+	// KeepLoaded is the format-independent alias for KeepModuleLoaded. It is
+	// the common lifecycle option shared with VST2 and CLAP (X-22).
+	KeepLoaded bool
+}
+
+func (o OpenOptions) keepLoaded() bool {
+	return o.KeepModuleLoaded || o.KeepLoaded
 }
 
 // Instance is an open VST3 audio module class. It owns the lib/vst3 instance
@@ -54,14 +61,14 @@ type MIDIEvent = core.MIDIEvent
 func Open(path string, opts OpenOptions) (*Instance, error) {
 	module, err := core.Open(path, core.Options{
 		Debug:            opts.Debug,
-		KeepModuleLoaded: opts.KeepModuleLoaded,
+		KeepModuleLoaded: opts.keepLoaded(),
 	})
 	if err != nil {
 		return nil, err
 	}
 	instance, err := module.Open(opts.PluginID, core.OpenOptions{
 		Debug:            opts.Debug,
-		KeepModuleLoaded: opts.KeepModuleLoaded,
+		KeepModuleLoaded: opts.keepLoaded(),
 	})
 	// The lib/vst3 instance owns its own reference to the shared module,
 	// so the module handle can be released as soon as the instance exists.

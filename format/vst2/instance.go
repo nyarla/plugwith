@@ -43,7 +43,7 @@ func Open(path string, opts Options) (*Instance, error) {
 	}
 	opts = opts.withDefaults()
 
-	vst, err := vst2.Open(abs)
+	vst, err := vst2.OpenWithOptions(abs, vst2.OpenOptions{KeepLoaded: opts.KeepLoaded})
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,9 @@ func (i *Instance) Plugin() *vst2.Plugin { return i.plugin }
 // is resumed.
 func (i *Instance) Host() *Host { return i.host }
 
-// Close stops the plugin and unloads it. It is safe to call more than once.
+// Close stops the plugin and releases the library. The library is unloaded
+// unless the instance was opened with KeepLoaded. It is safe to call more than
+// once.
 func (i *Instance) Close() error {
 	i.closeOnce.Do(func() {
 		if i.plugin != nil {

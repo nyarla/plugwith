@@ -273,6 +273,9 @@ func (b *Bridge) ensureHostLocked() {
 		BlockSize:  b.blockSize,
 		Logger:     b.logger,
 		Callbacks:  b.callbacks(),
+		// The wrapper runs until the host unloads it. Keep the inner module
+		// mapped after Close (X-22).
+		KeepLoaded: true,
 	}
 	if b.debug {
 		opts.Debug = func(line string) { b.logger.Printf("debug: %s", line) }
@@ -2118,7 +2121,7 @@ func globalDescription() pluginhost.Description {
 	templateState.once.Do(func() {
 		logger := newLogger()
 		cfg := loadConfig(logger)
-		opts := pluginhost.OpenOptions{SampleRate: 44100, BlockSize: 512, Logger: logger}
+		opts := pluginhost.OpenOptions{SampleRate: 44100, BlockSize: 512, Logger: logger, KeepLoaded: true}
 		if debugEnabled() {
 			opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
 		}

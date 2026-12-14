@@ -203,6 +203,7 @@ plugwith-jack-client: active; press Ctrl-C to quit
 | `-gui` | プラグインのエディタを X11 ウィンドウで表示する（VST2 / VST3 / CLAP） |
 | `-gui-floating` | CLAP GUI を埋め込みではなくフローティングで表示する |
 | `-gui-embedded` | CLAP GUI を強制的に埋め込みで表示する |
+| `-double` | CLAP プラグインが対応する場合に 64-bit 音声を使う（CLAP 以外ではエラー） |
 | `-debug` | プラグインへの呼び出しとホストコールバックを表示する |
 | `-version` | バージョンを表示する |
 
@@ -253,17 +254,23 @@ $ jack_connect Gain:audio_out_2 system:playback_2
 `effSetSampleRate` / `effSetBufferSize`、VST3 では `setupProcessing` で
 プラグインへ通知します。JACK 側でバッファサイズが変わった場合はホスト側の
 バッファを再確保し、VST3 では必要に応じて 1 サイクルを複数の `process` に
-分割します。処理精度はプラグインが float 処理に対応していれば float32、
-そうでなければ float64 を使います。
+分割します。VST2 / VST3 の処理精度はプラグインが float 処理に対応していれば
+float32、そうでなければ float64 を使います。CLAP は既定で float32 を使い、
+`-double` を指定すると全 audio port が 64-bit 対応のときだけ float64 を使います。
 
 VST3 と CLAP では JACK のバッファサイズ以上（最低 8192 フレーム）を最大
 ブロックサイズとして activate します。JACK 側でバッファが大きくなった場合は
 1 回の JACK サイクルを複数の `process` 呼び出しに分割します。CLAP の
 `start_processing` / `stop_processing` は JACK の process コールバック
 （オーディオスレッド）で呼び、サンプルレートが変わったときは停止完了後に
-メインスレッドで deactivate / activate し直します。VST3 の activate /
-deactivate とサンプルレート変更時の再 activate はメインスレッドで行い、
-process コールバックとは mutex で直列化します。
+メインスレッドで deactivate / activate し直します。CLAP の 64-bit 処理は
+`clap.audio-ports` の `CLAP_AUDIO_PORT_SUPPORTS_64BITS` を見て選びます。
+JACK クライアントは終了までプラグインのモジュールを保持するため、終了時に
+VST2 の `dlclose`、CLAP の `clap_entry.deinit` / `dlclose`、VST3 の
+`ModuleExit` は呼びません。
+
+VST3 の activate / deactivate とサンプルレート変更時の再 activate は
+メインスレッドで行い、process コールバックとは mutex で直列化します。
 
 ### X11 GUI
 

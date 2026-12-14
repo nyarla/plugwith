@@ -642,3 +642,21 @@ func TestProbeNormalizesRelativePath(t *testing.T) {
 		t.Errorf("Probe paths = %+v, want %q", infos, filepath.Clean(abs))
 	}
 }
+
+func TestKeepLoadedAlias(t *testing.T) {
+	bundle := buildBundle(t, buildModule(t))
+
+	if _, err := ProbeWith(bundle, Options{KeepLoaded: true}); err != nil {
+		t.Fatalf("ProbeWith(KeepLoaded): %v", err)
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	inst, err := Open(bundle, OpenOptions{KeepLoaded: true})
+	if err != nil {
+		t.Fatalf("Open(KeepLoaded): %v", err)
+	}
+	if err := inst.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}

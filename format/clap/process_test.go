@@ -436,3 +436,83 @@ func TestConcurrentProcess(t *testing.T) {
 		t.Errorf("concurrent Process: %v", err)
 	}
 }
+
+func TestProcessDoubleCopiesAudio(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{SampleRate: 48000, MaxFrames: 64})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if !inst.SupportsDouble() {
+		t.Fatal("gain fixture does not report 64-bit audio")
+	}
+	if err := inst.Activate(48000, 1, 64); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+
+	// The activated maximum is 64, so this block exercises the split that
+	// lib/clap does when a process call is larger than the maximum.
+	const frames = 128
+	inputs := [][]float64{make([]float64, frames), make([]float64, frames)}
+	outputs := [][]float64{make([]float64, frames), make([]float64, frames)}
+	for i := 0; i < frames; i++ {
+		inputs[0][i] = float64(i) / frames
+		inputs[1][i] = -float64(i) / frames
+	}
+	result, err := inst.ProcessDouble(DoubleFrame{
+		Frames:  frames,
+		Inputs:  inputs,
+		Outputs: outputs,
+	})
+	if err != nil {
+		t.Fatalf("ProcessDouble: %v", err)
+	}
+	if result.Status != int32(core.ProcessContinue) {
+		t.Errorf("Status = %d", result.Status)
+	}
+	for channel := range inputs {
+		for i := range inputs[channel] {
+			if outputs[channel][i] != inputs[channel][i] {
+				t.Fatalf("output[%d][%d] = %v, want %v", channel, i, outputs[channel][i], inputs[channel][i])
+			}
+		}
+	}
+}
+
+func TestProcessDoubleRequiresEveryPort(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-partial64"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if inst.SupportsDouble() {
+		t.Fatal("a plugin with one 32-bit-only audio port reports 64-bit support")
+	}
+	if err := inst.Activate(48000, 1, 64); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	inputs := [][]float64{make([]float64, 16), make([]float64, 16)}
+	outputs := [][]float64{make([]float64, 16), make([]float64, 16)}
+	if _, err := inst.ProcessDouble(DoubleFrame{Frames: 16, Inputs: inputs, Outputs: outputs}); err == nil {
+		t.Fatal("ProcessDouble accepted a plugin with a 32-bit-only port")
+	}
+}
+
+func TestProcessDoubleUnsupported(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-no64"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if inst.SupportsDouble() {
+		t.Fatal("gain-no64 reports 64-bit audio")
+	}
+	if err := inst.Activate(48000, 1, 64); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	inputs := [][]float64{make([]float64, 16), make([]float64, 16)}
+	outputs := [][]float64{make([]float64, 16), make([]float64, 16)}
+	if _, err := inst.ProcessDouble(DoubleFrame{Frames: 16, Inputs: inputs, Outputs: outputs}); err == nil {
+		t.Fatal("ProcessDouble accepted a plugin without 64-bit audio")
+	}
+}

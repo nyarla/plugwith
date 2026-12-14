@@ -3,7 +3,9 @@ package jack
 import (
 	"io"
 	"log"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nyarla/plugwith/format/clap"
@@ -106,5 +108,42 @@ func TestCLAPRuntimeServiceHandlesNilLogger(t *testing.T) {
 	r.service()
 	if inst.Info == nil {
 		t.Error("the instance was closed by the service call")
+	}
+}
+
+func TestCLAPDoubleUnsupportedFailsBeforeJACK(t *testing.T) {
+	path := buildJACKCLAPFixture(t, "-DPWCLAP_NO_64=1")
+	err := runCLAPClient(path, config{double: true})
+	if err == nil || !strings.Contains(err.Error(), "64-bit audio") {
+		t.Fatalf("runCLAPClient error = %v, want unsupported 64-bit error", err)
+	}
+}
+
+func TestRunRejectsDoubleForNonCLAP(t *testing.T) {
+	// format.Detect decides from the extension, so no plugin file is needed.
+	path := filepath.Join(t.TempDir(), "fake.vst3")
+	err := Run([]string{"-double", path})
+	if err == nil || !strings.Contains(err.Error(), "-double is only supported for CLAP plugins") {
+		t.Fatalf("Run error = %v, want -double rejection", err)
+	}
+}
+
+func TestCLAPRuntimeKeepLoadedOnStartupFailure(t *testing.T) {
+	path := buildJACKCLAPFixture(t, "-DPWCLAP_NO_64=1", "-DPWCLAP_ENTRY_TRACE=1")
+	trace := filepath.Join(t.TempDir(), "entry-trace")
+	t.Setenv("PWCLAP_ENTRY_TRACE", trace)
+
+	if err := runCLAPClient(path, config{double: true}); err == nil {
+		t.Fatal("runCLAPClient accepted an unsupported -double request")
+	}
+	// The JACK CLAP runtime opens with KeepModuleLoaded: true. An error after
+	// Open must still leave the library initialized and mapped, without a
+	// JACK server (X-22).
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != "I" {
+		t.Fatalf("entry trace = %q, want %q", got, "I")
 	}
 }

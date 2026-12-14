@@ -54,6 +54,7 @@ func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
 	hostOpts := vst2host.Options{
 		SampleRate: signal.Frequency(opts.SampleRate),
 		BufferSize: opts.BlockSize,
+		KeepLoaded: opts.KeepLoaded,
 	}
 	if opts.Debug != nil {
 		hostOpts.Debug = opts.Debug

@@ -453,6 +453,11 @@ func runVST2Client(path string, cfg config) error {
 	defer stopSignals()
 
 	opts := vst2host.Options{
+		// The JACK client lives until the process exits. Keep the library
+		// mapped so a plugin that leaves helper threads behind cannot crash
+		// while it is unloaded; this matches the VST3 and CLAP JACK runtimes
+		// (X-22).
+		KeepLoaded: true,
 		// The final MIDI port plan is known only after the plugin has been
 		// opened, but many plugins ask the host about MIDI in effOpen. Tell
 		// them yes while loading; start() narrows this to the ports that

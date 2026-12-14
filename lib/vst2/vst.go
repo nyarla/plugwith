@@ -14,6 +14,15 @@ import (
 // pluginMain is the VSTPluginMain entry point returned by dlsym/GetProcAddress.
 type pluginMain C.EntryPoint
 
+// OpenOptions controls how a VST2 library is loaded.
+type OpenOptions struct {
+	// KeepLoaded leaves the library mapped after VST.Close. The VST2 ABI has
+	// no per-library shutdown callback, so only the dlclose is skipped. It is
+	// intended for hosts that run until process exit and for plugins whose
+	// helper threads are still running when the host closes them (X-22).
+	KeepLoaded bool
+}
+
 // VST is a loaded VST2 module. It owns the dynamic library handle, while each
 // Plugin owns one AEffect instance created by VST.Plugin.
 //
@@ -29,6 +38,8 @@ type VST struct {
 	path   string
 	closed bool
 	live   int
+
+	keepLoaded bool
 
 	// Name is the human readable file name without the platform extension.
 	Name string
@@ -93,7 +104,8 @@ func (v *VST) releaseInstance() {
 // plugins created by the VST are still open, Close does not unload the library
 // and returns an error wrapping ErrPluginsOpen; close the plugins and call
 // Close again. A plugin that is never closed keeps the library loaded, so
-// Close keeps returning that error until the instance is closed.
+// Close keeps returning that error until the instance is closed. A VST loaded
+// with OpenOptions.KeepLoaded leaves the library mapped and returns nil.
 func (v *VST) Close() error {
 	if v == nil {
 		return nil
@@ -114,6 +126,9 @@ func (v *VST) Close() error {
 	handle := v.handle
 	v.handle = nil
 	v.main = nil
+	if v.keepLoaded {
+		return nil
+	}
 	if err := closePluginLibrary(handle); err != nil {
 		return &LoadError{Path: v.path, Op: "dlclose", Message: fmt.Sprint(err)}
 	}

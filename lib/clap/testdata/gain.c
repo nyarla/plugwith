@@ -59,6 +59,9 @@
 #ifndef PWCLAP_NO_64
 #define PWCLAP_NO_64 0
 #endif
+#ifndef PWCLAP_PARTIAL_64
+#define PWCLAP_PARTIAL_64 0
+#endif
 #ifndef PWCLAP_NO_TIMER
 #define PWCLAP_NO_TIMER 0
 #endif
@@ -687,7 +690,13 @@ static bool gain_audio_ports_get(const clap_plugin_t *plugin, uint32_t index,
 	info->port_type = index == 0 ? CLAP_PORT_STEREO : CLAP_PORT_MONO;
 	info->flags = index == 0 ? CLAP_AUDIO_PORT_IS_MAIN : 0;
 #if !PWCLAP_NO_64
+#if PWCLAP_PARTIAL_64
+	if (!is_input) {
+		info->flags |= CLAP_AUDIO_PORT_SUPPORTS_64BITS;
+	}
+#else
 	info->flags |= CLAP_AUDIO_PORT_SUPPORTS_64BITS;
+#endif
 #endif
 	info->in_place_pair = CLAP_INVALID_ID;
 	const char *name = index == 0

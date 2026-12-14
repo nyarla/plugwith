@@ -89,6 +89,7 @@ func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error)
 	openOpts := vst3host.OpenOptions{
 		PluginID:         pluginID,
 		KeepModuleLoaded: true,
+		KeepLoaded:       opts.KeepLoaded,
 	}
 	if opts.Debug != nil {
 		openOpts.Debug = opts.Debug

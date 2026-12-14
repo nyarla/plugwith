@@ -36,6 +36,11 @@ type Options struct {
 	// before the plugin is instantiated. It can enable MIDI support or set
 	// callback hooks that the plugin may call while it is running.
 	ConfigureHost func(*Host)
+	// KeepLoaded leaves the shared library mapped after Instance.Close or
+	// Probe. The VST2 ABI has no shutdown callback, so only the dlclose is
+	// skipped. It is the common lifecycle option shared with VST3 and CLAP
+	// (X-22).
+	KeepLoaded bool
 }
 
 // Parameter describes a single plugin parameter.

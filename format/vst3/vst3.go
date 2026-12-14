@@ -52,6 +52,9 @@ type Options struct {
 	// keep plugins loaded until they exit. Some VST3 plugins crash in
 	// ModuleExit or dlclose while their helper threads are still running.
 	KeepModuleLoaded bool
+	// KeepLoaded is the format-independent alias for KeepModuleLoaded. It is
+	// the common lifecycle option shared with VST2 and CLAP (X-22).
+	KeepLoaded bool
 	// KeepProbeAlive skips terminating and releasing the probed component
 	// and controller. It implies KeepModuleLoaded. It is intended for
 	// short-lived probe processes where plugins may leave helper threads
@@ -77,7 +80,7 @@ func ProbeWith(path string, opts Options) ([]Info, error) {
 	// otherwise the objects and their helper threads would outlive their
 	// code. lib/vst3 also keeps the module mapped while an instance lives,
 	// but asking for it explicitly makes the intent clear.
-	keepLoaded := opts.KeepModuleLoaded || opts.KeepProbeAlive
+	keepLoaded := opts.KeepModuleLoaded || opts.KeepLoaded || opts.KeepProbeAlive
 	module, err := core.Open(path, core.Options{
 		Debug:            opts.Debug,
 		KeepModuleLoaded: keepLoaded,

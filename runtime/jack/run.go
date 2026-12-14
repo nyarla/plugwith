@@ -41,6 +41,7 @@ Options:
   -gui               show the plugin editor in an X11 window
   -gui-floating      use a floating CLAP GUI instead of an embedded one
   -gui-embedded      force an embedded CLAP GUI
+  -double            use 64-bit audio for CLAP plugins that support it
   -state <file>      load plugin state from a file before starting
   -save-state <file> save plugin state to a file on exit
   -debug             print plugin calls and host callbacks
@@ -48,6 +49,8 @@ Options:
   -h, -help          print this message
 
 The -gui-floating and -gui-embedded options only apply to CLAP plugins.
+The -double option only applies to CLAP plugins; CLAP otherwise uses 32-bit
+audio, which every CLAP plugin supports.
 
 The plugin format is detected from the file. For VST2 the plugin type
 reported by the plugin decides which ports are created:
@@ -77,6 +80,7 @@ type config struct {
 	gui           bool
 	guiFloating   bool
 	guiEmbedded   bool
+	double        bool
 	debug         bool
 	version       bool
 }
@@ -102,6 +106,7 @@ func Run(args []string) error {
 	fs.BoolVar(&cfg.gui, "gui", false, "show the plugin editor in an X11 window")
 	fs.BoolVar(&cfg.guiFloating, "gui-floating", false, "use a floating CLAP GUI")
 	fs.BoolVar(&cfg.guiEmbedded, "gui-embedded", false, "force an embedded CLAP GUI")
+	fs.BoolVar(&cfg.double, "double", false, "use 64-bit audio for CLAP plugins that support it")
 	fs.BoolVar(&cfg.debug, "debug", false, "log plugin dispatches and host callbacks")
 	fs.BoolVar(&cfg.version, "version", false, "print the version")
 	if err := fs.Parse(args); err != nil {
@@ -122,6 +127,9 @@ func Run(args []string) error {
 	detected, err := format.Detect(path)
 	if err != nil {
 		return err
+	}
+	if cfg.double && detected.Format != format.CLAP {
+		return errors.New("-double is only supported for CLAP plugins")
 	}
 	switch detected.Format {
 	case format.CLAP:

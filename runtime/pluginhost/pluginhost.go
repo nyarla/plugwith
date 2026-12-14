@@ -223,6 +223,13 @@ type OpenOptions struct {
 	Debug      func(string)
 	Logger     *log.Logger
 	Callbacks  Callbacks
+	// KeepLoaded asks the inner format to leave its shared library or module
+	// mapped after Close. The meaning is the same for VST2, VST3 and CLAP
+	// (X-22). VST2 skips dlclose, CLAP skips clap_entry.deinit and dlclose,
+	// and VST3 skips ModuleExit. The VST3 adapter always keeps its module
+	// mapped because ModuleExit and dlclose can crash plugins with live
+	// helper threads; KeepLoaded is therefore already true for VST3.
+	KeepLoaded bool
 }
 
 // Config selects the plugin hosted by the wrapper.

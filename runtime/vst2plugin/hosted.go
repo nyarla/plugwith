@@ -24,6 +24,11 @@ func (o openOptions) pluginOptions(outer *Plugin) pluginhost.OpenOptions {
 		SampleRate: o.sampleRate,
 		BlockSize:  o.blockSize,
 		Debug:      o.debug,
+		// The wrapper runs until the host unloads it. Keep the inner
+		// library mapped so a plugin that leaves helper threads behind
+		// cannot crash while it is unloaded, matching the VST3 wrapper's
+		// inner-host policy (X-22).
+		KeepLoaded: true,
 	}
 	if outer != nil {
 		opts.Logger = outer.logger
