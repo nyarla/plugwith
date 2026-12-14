@@ -21,9 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nyarla/plugwith/format/clap"
-	vst2host "github.com/nyarla/plugwith/format/vst2"
-	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/format"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -121,14 +119,14 @@ func Run(args []string) error {
 		return errors.New("exactly one plugin path is required")
 	}
 	path := fs.Arg(0)
-	format, err := detectFormat(path)
+	detected, err := format.Detect(path)
 	if err != nil {
 		return err
 	}
-	switch format {
-	case formatCLAP:
+	switch detected.Format {
+	case format.CLAP:
 		return runCLAPClient(path, cfg)
-	case formatVST3:
+	case format.VST3:
 		return runVST3Client(path, cfg)
 	default:
 		if cfg.pluginID != "" {
@@ -136,52 +134,6 @@ func Run(args []string) error {
 		}
 		return runVST2Client(path, cfg)
 	}
-}
-
-// pluginFormat is the plugin API detected from a plugin path.
-type pluginFormat int
-
-const (
-	formatVST2 pluginFormat = iota
-	formatVST3
-	formatCLAP
-)
-
-// detectFormat decides which loader to use. A .clap extension always means
-// CLAP and a .vst3 extension always means VST3. For other paths the VST2
-// entry point is checked first, because VST2 is the format the client
-// supported first, and because Preflight is a no-op for non-shared-library
-// paths on platforms without ELF support. A file that exports several entry
-// points (which no reasonable plugin does) is treated as VST2, then CLAP,
-// then VST3.
-func detectFormat(path string) (pluginFormat, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext == ".clap" {
-		if err := clap.Preflight(path); err != nil {
-			return 0, fmt.Errorf("CLAP plugin: %w", err)
-		}
-		return formatCLAP, nil
-	}
-	if ext == ".vst3" {
-		if err := vst3host.Preflight(path); err != nil {
-			return 0, fmt.Errorf("VST3 plugin: %w", err)
-		}
-		return formatVST3, nil
-	}
-	vst2Err := vst2host.Preflight(path)
-	if vst2Err == nil {
-		return formatVST2, nil
-	}
-	clapErr := clap.Preflight(path)
-	if clapErr == nil {
-		return formatCLAP, nil
-	}
-	vst3Err := vst3host.Preflight(path)
-	if vst3Err == nil {
-		return formatVST3, nil
-	}
-	return 0, fmt.Errorf("not a VST2, VST3 or CLAP plugin: %v; %v; %v",
-		vst2Err, clapErr, vst3Err)
 }
 
 // composeClientName picks the JACK client name from the requested name or the

@@ -135,7 +135,7 @@ func (p *Plugin) refreshIdentity() {
 		p.vendor = "nyarla"
 	}
 	if p.uniqueID == 0 {
-		p.uniqueID = uniqueIDFor(p.cfg.Plugin, p.cfg.PluginID, p.name)
+		p.uniqueID = pluginhost.FallbackUniqueID(p.cfg.PluginID, desc.Name, p.cfg.Plugin)
 	}
 	if p.version == 0 {
 		p.version = 1000

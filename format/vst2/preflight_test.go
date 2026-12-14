@@ -69,3 +69,14 @@ func TestPreflightAcceptsSharedLibraryWithNullMain(t *testing.T) {
 		t.Fatalf("Preflight(%q): %v", path, err)
 	}
 }
+
+func TestPlatformSupported(t *testing.T) {
+	if !platformSupported("linux") {
+		t.Error("platformSupported(linux) = false")
+	}
+	for _, goos := range []string{"darwin", "windows", "freebsd"} {
+		if platformSupported(goos) {
+			t.Errorf("platformSupported(%s) = true, want false", goos)
+		}
+	}
+}

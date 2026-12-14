@@ -102,7 +102,7 @@ func (i *Instance) RefreshMidiMapping() {
 	C.pwvst3_instance_refresh_midi_mapping(i.ptr)
 }
 
-// Path returns the bundle or module path passed to Open.
+// Path returns the absolute, cleaned bundle or module path passed to Open.
 func (i *Instance) Path() string {
 	if i == nil {
 		return ""

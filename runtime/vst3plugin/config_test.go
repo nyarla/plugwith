@@ -60,3 +60,80 @@ func TestLoadConfigPrecedence(t *testing.T) {
 		t.Errorf("vendor = %q, want the file value", cfg.Vendor)
 	}
 }
+
+func writeConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "wrapper.conf")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadConfigReadsSidecarWhenEnvironmentSetsPlugin(t *testing.T) {
+	sidecar := writeConfig(t, "name=Sidecar Name\nvendor=Sidecar Vendor\nproduct=Sidecar Product\nplugin=/sidecar/plugin.so\n")
+	lookup := func(key string) string {
+		switch key {
+		case "PLUGWITH_VST3_PLUGIN":
+			return "/env/plugin.so"
+		case "PLUGWITH_VST3_PLUGIN_ID":
+			return "env-id"
+		default:
+			return ""
+		}
+	}
+	cfg := loadConfigWith(lookup, func() string { return sidecar }, log.New(io.Discard, "", 0))
+	if cfg.Plugin != "/env/plugin.so" {
+		t.Errorf("plugin = %q, want the environment value", cfg.Plugin)
+	}
+	if cfg.PluginID != "env-id" {
+		t.Errorf("plugin id = %q, want the environment value", cfg.PluginID)
+	}
+	if cfg.Name != "Sidecar Name" || cfg.Vendor != "Sidecar Vendor" || cfg.Product != "Sidecar Product" {
+		t.Errorf("sidecar fields were not merged: %+v", cfg)
+	}
+}
+
+func TestLoadConfigExplicitFileSkipsSidecar(t *testing.T) {
+	explicit := writeConfig(t, "name=Explicit Name\nvendor=Explicit Vendor\n")
+	sidecar := writeConfig(t, "name=Sidecar Name\nvendor=Sidecar Vendor\n")
+	lookup := func(key string) string {
+		switch key {
+		case "PLUGWITH_VST3_CONFIG":
+			return explicit
+		case "PLUGWITH_VST3_PLUGIN":
+			return "/env/plugin.so"
+		default:
+			return ""
+		}
+	}
+	sidecarCalls := 0
+	cfg := loadConfigWith(lookup, func() string {
+		sidecarCalls++
+		return sidecar
+	}, log.New(io.Discard, "", 0))
+	if sidecarCalls != 0 {
+		t.Errorf("sidecar was read %d time(s) although PLUGWITH_*_CONFIG was set", sidecarCalls)
+	}
+	if cfg.Name != "Explicit Name" || cfg.Vendor != "Explicit Vendor" {
+		t.Errorf("explicit config fields = %+v, want the explicit file", cfg)
+	}
+}
+
+func TestLoadConfigNormalizesPluginPath(t *testing.T) {
+	relative := filepath.Join(".", "plugins", "..", "plugins", "gain.vst3")
+	lookup := func(key string) string {
+		if key == "PLUGWITH_VST3_PLUGIN" {
+			return relative
+		}
+		return ""
+	}
+	cfg := loadConfigWith(lookup, func() string { return "" }, log.New(io.Discard, "", 0))
+	want, err := filepath.Abs(relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Plugin != filepath.Clean(want) {
+		t.Errorf("plugin = %q, want %q", cfg.Plugin, filepath.Clean(want))
+	}
+}

@@ -177,12 +177,14 @@ func (a *clapHosted) SetCallbacks(callbacks Callbacks) {
 func (a *clapHosted) Describe() Description {
 	info := a.inst.Info
 	return Description{
-		Name:         info.PluginName,
-		Vendor:       info.Vendor,
-		Product:      info.PluginName,
-		Version:      VersionNumber(info.Version),
-		VersionText:  info.Version,
-		UniqueID:     UniqueIDFor(info.Path, info.Details.ID),
+		Name:        info.PluginName,
+		Vendor:      info.Vendor,
+		Product:     info.PluginName,
+		Version:     VersionNumber(info.Version),
+		VersionText: info.Version,
+		// Prefer the CLAP ID so moving the .clap file does not change the
+		// wrapper's VST2 unique ID (X-13). The path is only a fallback.
+		UniqueID:     FallbackUniqueID(info.Details.ID, info.PluginName, info.Path),
 		Category:     vst2Category(info.Kind),
 		Inputs:       clapChannelCount(a.inst.AudioInputs()),
 		Outputs:      clapChannelCount(a.inst.AudioOutputs()),

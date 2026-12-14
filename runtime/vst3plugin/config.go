@@ -29,28 +29,40 @@ func newLogger() *log.Logger {
 }
 
 func debugEnabled() bool {
-	value := strings.TrimSpace(getenv("PLUGWITH_VST3_DEBUG"))
+	value := strings.TrimSpace(pluginhost.Getenv("PLUGWITH_VST3_DEBUG"))
 	return value != "" && value != "0" && !strings.EqualFold(value, "false")
 }
 
 // loadConfig resolves the plugin selection. Precedence is:
 //
-//  1. PLUGWITH_VST3_PLUGIN / PLUGWITH_VST3_PLUGIN_ID
+//  1. PLUGWITH_VST3_PLUGIN / PLUGWITH_VST3_PLUGIN_ID and the other
+//     PLUGWITH_VST3_* fields
 //  2. PLUGWITH_VST3_CONFIG (an explicit config file)
 //  3. a sidecar file next to the loaded .so
 //  4. defaults embedded with -ldflags -X
+//
+// The sidecar is read whenever PLUGWITH_VST3_CONFIG is empty, including when
+// PLUGWITH_VST3_PLUGIN is set. Merging is field by field, so the environment
+// still wins for every field it sets while the sidecar fills the rest (X-18).
 func loadConfig(logger *log.Logger) config {
+	return loadConfigWith(pluginhost.Getenv, findSidecarConfig, logger)
+}
+
+// loadConfigWith is loadConfig with injectable environment and sidecar
+// lookups. Tests use it to avoid depending on the environment of the test
+// binary and on a sidecar next to it.
+func loadConfigWith(lookup func(string) string, sidecar func() string, logger *log.Logger) config {
 	cfg := config{
-		Plugin:   strings.TrimSpace(getenv("PLUGWITH_VST3_PLUGIN")),
-		PluginID: strings.TrimSpace(getenv("PLUGWITH_VST3_PLUGIN_ID")),
-		Name:     strings.TrimSpace(getenv("PLUGWITH_VST3_NAME")),
-		Vendor:   strings.TrimSpace(getenv("PLUGWITH_VST3_VENDOR")),
-		Product:  strings.TrimSpace(getenv("PLUGWITH_VST3_PRODUCT")),
+		Plugin:   strings.TrimSpace(lookup("PLUGWITH_VST3_PLUGIN")),
+		PluginID: strings.TrimSpace(lookup("PLUGWITH_VST3_PLUGIN_ID")),
+		Name:     strings.TrimSpace(lookup("PLUGWITH_VST3_NAME")),
+		Vendor:   strings.TrimSpace(lookup("PLUGWITH_VST3_VENDOR")),
+		Product:  strings.TrimSpace(lookup("PLUGWITH_VST3_PRODUCT")),
 	}
 
-	path := expandHome(strings.TrimSpace(getenv("PLUGWITH_VST3_CONFIG")))
-	if path == "" && cfg.Plugin == "" {
-		path = findSidecarConfig()
+	path := expandHome(strings.TrimSpace(lookup("PLUGWITH_VST3_CONFIG")))
+	if path == "" {
+		path = sidecar()
 	}
 	if path != "" {
 		fileCfg, err := readConfigFile(path)
@@ -67,7 +79,7 @@ func loadConfig(logger *log.Logger) config {
 		Name:     defaultName,
 		Vendor:   defaultVendor,
 	})
-	cfg.Plugin = expandHome(strings.TrimSpace(cfg.Plugin))
+	cfg.Plugin = pluginhost.NormalizePluginPath(expandHome(strings.TrimSpace(cfg.Plugin)))
 	return cfg
 }
 

@@ -130,12 +130,14 @@ func (a *vst3Hosted) SetCallbacks(callbacks Callbacks) {
 func (a *vst3Hosted) Describe() Description {
 	name := a.info.PluginName
 	return Description{
-		Name:         name,
-		Vendor:       a.info.Vendor,
-		Product:      name,
-		Version:      VersionNumber(a.info.Version),
-		VersionText:  a.info.Version,
-		UniqueID:     UniqueIDFor(a.info.Path, a.info.UniqueID),
+		Name:        name,
+		Vendor:      a.info.Vendor,
+		Product:     name,
+		Version:     VersionNumber(a.info.Version),
+		VersionText: a.info.Version,
+		// Prefer the VST3 class ID so moving the bundle does not change the
+		// wrapper's VST2 unique ID (X-13). The path is only a fallback.
+		UniqueID:     FallbackUniqueID(a.info.UniqueID, name, a.info.Path),
 		Category:     vst2Category(a.info.Kind),
 		Inputs:       a.inst.AudioInputs(),
 		Outputs:      a.inst.AudioOutputs(),

@@ -13,9 +13,13 @@ import (
 //
 // On Linux a CLAP plugin is a regular ELF shared object exporting the
 // clap_entry symbol. The macOS .clap bundle (a directory) and Windows .clap
-// DLL are not supported by this build; a directory is always rejected and
-// non-Linux checks only verify that the path exists.
+// DLL are not supported by this build. The platform check matches
+// openModuleEntry: every non-Linux path is ErrUnsupported, not a path that
+// passes Preflight and fails later in Open (X-29).
 func Preflight(path string) error {
+	if !platformSupported(runtime.GOOS) {
+		return &Error{Path: path, Op: "preflight", Message: "unsupported platform", Kind: ErrUnsupported}
+	}
 	if path == "" {
 		return &Error{Op: "preflight", Message: "empty path", Kind: ErrNotCLAP}
 	}
@@ -33,9 +37,6 @@ func Preflight(path string) error {
 	}
 	if !st.Mode().IsRegular() {
 		return &Error{Path: path, Op: "preflight", Message: "not a regular file", Kind: ErrNotCLAP}
-	}
-	if runtime.GOOS != "linux" {
-		return nil
 	}
 
 	f, err := elf.Open(path)
@@ -57,6 +58,11 @@ func Preflight(path string) error {
 	}
 	return &Error{Path: path, Op: "preflight", Message: "missing " + EntrySymbol + " entry point", Kind: ErrNotCLAP}
 }
+
+// platformSupported reports whether this build has a CLAP loader for goos.
+// The loader is shared by Preflight and openModuleEntry so both report the
+// same platform support.
+func platformSupported(goos string) bool { return goos == "linux" }
 
 // LooksLikeCLAP reports whether path passes Preflight. It is a convenience for
 // scanners; Preflight should be used when the reason matters.

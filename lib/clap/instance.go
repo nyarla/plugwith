@@ -223,7 +223,7 @@ func (i *Instance) RefreshLatencyTail() (latency, tail uint32) {
 	return i.info.LatencySamples, i.info.TailSamples
 }
 
-// Path returns the path passed to Open.
+// Path returns the absolute, cleaned path passed to Open.
 func (i *Instance) Path() string {
 	if i == nil {
 		return ""

@@ -125,7 +125,7 @@ func channelSuffix(channels int) string {
 // Module.Plugins returns descriptor-only Info values; Probe and
 // Instance.Describe fill the port, latency, tail and parameter fields.
 type Info struct {
-	// Path is the .clap library path passed to Open.
+	// Path is the absolute, cleaned .clap library path passed to Open.
 	Path string
 	// FileName is the base name of Path.
 	FileName string

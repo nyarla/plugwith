@@ -2,6 +2,7 @@ package vst3
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -413,5 +414,38 @@ func TestNoAudioClassModule(t *testing.T) {
 	}
 	if _, err := module.Probe(); !errors.Is(err, ErrNotVST3) {
 		t.Errorf("Probe = %v, want ErrNotVST3", err)
+	}
+}
+
+func TestOpenNormalizesRelativeModulePath(t *testing.T) {
+	bundle := fixtureBundle(t, "gain")
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := Open(relative, Options{})
+	if err != nil {
+		t.Fatalf("Open(%q): %v", relative, err)
+	}
+	defer module.Close()
+
+	abs, err := filepath.Abs(relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs = filepath.Clean(abs)
+	if module.Path() != abs {
+		t.Errorf("Path = %q, want %q", module.Path(), abs)
+	}
+	infos, err := module.Probe()
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if len(infos) != 1 || infos[0].Path != abs {
+		t.Errorf("Probe paths = %+v, want %q", infos, abs)
 	}
 }

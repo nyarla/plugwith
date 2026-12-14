@@ -16,17 +16,13 @@
 package pluginhost
 
 import (
-	"fmt"
 	"hash/fnv"
 	"log"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"unsafe"
 
-	"github.com/nyarla/plugwith/format/clap"
-	vst2host "github.com/nyarla/plugwith/format/vst2"
-	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/format"
 	"github.com/nyarla/plugwith/host"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
@@ -241,17 +237,21 @@ type Config struct {
 // Open loads the inner plugin selected by cfg. An empty plugin path returns a
 // pass-through plugin so the wrapper stays loadable.
 func Open(cfg Config, opts OpenOptions) (Hosted, error) {
+	// Normalize once so format detection, the loader and the description all
+	// use one canonical path. Wrappers also normalize the configured path
+	// before they record it in a state chunk (X-12).
+	cfg.Plugin = NormalizePluginPath(cfg.Plugin)
 	if strings.TrimSpace(cfg.Plugin) == "" {
 		return NewNull(""), nil
 	}
-	format, err := detectFormat(cfg.Plugin)
+	detected, err := format.Detect(cfg.Plugin)
 	if err != nil {
 		return nil, err
 	}
-	switch format {
-	case formatCLAP:
+	switch detected.Format {
+	case format.CLAP:
 		return openCLAPHosted(cfg.Plugin, cfg.PluginID, opts)
-	case formatVST3:
+	case format.VST3:
 		return openVST3Hosted(cfg.Plugin, cfg.PluginID, opts)
 	default:
 		return openVST2Hosted(cfg.Plugin, opts)
@@ -271,45 +271,6 @@ func OpenVST3(path, pluginID string, opts OpenOptions) (Hosted, error) {
 // OpenCLAP opens a CLAP plugin without running format detection.
 func OpenCLAP(path, pluginID string, opts OpenOptions) (Hosted, error) {
 	return openCLAPHosted(path, pluginID, opts)
-}
-
-type hostedFormat int
-
-const (
-	formatVST2 hostedFormat = iota
-	formatVST3
-	formatCLAP
-)
-
-// detectFormat mirrors runtime/jack: extensions are authoritative, and other
-// files are checked for the VST2, CLAP and VST3 entry points in that order.
-func detectFormat(path string) (hostedFormat, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext == ".clap" {
-		if err := clap.Preflight(path); err != nil {
-			return 0, fmt.Errorf("CLAP plugin: %w", err)
-		}
-		return formatCLAP, nil
-	}
-	if ext == ".vst3" {
-		if err := vst3host.Preflight(path); err != nil {
-			return 0, fmt.Errorf("VST3 plugin: %w", err)
-		}
-		return formatVST3, nil
-	}
-	vst2Err := vst2host.Preflight(path)
-	if vst2Err == nil {
-		return formatVST2, nil
-	}
-	clapErr := clap.Preflight(path)
-	if clapErr == nil {
-		return formatCLAP, nil
-	}
-	vst3Err := vst3host.Preflight(path)
-	if vst3Err == nil {
-		return formatVST3, nil
-	}
-	return 0, fmt.Errorf("not a VST2, VST3 or CLAP plugin: %v; %v; %v", vst2Err, clapErr, vst3Err)
 }
 
 // ApplyConfig applies the wrapper's name/vendor/product overrides.
@@ -333,7 +294,7 @@ func ApplyConfig(desc Description, cfg Config) Description {
 		desc.Vendor = "nyarla"
 	}
 	if desc.UniqueID == 0 {
-		desc.UniqueID = UniqueIDFor(cfg.Plugin, cfg.PluginID, desc.Name)
+		desc.UniqueID = FallbackUniqueID(cfg.PluginID, desc.Name, cfg.Plugin)
 	}
 	if desc.Version == 0 {
 		desc.Version = 1000
@@ -356,37 +317,93 @@ func MaxInt(a, b int) int {
 }
 
 // VersionNumber converts a dotted version string into the integer VST2 uses
-// for the vendor version. Non-numeric versions get a stable non-zero value.
+// for the vendor version. The first four numeric components are packed into
+// one byte each, keeping the component order of the VST2 0x010203 version code:
+// major<<24 | minor<<16 | patch<<8 | build. A three component version leaves
+// the low byte zero, so 1.2.13 and 1.3.3 no longer collide (X-13). A version
+// that is not a plain one to four component decimal number, or whose
+// components do not fit the byte ranges, gets a stable FNV-1a hash instead.
 func VersionNumber(version string) int32 {
-	parts := strings.Split(version, ".")
-	var value int32
-	for i := 0; i < len(parts) && i < 4; i++ {
-		n, err := strconv.Atoi(strings.TrimSpace(parts[i]))
-		if err != nil || n < 0 {
-			continue
-		}
-		switch i {
-		case 0:
-			value += int32(n) * 1000
-		case 1:
-			value += int32(n) * 10
-		case 2:
-			value += int32(n)
-		case 3:
-			value += int32(n)
-		}
+	if value, ok := packedVersion(version); ok {
+		return value
 	}
-	if value == 0 {
-		value = int32(fnv32(version))
+	return stableHash(strings.TrimSpace(version))
+}
+
+// packedVersion implements the numeric branch of VersionNumber. It reports
+// false when the string contains a non-numeric component, has more than four
+// components, or has a component outside the byte range.
+func packedVersion(version string) (int32, bool) {
+	text := strings.TrimSpace(version)
+	if text == "" {
+		return 0, false
 	}
-	return value
+	parts := strings.Split(text, ".")
+	if len(parts) > 4 {
+		return 0, false
+	}
+	var fields [4]uint32
+	for index, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return 0, false
+		}
+		n, err := strconv.ParseUint(part, 10, 8)
+		if err != nil {
+			return 0, false
+		}
+		fields[index] = uint32(n)
+	}
+	// Keep the result positive: the major byte shares the sign bit.
+	if fields[0] > 127 {
+		return 0, false
+	}
+	return int32(fields[0]<<24 | fields[1]<<16 | fields[2]<<8 | fields[3]), true
 }
 
 // UniqueIDFor returns a stable VST2 unique ID for formats that do not expose
-// one. The value is derived from the plugin identity, so two wrappers for the
-// same plugin report the same ID and different plugins do not collide.
+// one. Callers pass the plugin's own identifiers first and the file path last:
+// a plugin that reports a stable VST3 class ID or CLAP ID keeps its wrapper
+// ID when the library moves (X-13).
+//
+// The result is never zero, because VST2 treats zero as "no unique ID".
 func UniqueIDFor(parts ...string) int32 {
-	return int32(fnv32(strings.Join(parts, "\x00")))
+	return stableHash(strings.Join(parts, "\x00"))
+}
+
+// FallbackUniqueID derives the wrapper's VST2 unique ID from the plugin's own
+// identifiers. stableID is the VST3 class ID, CLAP ID or a similar value; name
+// is the display name the format reports. The path is used only when neither
+// of those exists, so moving a plugin does not change the host's ID (X-13).
+func FallbackUniqueID(stableID, name, path string) int32 {
+	parts := make([]string, 0, 2)
+	if id := strings.TrimSpace(stableID); id != "" {
+		parts = append(parts, id)
+	}
+	if name != "" {
+		parts = append(parts, name)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, path)
+	}
+	return UniqueIDFor(parts...)
+}
+
+// stableHash returns a non-zero FNV-1a value. The FNV offset basis is used
+// when the hash folds to zero so the caller cannot accidentally publish a
+// zero ID.
+func stableHash(value string) int32 {
+	return normalizeHash(fnv32(value))
+}
+
+// normalizeHash maps a zero hash to the FNV offset basis so callers never
+// publish zero as a unique ID or vendor version. It is separate from
+// stableHash so the zero case can be tested without finding an FNV preimage.
+func normalizeHash(result uint32) int32 {
+	if result == 0 {
+		result = 0x811c9dc5
+	}
+	return int32(result)
 }
 
 func fnv32(value string) uint32 {

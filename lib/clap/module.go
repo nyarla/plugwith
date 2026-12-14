@@ -89,7 +89,7 @@ type moduleEntry struct {
 }
 
 func openModuleEntry(path string, keepLoaded bool, debug func(string)) (*moduleEntry, error) {
-	if runtime.GOOS != "linux" {
+	if !platformSupported(runtime.GOOS) {
 		return nil, &Error{Path: path, Op: "open", Message: "unsupported platform", Kind: ErrUnsupported}
 	}
 	abs, err := filepath.Abs(path)
@@ -270,6 +270,10 @@ type Module struct {
 
 // Open loads the CLAP library at path and snapshots its descriptors. Preflight
 // runs before dlopen so an obvious file mismatch is reported as a CLAP error.
+//
+// The path is made absolute and cleaned before it is stored. Module.Path,
+// Instance.Path and Info.Path therefore do not depend on how the caller
+// spelled the path or on the process working directory (X-12).
 func Open(path string, opts Options) (*Module, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -297,7 +301,7 @@ func Open(path string, opts Options) (*Module, error) {
 
 	module := &Module{
 		entry:      entry,
-		path:       path,
+		path:       abs,
 		modulePath: abs,
 		opts:       opts,
 		version:    entry.version,
@@ -309,7 +313,7 @@ func Open(path string, opts Options) (*Module, error) {
 			failures = append(failures, fmt.Errorf("plugin %d: no descriptor", index))
 			continue
 		}
-		info, err := describeDescriptor(path, d)
+		info, err := describeDescriptor(abs, d)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("plugin %d: %w", index, err))
 			continue
@@ -428,7 +432,7 @@ func (m *Module) PluginCount() int {
 	return len(m.plugins)
 }
 
-// Path returns the path passed to Open.
+// Path returns the absolute, cleaned path passed to Open.
 func (m *Module) Path() string {
 	if m == nil {
 		return ""

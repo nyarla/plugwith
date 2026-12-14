@@ -10,10 +10,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/nyarla/plugwith/format"
 	"github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	vst3host "github.com/nyarla/plugwith/format/vst3"
@@ -108,13 +108,23 @@ type probeResponse struct {
 
 // probeInProcess inspects path in the current process. It is used by the
 // probe child; probePlugin always runs it in a separate process so that a
-// crashing or hanging plugin cannot take the host down.
+// crashing or hanging plugin cannot take the host down. The format is chosen
+// by the shared format.Detect, so the probe and the runtimes agree on what a
+// path contains.
 func probeInProcess(path string, opts options) []probeResponse {
+	detected, err := format.Detect(path)
+	if err != nil {
+		return []probeResponse{{
+			Path:   path,
+			Format: detected.Format.String(),
+			Error:  err.Error(),
+		}}
+	}
 	var responses []probeResponse
-	switch {
-	case isCLAPPath(path):
+	switch detected.Format {
+	case format.CLAP:
 		responses = probeCLAPInProcess(path, opts)
-	case isVST3Path(path):
+	case format.VST3:
 		responses = probeVST3InProcess(path, opts)
 	default:
 		responses = probeVST2InProcess(path, opts)
@@ -122,19 +132,19 @@ func probeInProcess(path string, opts options) []probeResponse {
 	if len(responses) == 0 {
 		responses = append(responses, probeResponse{
 			Path:   path,
-			Format: formatOf(path),
+			Format: detected.Format.String(),
 			Error:  "probe returned no information",
 		})
 	}
 	return responses
 }
 
-func newProbeResponse(path, format string, info any) probeResponse {
+func newProbeResponse(path, formatName string, info any) probeResponse {
 	raw, err := json.Marshal(info)
 	if err != nil {
-		return probeResponse{Path: path, Format: format, Error: err.Error()}
+		return probeResponse{Path: path, Format: formatName, Error: err.Error()}
 	}
-	return probeResponse{Path: path, Format: format, Info: raw}
+	return probeResponse{Path: path, Format: formatName, Info: raw}
 }
 
 // probeResultWriter returns the writer for the probe result. The result is
@@ -157,23 +167,71 @@ func probeResultWriter() (io.Writer, func() error, error) {
 	return f, f.Close, nil
 }
 
-// pluginInfo is a probe result of one format. Exactly one of the fields is
-// set.
+// pluginInfo is a probe result of one format. Format is the wire format name
+// and exactly one of the VST2, VST3 and CLAP fields is set.
 type pluginInfo struct {
-	VST2 *vst2host.Info
-	VST3 *vst3host.Info
-	CLAP *clap.Info
+	Format string
+	VST2   *vst2host.Info
+	VST3   *vst3host.Info
+	CLAP   *clap.Info
 }
 
-// jsonValue returns the underlying information in a form that json can encode.
-func (p pluginInfo) jsonValue() any {
+// formatName returns the format name carried by the probe response. The
+// concrete field is used as a fallback for results built without a wire
+// response, for example by tests.
+func (p pluginInfo) formatName() string {
+	if p.Format != "" {
+		return p.Format
+	}
 	switch {
 	case p.CLAP != nil:
-		return p.CLAP
+		return clap.Format
 	case p.VST3 != nil:
-		return p.VST3
+		return vst3host.Format
+	case p.VST2 != nil:
+		return vst2Format
 	default:
-		return p.VST2
+		return ""
+	}
+}
+
+// jsonValue returns the underlying information in a form that json can
+// encode. With short set, the detail lists that the text output omits are
+// removed as well, so -json and text apply the same -short rule.
+func (p pluginInfo) jsonValue(short bool) any {
+	switch {
+	case p.CLAP != nil:
+		if !short {
+			return p.CLAP
+		}
+		copy := *p.CLAP
+		copy.Details.Description = ""
+		copy.Details.URL = ""
+		copy.Details.ManualURL = ""
+		copy.Details.SupportURL = ""
+		copy.Details.Features = nil
+		return &copy
+	case p.VST3 != nil:
+		if !short {
+			return p.VST3
+		}
+		copy := *p.VST3
+		copy.Buses = nil
+		copy.Parameters = nil
+		copy.Programs = nil
+		copy.ProgramLists = nil
+		return &copy
+	case p.VST2 != nil:
+		if !short {
+			return p.VST2
+		}
+		copy := *p.VST2
+		copy.Parameters = nil
+		copy.Programs = nil
+		copy.Capabilities = nil
+		return &copy
+	default:
+		return nil
 	}
 }
 
@@ -351,21 +409,26 @@ func decodeProbeResponses(responses []probeResponse) ([]pluginInfo, error) {
 				errs = append(errs, fmt.Errorf("invalid CLAP probe result: %w", err))
 				continue
 			}
-			infos = append(infos, pluginInfo{CLAP: &info})
+			infos = append(infos, pluginInfo{Format: response.Format, CLAP: &info})
 		case vst3host.Format:
 			var info vst3host.Info
 			if err := json.Unmarshal(response.Info, &info); err != nil {
 				errs = append(errs, fmt.Errorf("invalid VST3 probe result: %w", err))
 				continue
 			}
-			infos = append(infos, pluginInfo{VST3: &info})
-		default:
+			infos = append(infos, pluginInfo{Format: response.Format, VST3: &info})
+		case vst2Format:
 			var info vst2host.Info
 			if err := json.Unmarshal(response.Info, &info); err != nil {
 				errs = append(errs, fmt.Errorf("invalid VST2 probe result: %w", err))
 				continue
 			}
-			infos = append(infos, pluginInfo{VST2: &info})
+			infos = append(infos, pluginInfo{Format: response.Format, VST2: &info})
+		default:
+			// The format is negotiated between the parent and the probe
+			// child, so an unknown value means the wire data is corrupt or
+			// comes from an incompatible child. Do not guess VST2.
+			errs = append(errs, fmt.Errorf("unknown probe format %q", response.Format))
 		}
 	}
 	if len(infos) == 0 {
@@ -375,31 +438,6 @@ func decodeProbeResponses(responses []probeResponse) ([]pluginInfo, error) {
 		return nil, errors.New("probe returned no information")
 	}
 	return infos, errors.Join(errs...)
-}
-
-// isCLAPPath reports whether path is meant to be a CLAP plugin. CLAP
-// libraries always end in .clap on Linux.
-func isCLAPPath(path string) bool {
-	return strings.EqualFold(filepath.Ext(path), ".clap")
-}
-
-// isVST3Path reports whether path is a VST3 bundle or module. The extension
-// is not always enough because the shared library inside a .vst3 bundle is
-// an ordinary .so, so the format package also checks for the VST3 entry
-// point.
-func isVST3Path(path string) bool {
-	return vst3host.LooksLikeVST3(path)
-}
-
-func formatOf(path string) string {
-	switch {
-	case isCLAPPath(path):
-		return clap.Format
-	case isVST3Path(path):
-		return vst3host.Format
-	default:
-		return vst2Format
-	}
 }
 
 // limitWriter keeps at most max bytes and discards the rest.

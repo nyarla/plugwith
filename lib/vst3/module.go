@@ -13,6 +13,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"unsafe"
@@ -64,14 +65,22 @@ type Module struct {
 // Open loads the VST3 bundle or module at path. Preflight runs before the
 // dynamic loader so that a wrong file is reported as a VST3 error rather than
 // as a dlopen failure.
+//
+// The path is made absolute and cleaned before it is stored. Module.Path,
+// Instance.Path and Info.Path therefore do not depend on how the caller
+// spelled the path or on the process working directory (X-12).
 func Open(path string, opts Options) (*Module, error) {
 	if runtimeUnsupported() {
 		return nil, &Error{Path: path, Op: "open", Message: "unsupported platform", Kind: ErrUnsupported}
 	}
-	if err := Preflight(path); err != nil {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, &Error{Path: path, Op: "abs", Message: err.Error()}
+	}
+	if err := Preflight(abs); err != nil {
 		return nil, err
 	}
-	modulePath, err := ModulePath(path)
+	modulePath, err := ModulePath(abs)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +103,7 @@ func Open(path string, opts Options) (*Module, error) {
 
 	module := &Module{
 		ptr:        ptr,
-		path:       path,
+		path:       abs,
 		modulePath: modulePath,
 		opts:       opts,
 	}
@@ -175,7 +184,7 @@ func (m *Module) Probe() ([]Info, error) {
 	return infos, nil
 }
 
-// Path returns the path passed to Open.
+// Path returns the absolute, cleaned path passed to Open.
 func (m *Module) Path() string {
 	if m == nil {
 		return ""

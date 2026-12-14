@@ -75,20 +75,26 @@ Programs:
 | コマンド | 説明 |
 | --- | --- |
 | `plugwith info <plugin>...` | プラグインの情報を表示する（`plugwith <plugin>` も同じ） |
-| `plugwith scan [dir]...` | VST2 プラグインを走査して一覧表示する |
+| `plugwith scan [path]...` | VST2 / VST3 / CLAP プラグインを走査して一覧表示する |
 | `plugwith paths` | OS ごとの既定の VST2 ディレクトリを表示する |
 
 オプション（`info` / `scan` 共通）:
 
 | オプション | 説明 |
 | --- | --- |
-| `-json` | JSON で出力する |
-| `-short` | パラメータ・プログラム・ケイパビリティの一覧を省略する |
+| `-json` | JSON で出力する（常に配列） |
+| `-short` | パラメータ・プログラム・ケイパビリティ・bus の一覧を省略する |
 | `-debug` | プラグインへの dispatch とホストコールバックを表示する |
 | `-timeout <duration>` | 1 プラグインあたりの制限時間（既定 30s、0 で無効） |
 
 オプションはプラグインのパスの後ろに書いても構いません
 （`plugwith info plugin.so -json`）。
+
+`scan` はディレクトリを再帰的に走査し、プラットフォームの VST2 拡張子
+（Linux では `.so`）、`.vst3` バンドル、`.clap` を探します。`.vst3` バンドルは 1 プラグインとして扱い、
+内部の `.so` を二重に列挙しません。明示したプラグインのパスは拡張子に
+関係なく調べます。存在しないパスは警告してスキップし、残りのパスの走査は
+継続します。`[path]` を省略したときの既定ディレクトリは VST2 のものです。
 
 ## VST3 プラグイン
 
@@ -126,8 +132,8 @@ VST3 のパラメータは正規化値とプラグインの表示値を表示し
 media type・direction・main / aux・channel 数・名前も表示します。aux の
 audio 入力 bus は sidechain 入力です。`Inputs / outputs` と
 `MIDI inputs / outputs` は全 bus の合計です。音声処理とエディタ表示は
-`plugwith-jack-client` から利用できます。`plugwith scan` の VST3 対応
-（バンドルの再帰探索と既定パス）は未実装です。
+`plugwith-jack-client` から利用できます。`plugwith scan` は `.vst3`
+バンドルを再帰探索します。既定ディレクトリは VST2 のものだけです。
 
 VST3 モジュールは一度ロードすると、プラグインの `ModuleExit` / `dlclose`
 中に補助スレッドが動いていることによるクラッシュを避けるため、
@@ -162,17 +168,18 @@ Features:               audio-effect, stereo
 
 `plugwith info` の CLAP 対応は descriptor から読み取れる情報（名前、
 ベンダー、バージョン、features、URL など）だけを表示します。音声ポート数・
-パラメータ数・レイテンシ・tail は `unknown` になります。`Open` する
+パラメータ数・レイテンシ・tail は `unknown` になります。`Path:` は入力が
+相対パスでも絶対パスで表示されます。`Open` する
 `plugwith-jack-client` では、これらの能力情報と state を利用できます。
-`plugwith scan` の CLAP 対応（ディレクトリの再帰探索と既定パス）は
-未実装です。
+`plugwith scan` は `.clap` を再帰探索します。既定ディレクトリは VST2 の
+ものだけです。
 
 ## JACK クライアント
 
 VST2 / VST3 / CLAP プラグインを読み込み、そのプラグインを JACK クライアント
 として公開します。形式はファイルから自動判定します（`.clap` / `.vst3`
 拡張子、または `VSTPluginMain` / `clap_entry` / `GetPluginFactory` シンボルの
-有無）。
+有無）。拡張子のないパスは VST2 → CLAP → VST3 の順に調べます。
 
 ```console
 $ plugwith-jack-client /usr/lib/vst/gain.so
@@ -363,8 +370,10 @@ vendor = nyarla
 ```
 
 設定は環境変数、設定ファイル、`-ldflags -X` で埋め込んだ既定値の順に
-マージされ、環境変数が最も優先されます。ビルド時に固定する場合は次の
-変数を使えます。
+マージされ、環境変数が最も優先されます。環境変数でプラグインを指定した
+場合も、明示設定ファイルがなければ sidecar を読み、未設定のフィールド
+だけを補います。設定したプラグインのパスは読み込み時に絶対パスへ正規化
+されます。ビルド時に固定する場合は次の変数を使えます。
 
 ```console
 $ go build -buildmode=c-shared \
@@ -405,8 +414,9 @@ state はパラメータも内部 chunk も含めて丸ごと拒否し、理由�
 出力します。`effSetChunk` から内部プラグインを切り替えることはできない
 ため、別のプラグインへ差し替えたい場合は設定を変更してラッパーを読み込み
 直してください。パスの比較では相対パス・絶対パス・シンボリックリンクの
-違いを吸収します（相対パスはプロセスの作業ディレクトリ基準で解決される
-ため、作業ディレクトリが変わると一致せず拒否されます）。
+違いを吸収します。設定側のパスは読み込み時に絶対化して state へ記録します。
+旧 state に記録された相対パスはプロセスの作業ディレクトリ基準で解決される
+ため、作業ディレクトリが変わると一致せず拒否されます。
 
 設定が見つからない場合や内部プラグインの読み込みに失敗した場合でも、
 `plugwith-vst2` は 2 in / 2 out のパススルー・プラグインとして読み込まれ、
@@ -458,8 +468,10 @@ vendor = nyarla
 ```
 
 設定は環境変数、設定ファイル、`-ldflags -X` で埋め込んだ既定値の順に
-マージされ、環境変数が最も優先されます。ビルド時に固定する場合は次の
-変数を使えます。
+マージされ、環境変数が最も優先されます。環境変数でプラグインを指定した
+場合も、明示設定ファイルがなければ sidecar を読み、未設定のフィールド
+だけを補います。設定したプラグインのパスは読み込み時に絶対パスへ正規化
+されます。ビルド時に固定する場合は次の変数を使えます。
 
 ```console
 $ go build -buildmode=c-shared \
@@ -510,8 +522,9 @@ state はホストのプロジェクトファイルに保存されるため、�
 出力します。state から内部プラグインを切り替えることはできないため、
 別のプラグインへ差し替えたい場合は設定を変更してラッパーを読み込み直して
 ください。パスの比較では相対パス・絶対パス・シンボリックリンクの違いを
-吸収します（相対パスはプロセスの作業ディレクトリ基準で解決されるため、
-作業ディレクトリが変わると一致せず拒否されます）。
+吸収します。設定側のパスは読み込み時に絶対化して state へ記録します。
+旧 state に記録された相対パスはプロセスの作業ディレクトリ基準で解決される
+ため、作業ディレクトリが変わると一致せず拒否されます。
 
 エディタは X11 のみ対応しています。VST3 ホストから渡された X11 親
 ウィンドウを内部プラグインの VST2 / VST3 / CLAP エディタへそのまま渡し、
@@ -522,8 +535,11 @@ Linux の `IRunLoop` を提供する場合はそのタイマーで内部エデ�
 `PLUGWITH_VST3_IDLE_THREAD=1` で 16ms 間隔の補助スレッドを使えますが、
 CLAP プラグインによっては UI がフリーズすることがあります。
 
-VST3 のクラス ID は内部プラグインと表示名から生成するため、設定の異なる
-複数の `.so` を同じホストへ読み込んでも衝突しません。1 つの VST3 モジュール
+VST3 のクラス ID は内部プラグインの class ID / CLAP ID と表示名から生成
+するため、設定の異なる複数の `.so` を同じホストへ読み込んでも衝突せず、
+内部プラグインを移動してもホストのセッションから同じクラスとして解決
+できます。安定 ID を持たない内部プラグインだけはパスを最後のフォール
+バックに使います。1 つの VST3 モジュール
 から複数インスタンスを作成した場合、各 component はそれぞれ別の内部
 プラグインインスタンスを持ちます。ホストが component と controller を
 `IConnectionPoint` で接続すると、controller は component と同じ内部
@@ -549,6 +565,7 @@ gui/x11/                  X11 ウィンドウと VST2 / VST3 / CLAP エディタ
 lib/vst2/                VST2 ホスト側ライブラリ（ローダ、AEffect、ホストコールバック）
 lib/vst3/                VST3 ホスト側ライブラリ（C++ shim、ローダ、インスタンス、X11 editor）
 lib/clap/                CLAP ホスト側ライブラリ（C shim、ローダ、インスタンス、params/state/gui）
+format/                  全 runtime 共通の形式判定と scan 用プラグイン探索（format.Detect / format.DiscoverPlugins）
 format/vst2/             lib/vst2 を使う VST2 ホスト側アダプタ
 format/vst3/             lib/vst3 を使う VST3 ホスト側アダプタ（CLI 用の Info / Parameter）
 format/clap/             lib/clap を使う CLAP ホスト側アダプタ（情報表示・音声処理・GUI ホスト）
@@ -569,7 +586,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 
 `runtime/jack` パッケージ:
 
-- `Main` / `Run` — JACK クライアントの起動、形式判定、ポート構成を実装する。
+- `Main` / `Run` — JACK クライアントの起動、形式判定（`format.Detect`）、
+  ポート構成を実装する。
 - `runVST2Client` / `runVST3Client` / `runCLAPClient` — 形式ごとの音声処理と
   MIDI 変換。VST2 / VST3 / CLAP の抽象化は未実施で、実装を並置している。
   X11 エディタは VST2 / VST3 / CLAP が `gui/x11` を利用する。
@@ -578,8 +596,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 
 - `Hosted` — VST2 / VST3 / CLAP の内部プラグインを同じ操作で扱う抽象。
   `inner_vst2.go` / `inner_vst3.go` / `inner_clap.go` が各形式を実装する。
-- `Open` — 形式判定、内部プラグインの読み込み、`Describe` による
-  ファクトリ表示用の情報収集。
+- `Open` — 形式判定（`format.Detect`）、内部プラグインの読み込み、
+  `Describe` によるファクトリ表示用の情報収集。
 - `mainThreadHosted` — 内部 VST3 / CLAP の非オーディオ呼び出しを、
   `runtime.LockOSThread` したプロセス共有のメインスレッドへ
   ディスパッチする。`ProcessFloat` / `ProcessDouble` は呼び出し元の
@@ -620,6 +638,17 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 
 - `Kind` — VST2 のカテゴリとフラグ、CLAP の features から決める
   プラグイン種別の共通語彙。
+
+`format` パッケージ:
+
+- `Detect` — パスの形式を VST2 / VST3 / CLAP から 1 つ選び、判定根拠
+  （拡張子・VST3 バンドル・ELF エントリポイント）を `Result` で返す。
+  `.clap` / `.vst3` 拡張子を優先し、それ以外は VST2 → CLAP → VST3 の
+  順に調べる。standalone / JACK / ラッパーはすべてこの関数を使う。
+- `DiscoverPlugins` — `scan` 用にディレクトリと明示パスから VST2 / VST3 /
+  CLAP の候補を集める。`.vst3` バンドルは 1 件として扱い、内部の `.so`
+  は列挙しない。存在しないパスは `ScanWarning` として返し、残りの走査を
+  継続する。
 
 `format/vst2` パッケージ:
 
@@ -710,8 +739,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 ## 既知の制限
 
 - `plugwith` は情報表示のみで、音声処理は行いません。
-- `plugwith` の CLAP 対応は `info` のみです。`plugwith scan` は `.clap`
-  を探索せず、パラメータ一覧・GUI・state 保存は未実装です。
+- `plugwith` の CLAP 対応は `info` と `scan` です。パラメータ一覧の収集・
+  GUI・state 保存は未実装です。
 - CLAP の macOS バンドルは未対応です（Linux の `.clap` 共有ライブラリのみ）。
 - `plugwith-jack-client` はパラメータや MIDI プログラムを切り替える独自 UI
   を持ちません。パラメータはプラグインの初期値のままです。操作はプラグイン
@@ -760,6 +789,10 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `plugwith-vst2` の VST3 / CLAP state は完全 state として保存されます。
   VST3 内部のプログラム一覧と切り替え（program change パラメータ経由）に
   対応します。CLAP にはプログラムの概念がありません。
+- `plugwith-vst2` の `AEffect.uniqueID` は内部プラグインの VST2 `uniqueID`、
+  VST3 class ID、CLAP ID から生成し、内部プラグインのパスを変えても維持
+  されます。`PLUGWITH_VST2_PLUGIN_ID` は内部プラグインの選択に使い、外側の
+  VST2 ホストへ公開する unique ID を直接指定するものではありません。
 - `plugwith-vst2` は内部 VST3 / CLAP の process 中オートメーションを
   `audioMasterAutomate` として VST2 ホストへ転送します。VST2 ホスト側から
   `setParameter` で設定した値は内部プラグインへ渡ります。
@@ -803,8 +836,9 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   することがあります。
 - `plugwith-vst3` は 1 つの共有ライブラリにつき 1 つの内部プラグインを
   持ちます。複数の内部プラグインを同時に使う場合は、設定ファイルを変えた
-  別名の `.so` を用意してください。VST3 のクラス ID は設定内容から生成
-  されるため、別名の `.so` は別クラスとして登録されます。
+  別名の `.so` を用意してください。VST3 のクラス ID は内部プラグインの
+  class ID / CLAP ID と設定内容から生成されるため、別名の `.so` は別クラス
+  として登録され、内部プラグインのパスを変えても同じクラスとして扱われます。
 - `plugwith-vst3` でホストが `IConnectionPoint` を接続しない場合、
   component と edit controller は別々の内部プラグインインスタンスを
   持ちます。この場合、エディタの変更はホスト経由のパラメータ変更として
@@ -813,7 +847,7 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 ## 今後の予定
 
 1. VST2 / VST3 / CLAP の処理インターフェースの共通化
-2. CLAP と VST3 の `scan` 対応、パラメータ一覧の収集
+2. パラメータ一覧の収集
 3. プリセット管理とパラメータ操作 UI
 4. MIDI プログラム・ベンド情報の扱い
 5. VST3 と CLAP GUI のスケーリング・リサイズヒント対応
