@@ -516,3 +516,154 @@ func TestProcessDoubleUnsupported(t *testing.T) {
 		t.Fatal("ProcessDouble accepted a plugin without 64-bit audio")
 	}
 }
+
+func TestProcessSleepStopsSplittingTheBlock(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-process-sleep"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.Activate(48000, 1, 64); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+
+	const frames = 128
+	inputs := makeChannels(2, frames)
+	outputs := makeChannels(2, frames)
+	for channel := range inputs {
+		for i := range inputs[channel] {
+			inputs[channel][i] = 1
+		}
+	}
+	result, err := inst.Process(ProcessFrame{Frames: frames, Inputs: inputs, Outputs: outputs})
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if result.Status != int32(core.ProcessSleep) {
+		t.Errorf("Status = %d, want sleep", result.Status)
+	}
+	for channel := range outputs {
+		for i := 0; i < 64; i++ {
+			if outputs[channel][i] != 1 {
+				t.Fatalf("processed sample %d = %v, want 1", i, outputs[channel][i])
+			}
+		}
+		for i := 64; i < frames; i++ {
+			if outputs[channel][i] != 0 {
+				t.Fatalf("sleeping tail sample %d = %v, want silence", i, outputs[channel][i])
+			}
+		}
+	}
+
+	// The skipped frames still advance steady_time: the next call must see
+	// the full 128 frames, not only the 64 that were processed.
+	if _, err := inst.Process(ProcessFrame{Frames: 64, Inputs: inputs[:2], Outputs: outputs[:2]}); err != nil {
+		t.Fatalf("second Process: %v", err)
+	}
+	steady, ok := inst.ParameterValue(7)
+	if !ok || steady != 128 {
+		t.Errorf("steady_time after a sleeping block = %v (%v), want 128", steady, ok)
+	}
+}
+
+func TestProcessTailKeepsSplittingTheBlock(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-process-tail"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.Activate(48000, 1, 64); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+
+	const frames = 128
+	inputs := makeChannels(2, frames)
+	outputs := makeChannels(2, frames)
+	for channel := range inputs {
+		for i := range inputs[channel] {
+			inputs[channel][i] = 1
+		}
+	}
+	result, err := inst.Process(ProcessFrame{Frames: frames, Inputs: inputs, Outputs: outputs})
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if result.Status != int32(core.ProcessTail) {
+		t.Errorf("Status = %d, want tail", result.Status)
+	}
+	for channel := range outputs {
+		for i := range outputs[channel] {
+			if outputs[channel][i] != 1 {
+				t.Fatalf("tail sample %d = %v, want 1", i, outputs[channel][i])
+			}
+		}
+	}
+}
+
+func TestProcessRejectsMoreEventsThanTheBlockLimit(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.Activate(48000, 1, 64); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+
+	events := make([]MIDIEvent, core.MaxEventsPerBlock+1)
+	for index := range events {
+		events[index] = MIDIEvent{Frame: 0, Data: []byte{0xB0, 7, 64}}
+	}
+	_, err = inst.Process(ProcessFrame{
+		Frames:  16,
+		Inputs:  makeChannels(2, 16),
+		Outputs: makeChannels(2, 16),
+		Events:  events,
+	})
+	if err == nil || !strings.Contains(err.Error(), "event limit") {
+		t.Fatalf("Process error = %v, want an event limit error", err)
+	}
+}
+
+func TestProcessConvertsNotesForCLAPOnlyDialects(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain-clapnotes"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.Activate(48000, 1, 64); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+
+	inputs := makeChannels(2, 16)
+	outputs := makeChannels(2, 16)
+	result, err := inst.Process(ProcessFrame{
+		Frames:  16,
+		Inputs:  inputs,
+		Outputs: outputs,
+		Events: []MIDIEvent{
+			{Frame: 2, Data: []byte{0x90, 60, 100}},
+			{Frame: 4, Data: []byte{0x80, 60, 0}},
+			{Frame: 6, Data: []byte{0x90, 62, 0}},
+			{Frame: 8, Data: []byte{0xB0, 7, 64}},
+			{Frame: 10, Data: []byte{0xF0, 0x7D, 0x01, 0xF7}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	want := []MIDIEvent{
+		{Frame: 2, Data: []byte{0x90, 60, 100}},
+		{Frame: 4, Data: []byte{0x80, 60, 0}},
+		{Frame: 6, Data: []byte{0x80, 62, 0}},
+	}
+	if len(result.Events) != len(want) {
+		t.Fatalf("events = %+v, want %+v", result.Events, want)
+	}
+	for index := range want {
+		if result.Events[index].Frame != want[index].Frame ||
+			string(result.Events[index].Data) != string(want[index].Data) {
+			t.Errorf("event %d = %+v, want %+v", index, result.Events[index], want[index])
+		}
+	}
+}

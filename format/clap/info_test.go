@@ -46,6 +46,9 @@ func TestInfoFromCoreDescriptor(t *testing.T) {
 	if info.HasEditor {
 		t.Error("descriptor-only info reports an editor")
 	}
+	if !info.DescriptorOnly {
+		t.Error("descriptor-only info does not say it came from the descriptor")
+	}
 	if info.Inputs != nil || info.Outputs != nil ||
 		info.MIDIInputChannels != nil || info.MIDIOutputChannels != nil ||
 		info.NumParams != nil || info.NumPrograms != nil {
@@ -134,6 +137,9 @@ func TestInfoFromInstanceFillsCapabilities(t *testing.T) {
 	if info.NumParams == nil || *info.NumParams != 10 {
 		t.Errorf("NumParams = %v", info.NumParams)
 	}
+	if info.DescriptorOnly {
+		t.Error("an opened instance is still marked descriptor-only")
+	}
 	if info.NumPrograms != nil {
 		t.Errorf("NumPrograms = %v, want nil", *info.NumPrograms)
 	}
@@ -168,7 +174,7 @@ func TestInfoJSONShapeDescriptorOnly(t *testing.T) {
 	}
 	for _, key := range []string{
 		"path", "fileName", "format", "pluginName", "productName", "vendor",
-		"version", "kind", "hasEditor", "details",
+		"version", "kind", "hasEditor", "descriptorOnly", "details",
 	} {
 		if _, ok := decoded[key]; !ok {
 			t.Errorf("JSON is missing %q: %s", key, data)
@@ -191,6 +197,9 @@ func TestInfoJSONShapeDescriptorOnly(t *testing.T) {
 	}
 	if decoded["format"] != "CLAP" || decoded["kind"] != "effect" {
 		t.Errorf("format/kind = %v/%v", decoded["format"], decoded["kind"])
+	}
+	if decoded["descriptorOnly"] != true {
+		t.Errorf("descriptorOnly = %v, want true", decoded["descriptorOnly"])
 	}
 }
 
@@ -224,6 +233,9 @@ func TestInfoJSONShapeOpened(t *testing.T) {
 	}
 	if decoded["midiOutputChannels"] != float64(0) {
 		t.Errorf("midiOutputChannels = %v", decoded["midiOutputChannels"])
+	}
+	if _, ok := decoded["descriptorOnly"]; ok {
+		t.Errorf("opened Info JSON still has descriptorOnly: %s", data)
 	}
 	if decoded["numParams"] != float64(10) {
 		t.Errorf("numParams = %v", decoded["numParams"])

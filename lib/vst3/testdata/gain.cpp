@@ -468,6 +468,10 @@ public:
 
 	tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override
 	{
+		// Tests use this to model a controller that exists but cannot create
+		// an X11 view (V3-01).
+		if (std::getenv("PW_VST3_FIXTURE_NO_X11_VIEW") != nullptr)
+			return kResultFalse;
 		return type != nullptr && std::strcmp(type, kPlatformTypeX11EmbedWindowID) == 0
 		           ? kResultOk
 		           : kResultFalse;

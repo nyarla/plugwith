@@ -86,6 +86,13 @@ type Info struct {
 	LatencySamples *uint32 `json:"latencySamples,omitempty"`
 	TailSamples    *uint32 `json:"tailSamples,omitempty"`
 
+	// DescriptorOnly reports that the values above came from the factory
+	// descriptor and no plugin instance was created. A CLAP Probe cannot
+	// know ports, parameters, latency or state without calling init, so
+	// callers must not read the nil / false fields as "absent" (CL-09).
+	// Open clears it.
+	DescriptorOnly bool `json:"descriptorOnly,omitempty"`
+
 	Details Details `json:"details"`
 }
 
@@ -148,6 +155,9 @@ func infoFromCore(info core.Info) Info {
 		Inputs:      nil,
 		Outputs:     nil,
 		HasEditor:   info.HasEditor,
+		// Probe never creates an instance: the port counts, parameter
+		// count and latency below are unknown rather than zero (CL-09).
+		DescriptorOnly: true,
 		Details: Details{
 			ID:          info.ID,
 			Description: info.Description,
@@ -165,6 +175,7 @@ func infoFromCore(info core.Info) Info {
 // count. CLAP has no programs, so NumPrograms remains nil.
 func infoFromInstance(info core.Info, numParams int) Info {
 	result := infoFromCore(info)
+	result.DescriptorOnly = false
 	result.Inputs = intPointer(info.Inputs)
 	result.Outputs = intPointer(info.Outputs)
 	result.MIDIInputChannels = intPointer(info.MIDIInputChannels)

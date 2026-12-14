@@ -137,3 +137,24 @@ func TestMIDIMessageLength(t *testing.T) {
 		}
 	}
 }
+
+func TestChooseNoteInputModeUsesThePortThatAcceptsTheDialect(t *testing.T) {
+	inputs := []NotePort{
+		{SupportedDialects: NoteDialectCLAP},
+		{SupportedDialects: NoteDialectMIDI},
+	}
+	mode := chooseNoteInputMode(inputs)
+	if mode.convertNotes || mode.port != 1 {
+		t.Fatalf("mode = %+v, want raw MIDI on port 1", mode)
+	}
+	events := coreEventsOnPort([]MIDIEvent{{Frame: 3, Data: []byte{0x90, 60, 1}}}, mode.port)
+	if len(events) != 1 || events[0].Port != 1 {
+		t.Fatalf("events = %+v, want port 1", events)
+	}
+
+	clapOnly := []NotePort{{SupportedDialects: NoteDialectMIDI2}, {SupportedDialects: NoteDialectCLAP}}
+	mode = chooseNoteInputMode(clapOnly)
+	if !mode.convertNotes || mode.port != 1 {
+		t.Fatalf("mode = %+v, want converted notes on port 1", mode)
+	}
+}

@@ -139,9 +139,11 @@ VST3 モジュールは一度ロードすると、プラグインの `ModuleExit
 中に補助スレッドが動いていることによるクラッシュを避けるため、
 `plugwith` の probe 子プロセスと `plugwith-jack-client` ではプロセス終了まで
 保持します。probe 中はクラッシュを避けるために `createView` を呼ばないため、
-`plugwith info` の VST3 `Editor:` は常に `no` になります。実際に
-`plugwith-jack-client -gui` で開くインスタンスでは、edit controller が
-エディタを提供するかを確認してからビューを作成します。
+`plugwith info` の VST3 `Editor:` は常に `no` になります。`Open` した
+インスタンスでは `createView("editor")` が X11 埋め込み対応のビューを返せる
+かを一度だけ確認し、`HasEditor` は「edit controller がある」ではなく
+「X11 ビューを作れる」を表します。`plugwith-jack-client -gui` の事前確認も
+この値を使います。
 
 ## CLAP プラグイン
 
@@ -163,13 +165,15 @@ MIDI inputs / outputs:  unknown
 Parameters:             unknown
 Programs:               unknown
 Editor:                 no
+Probe:                  descriptor only (ports, parameters, latency and state are not inspected)
 Features:               audio-effect, stereo
 ```
 
 `plugwith info` の CLAP 対応は descriptor から読み取れる情報（名前、
 ベンダー、バージョン、features、URL など）だけを表示します。音声ポート数・
-パラメータ数・レイテンシ・tail は `unknown` になります。`Path:` は入力が
-相対パスでも絶対パスで表示されます。`Open` する
+パラメータ数・レイテンシ・tail は `unknown` になり、`Probe:` 行で
+descriptor のみを読んだことを明示します。JSON では `"descriptorOnly": true`
+になります。`Path:` は入力が相対パスでも絶対パスで表示されます。`Open` する
 `plugwith-jack-client` では、これらの能力情報と state を利用できます。
 `plugwith scan` は `.clap` を再帰探索します。既定ディレクトリは VST2 の
 ものだけです。
@@ -423,7 +427,18 @@ state はパラメータも内部 chunk も含めて丸ごと拒否し、理由�
 直してください。パスの比較では相対パス・絶対パス・シンボリックリンクの
 違いを吸収します。設定側のパスは読み込み時に絶対化して state へ記録します。
 旧 state に記録された相対パスはプロセスの作業ディレクトリ基準で解決される
-ため、作業ディレクトリが変わると一致せず拒否されます。
+ため、作業ディレクトリが変わると一致せず拒否されます。`effSetChunk` は
+chunk を読み戻して反映を検証し、chunk 非対応や無視された復元は成功扱いに
+しません。state で表示名・ベンダー・プロダクトが変わった場合は、内部
+プラグインの identity を再計算して `audioMasterUpdateDisplay` でホストへ
+通知します。
+
+内部 VST2 の `effEditOpen` が失敗した場合はラッパーも失敗を返します。
+内部プラグインの `Resume` に失敗した場合は、外側ホストが成功と判断しても
+process は出力を無音で埋め、理由を stderr に出力します（VST2 の
+`effMainsChanged` には失敗を返す規約がありません）。外側ホストが time info
+を提供しない場合、内部 VST2 には `receiveVstTimeInfo` を提供すると嘘を
+つかず、`sendVstTimeInfo` も 0 を返します。
 
 設定が見つからない場合や内部プラグインの読み込みに失敗した場合でも、
 `plugwith-vst2` は 2 in / 2 out のパススルー・プラグインとして読み込まれ、

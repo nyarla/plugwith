@@ -87,7 +87,9 @@ type Info struct {
 	LatencySamples   *uint32 `json:"latencySamples,omitempty"`
 	TailSamples      *uint32 `json:"tailSamples,omitempty"`
 	// HasEditor is always false for Probe, which must not create editor
-	// views. Open sets it when the selected class has an edit controller.
+	// views. Open sets it only when createView("editor") returns a view that
+	// supports X11 embedding. An edit controller that cannot produce an X11
+	// view reports false (V3-01).
 	HasEditor bool `json:"hasEditor"`
 
 	Parameters   []Parameter   `json:"parameters,omitempty"`

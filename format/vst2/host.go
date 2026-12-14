@@ -49,8 +49,15 @@ type Host struct {
 	OutputLatency int
 	// ProcessLevel is returned for HostGetCurrentProcessLevel. It should
 	// be ProcessLevelRealtime while processing audio and
-	// ProcessLevelUser otherwise.
+	// ProcessLevelUser otherwise. Use ProcessLevelFunc when the level
+	// changes from the audio thread, because reading this field from a GUI
+	// thread while the audio thread writes it is a data race.
 	ProcessLevel vst2.ProcessLevel
+	// ProcessLevelFunc, when not nil, answers HostGetCurrentProcessLevel
+	// and takes precedence over ProcessLevel. It lets a host keep the
+	// current level in an atomic and publish it without writing a shared
+	// field from the audio thread (V2-05).
+	ProcessLevelFunc func() vst2.ProcessLevel
 	// TimeInfo is returned for HostGetTime. A nil value tells the plugin
 	// that time information is not available.
 	TimeInfo *vst2.TimeInfo
@@ -140,6 +147,9 @@ func (h *Host) Callback() vst2.HostCallbackFunc {
 			}
 			return int64(h.OutputLatency)
 		case vst2.HostGetCurrentProcessLevel:
+			if h.ProcessLevelFunc != nil {
+				return int64(h.ProcessLevelFunc())
+			}
 			return int64(h.ProcessLevel)
 		case vst2.HostGetAutomationState:
 			return int64(vst2.AutomationOff)

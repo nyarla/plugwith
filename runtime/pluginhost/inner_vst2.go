@@ -5,6 +5,7 @@ import (
 	"log"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
@@ -40,6 +41,10 @@ type vst2Hosted struct {
 	outputMu sync.Mutex
 	output   []MIDIEvent
 
+	// processLevel is published through Host.ProcessLevelFunc so the audio
+	// thread does not write a plain Host field read by a GUI thread.
+	processLevel atomic.Int32
+
 	timeMu      sync.RWMutex
 	timeInfo    vst2.TimeInfo
 	hasTimeInfo bool
@@ -65,13 +70,23 @@ func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
 		// can be queried.
 		h.SendEvents = true
 		h.ReceiveEvents = true
-		h.TimeInfoFunc = func(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
-			if a.callbacks.TimeInfo != nil {
-				if info := a.callbacks.TimeInfo(flags); info != nil {
-					return info
+		a.processLevel.Store(int32(vst2.ProcessLevelUser))
+		h.ProcessLevelFunc = func() vst2.ProcessLevel {
+			return vst2.ProcessLevel(a.processLevel.Load())
+		}
+		// Do not answer receiveVstTimeInfo / HostGetTime unless the
+		// wrapper's outer host really provides transport. A function that
+		// always returns nil still tells the plugin that time info exists
+		// (V2-10).
+		if a.callbacks.TimeInfoAvailable || a.callbacks.TimeInfo != nil {
+			h.TimeInfoFunc = func(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
+				if a.callbacks.TimeInfo != nil {
+					if info := a.callbacks.TimeInfo(flags); info != nil {
+						return info
+					}
 				}
+				return a.currentTimeInfo()
 			}
-			return a.currentTimeInfo()
 		}
 		h.Automate = func(index int32, value float32) {
 			if a.callbacks.Automate != nil {
@@ -258,10 +273,37 @@ func (a *vst2Hosted) GetChunk(isProgram bool) []byte {
 }
 
 func (a *vst2Hosted) SetChunk(data []byte, isProgram bool) error {
+	plugin := a.plugin()
+	if plugin == nil {
+		return fmt.Errorf("inner VST2 plugin is closed")
+	}
+	kind := "bank"
 	if isProgram {
-		a.plugin().SetProgramData(data)
+		kind = "program"
+	}
+	if len(data) > 0 && plugin.Flags()&vst2.PluginProgramChunks == 0 {
+		return fmt.Errorf("inner VST2 plugin does not support %s chunks", kind)
+	}
+	if isProgram {
+		plugin.SetProgramData(data)
 	} else {
-		a.plugin().SetBankData(data)
+		plugin.SetBankData(data)
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	// effSetChunk has no reliable return value. Read the chunk back and
+	// treat an empty result as a refusal instead of reporting success for a
+	// state that was silently dropped (V2-08). A plugin may normalise the
+	// bytes, so only a completely empty readback is an error.
+	var restored []byte
+	if isProgram {
+		restored = plugin.GetProgramData()
+	} else {
+		restored = plugin.GetBankData()
+	}
+	if len(restored) == 0 {
+		return fmt.Errorf("inner VST2 plugin did not retain the %s chunk", kind)
 	}
 	return nil
 }
@@ -279,7 +321,7 @@ func (a *vst2Hosted) State() ([]byte, error) {
 func (a *vst2Hosted) SetState(data []byte) error {
 	state, err := decodeVST2State(data)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrStateFormat, err)
 	}
 	// A plugin that only exposes one kind of chunk reports nil for the other
 	// half. Sending an empty effSetChunk for that half would clear the chunk
@@ -389,11 +431,8 @@ func (a *vst2Hosted) processFloatInner(frames int, inputs, outputs [][]float32, 
 	a.clearFloatOutputs()
 	a.copyFloatInputs(frames, inputs)
 	a.sendEvents(frames, events)
-	host := a.inst.Host()
-	if host != nil {
-		host.ProcessLevel = vst2.ProcessLevelRealtime
-		defer func() { host.ProcessLevel = vst2.ProcessLevelUser }()
-	}
+	a.processLevel.Store(int32(vst2.ProcessLevelRealtime))
+	defer a.processLevel.Store(int32(vst2.ProcessLevelUser))
 	a.plugin().ProcessFloat(a.inFloat, a.outFloat)
 	a.copyFloatOutputs(frames, outputs)
 	return a.takeOutput(), nil
@@ -404,11 +443,8 @@ func (a *vst2Hosted) processDoubleInner(frames int, inputs, outputs [][]float64,
 	a.clearDoubleOutputs()
 	a.copyDoubleInputs(frames, inputs)
 	a.sendEvents(frames, events)
-	host := a.inst.Host()
-	if host != nil {
-		host.ProcessLevel = vst2.ProcessLevelRealtime
-		defer func() { host.ProcessLevel = vst2.ProcessLevelUser }()
-	}
+	a.processLevel.Store(int32(vst2.ProcessLevelRealtime))
+	defer a.processLevel.Store(int32(vst2.ProcessLevelUser))
 	a.plugin().ProcessDouble(a.inDouble, a.outDouble)
 	a.copyDoubleOutputs(frames, outputs)
 	return a.takeOutput(), nil
@@ -651,7 +687,28 @@ func (a *vst2Hosted) takeOutput() []MIDIEvent {
 }
 
 func (a *vst2Hosted) ParamDisplayAt(index int, value float32) string {
-	return a.ParamDisplay(index)
+	plugin := a.plugin()
+	if plugin == nil || index < 0 || index >= plugin.NumParams() {
+		return ""
+	}
+	if value < 0 {
+		value = 0
+	}
+	if value > 1 {
+		value = 1
+	}
+	current := plugin.ParamValue(index)
+	if value == current {
+		return plugin.ParamValueName(index)
+	}
+	// VST2 has no "display this value" API. Set the parameter temporarily,
+	// read the display text, then put the original value back. Calls into a
+	// plugin are serialized by lib/vst2, so the temporary change can not
+	// race an audio callback (V2-09).
+	plugin.SetParamValue(index, value)
+	text := plugin.ParamValueName(index)
+	plugin.SetParamValue(index, current)
+	return text
 }
 
 func (a *vst2Hosted) EditorCanResize() bool { return false }
@@ -680,7 +737,13 @@ func (a *vst2Hosted) EditorRect() (width, height int, ok bool) {
 }
 
 func (a *vst2Hosted) OpenEditor(parent uintptr) error {
-	a.plugin().Dispatch(vst2.PlugEditOpen, 0, 0, pointerFromUintptr(parent), 0)
+	plugin := a.plugin()
+	if plugin == nil {
+		return fmt.Errorf("inner VST2 plugin is closed")
+	}
+	if result := plugin.Dispatch(vst2.PlugEditOpen, 0, 0, pointerFromUintptr(parent), 0); result == 0 {
+		return fmt.Errorf("inner VST2 plugin refused effEditOpen")
+	}
 	return nil
 }
 

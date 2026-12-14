@@ -45,6 +45,7 @@ var fixtureSpecs = []fixtureSpec{
 	{name: "gain-process-notquiet", source: "gain", flags: []string{"-DPWCLAP_RETURN_STATUS=2"}},
 	{name: "gain-process-tail", source: "gain", flags: []string{"-DPWCLAP_RETURN_STATUS=3"}},
 	{name: "gain-process-sleep", source: "gain", flags: []string{"-DPWCLAP_RETURN_STATUS=4"}},
+	{name: "gain-clapnotes", source: "gain", flags: []string{"-DPWCLAP_NOTE_DIALECT_CLAP_ONLY=1", "-DPWCLAP_NOTE_ECHO_CLAP_ONLY=1"}},
 	{name: "gain-guifloat", source: "gain", flags: []string{"-DPWCLAP_GUI_PREFER_FLOATING=1"}},
 	{name: "gain-guifail", source: "gain", flags: []string{"-DPWCLAP_GUI_SHOW_FAIL=1"}},
 	{name: "gain-guiclosed", source: "gain", flags: []string{"-DPWCLAP_GUI_CLOSED_ON_HIDE=1"}},

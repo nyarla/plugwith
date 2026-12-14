@@ -235,6 +235,10 @@ func (b *Bridge) debugf(format string, args ...any) {
 
 func (b *Bridge) callbacks() pluginhost.Callbacks {
 	return pluginhost.Callbacks{
+		// The outer VST3 host supplies ProcessContext on every block and
+		// setTransportContext forwards it through Hosted.SetTimeInfo. An
+		// inner VST2 plugin can therefore answer receiveVstTimeInfo (V2-10).
+		TimeInfoAvailable: true,
 		Automate: func(index int32, value float32) {
 			b.queueAutomationEdit(index, value)
 		},

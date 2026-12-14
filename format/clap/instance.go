@@ -31,11 +31,13 @@ type OpenOptions struct {
 	// its mandatory id or name is skipped and does not occupy an index. It
 	// defaults to 0.
 	PluginIndex int
-	// SampleRate is reported to the plugin by Activate. It defaults to
-	// 44100.
+	// SampleRate is the default used by Activate when its sample rate is
+	// zero or invalid. It defaults to 44100. An explicit Activate argument
+	// always wins (CL-02).
 	SampleRate float64
-	// MinFrames and MaxFrames bound the process block size. MaxFrames
-	// defaults to 8192.
+	// MinFrames and MaxFrames are the defaults used by Activate when its
+	// frame arguments are zero. MaxFrames defaults to 8192. An explicit
+	// Activate argument always wins (CL-02).
 	MinFrames uint32
 	MaxFrames uint32
 	// Debug, when not nil, receives a line for every lifecycle call.
@@ -87,6 +89,11 @@ type Instance struct {
 	Info *Info
 
 	core *core.Instance
+	// noteInput selects how raw MIDI is delivered to the plugin. When no
+	// note input advertises CLAP_NOTE_DIALECT_MIDI, note on/off messages are
+	// converted to clap_event_note for the first port that accepts the CLAP
+	// dialect (CL-03).
+	noteInput noteInputMode
 }
 
 // Open loads the CLAP library at path and creates one of its plugins. The
@@ -125,7 +132,11 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 	}
 
 	info := infoFromInstance(opened.Info(), opened.ParameterCount())
-	return &Instance{Info: &info, core: opened}, nil
+	return &Instance{
+		Info:      &info,
+		core:      opened,
+		noteInput: chooseNoteInputMode(opened.NoteInputs()),
+	}, nil
 }
 
 // Close deactivates and destroys the plugin and releases the library. The
@@ -284,12 +295,15 @@ type ProcessResult struct {
 
 // Process runs the plugin for one process cycle with 32-bit audio. Blocks
 // larger than the activated maximum frame count are split into several plugin
-// calls. Use ProcessDouble for 64-bit audio.
+// calls. Raw MIDI note on/off events are converted to clap_event_note when the
+// plugin's note input ports only accept the CLAP dialect; other MIDI messages
+// (including SysEx) are dropped in that mode (CL-03). Use ProcessDouble for
+// 64-bit audio.
 func (i *Instance) Process(frame ProcessFrame) (ProcessResult, error) {
 	if i == nil || i.core == nil {
 		return ProcessResult{}, errors.New("clap plugin is closed")
 	}
-	result, err := i.core.ProcessFloat(frame.Frames, frame.Inputs, frame.Outputs, coreEvents(frame.Events))
+	result, err := i.core.ProcessFloat(frame.Frames, frame.Inputs, frame.Outputs, i.coreEvents(frame.Events))
 	converted := ProcessResult{
 		Status:           int32(result.Status),
 		Events:           midiEventsFromCore(result.Events),
@@ -301,12 +315,13 @@ func (i *Instance) Process(frame ProcessFrame) (ProcessResult, error) {
 // ProcessDouble runs the plugin for one process cycle with 64-bit audio.
 // Blocks larger than the activated maximum frame count are split into several
 // plugin calls. The plugin must advertise 64-bit support on every audio port;
-// use SupportsDouble to check that before calling it (CL-14).
+// use SupportsDouble to check that before calling it (CL-14). Note dialect
+// conversion is the same as in Process (CL-03).
 func (i *Instance) ProcessDouble(frame DoubleFrame) (ProcessResult, error) {
 	if i == nil || i.core == nil {
 		return ProcessResult{}, errors.New("clap plugin is closed")
 	}
-	result, err := i.core.ProcessDouble(frame.Frames, frame.Inputs, frame.Outputs, coreEvents(frame.Events))
+	result, err := i.core.ProcessDouble(frame.Frames, frame.Inputs, frame.Outputs, i.coreEvents(frame.Events))
 	converted := ProcessResult{
 		Status:           int32(result.Status),
 		Events:           midiEventsFromCore(result.Events),
@@ -374,6 +389,8 @@ func (i *Instance) RefreshInfo() Info {
 	}
 	converted := infoFromInstance(info, i.core.ParameterCount())
 	i.Info = &converted
+	// A note-port rescan can change which dialects the inputs accept.
+	i.noteInput = chooseNoteInputMode(i.core.NoteInputs())
 	return converted
 }
 

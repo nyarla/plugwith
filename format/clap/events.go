@@ -6,11 +6,15 @@ import (
 	core "github.com/nyarla/plugwith/lib/clap"
 )
 
-// coreEvents converts the adapter's raw MIDI events to lib/clap events. The
-// first byte selects between MIDI 1.0 and SysEx, matching the old C shim.
-// Non-SysEx messages are truncated to the three bytes a CLAP MIDI event can
-// carry.
+// coreEvents converts the adapter's raw MIDI events to lib/clap events on
+// note port 0. The first byte selects between MIDI 1.0 and SysEx, matching the
+// old C shim. Non-SysEx messages are truncated to the three bytes a CLAP MIDI
+// event can carry.
 func coreEvents(events []MIDIEvent) []core.Event {
+	return coreEventsOnPort(events, 0)
+}
+
+func coreEventsOnPort(events []MIDIEvent, port int16) []core.Event {
 	if len(events) == 0 {
 		return nil
 	}
@@ -20,14 +24,14 @@ func coreEvents(events []MIDIEvent) []core.Event {
 			continue
 		}
 		if event.Data[0] == 0xF0 {
-			out = append(out, core.SysExEvent(event.Frame, 0, event.Data))
+			out = append(out, core.SysExEvent(event.Frame, port, event.Data))
 			continue
 		}
 		data := event.Data
 		if len(data) > 3 {
 			data = data[:3]
 		}
-		out = append(out, core.MIDIEvent(event.Frame, 0, data))
+		out = append(out, core.MIDIEvent(event.Frame, port, data))
 	}
 	return out
 }
@@ -150,6 +154,82 @@ func parameterChangesFromCore(events []core.Event) []ParameterChange {
 				Value: event.Value,
 			})
 		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// noteInputMode describes how the adapter feeds a plugin's first usable note
+// input port.
+type noteInputMode struct {
+	// convertNotes is true when the port does not accept raw MIDI and the
+	// adapter must encode note on/off as clap_event_note (CL-03).
+	convertNotes bool
+	// port is the index of the selected note input port. Raw MIDI is sent to
+	// the first port that advertises the MIDI dialect; converted notes go to
+	// the first port that advertises the CLAP dialect.
+	port int16
+}
+
+// chooseNoteInputMode prefers raw MIDI whenever a note input supports it,
+// because that preserves MIDI CC, SysEx and program changes. When every port
+// only supports the CLAP dialect, note on/off messages are converted for the
+// first port that accepts it. A plugin with no note ports keeps the raw path:
+// the events are ignored by the plugin, which matches the previous behaviour.
+func chooseNoteInputMode(inputs []NotePort) noteInputMode {
+	for index, port := range inputs {
+		if port.SupportsDialect(NoteDialectMIDI) {
+			return noteInputMode{port: int16(index)}
+		}
+	}
+	for index, port := range inputs {
+		if port.SupportsDialect(NoteDialectCLAP) {
+			return noteInputMode{convertNotes: true, port: int16(index)}
+		}
+	}
+	return noteInputMode{}
+}
+
+// coreEvents converts raw MIDI to the events the selected note dialect
+// accepts. Only note on/off have a CLAP-dialect equivalent; SysEx and other
+// MIDI messages are dropped in that mode because CLAP has no raw MIDI event
+// that a CLAP-only note port would understand.
+func (i *Instance) coreEvents(events []MIDIEvent) []core.Event {
+	if i == nil {
+		return coreEvents(events)
+	}
+	if i.noteInput.convertNotes {
+		return clapNoteEvents(events, i.noteInput.port)
+	}
+	return coreEventsOnPort(events, i.noteInput.port)
+}
+
+func clapNoteEvents(events []MIDIEvent, port int16) []core.Event {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]core.Event, 0, len(events))
+	for _, event := range events {
+		if len(event.Data) < 3 {
+			continue
+		}
+		status := event.Data[0] & 0xF0
+		if status != 0x80 && status != 0x90 {
+			continue
+		}
+		channel := int16(event.Data[0] & 0x0F)
+		key := int16(event.Data[1])
+		if key > 127 {
+			continue
+		}
+		velocity := float64(event.Data[2]) / 127.0
+		eventType := core.EventNoteOff
+		if status == 0x90 && event.Data[2] != 0 {
+			eventType = core.EventNoteOn
+		}
+		out = append(out, core.NoteEvent(eventType, event.Frame, port, channel, key, velocity))
 	}
 	if len(out) == 0 {
 		return nil

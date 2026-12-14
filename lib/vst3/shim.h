@@ -178,6 +178,9 @@ int32_t pwvst3_instance_midi_output_channels(pwvst3_instance* instance);
 uint32_t pwvst3_instance_latency_samples(pwvst3_instance* instance);
 uint32_t pwvst3_instance_tail_samples(pwvst3_instance* instance);
 int pwvst3_instance_has_editor(pwvst3_instance* instance);
+/* Probes createView("editor") + X11 embedding support once and caches it.
+ * has_editor reports the edit controller presence, which is separate. */
+int pwvst3_instance_has_editor_view(pwvst3_instance* instance);
 
 int32_t pwvst3_instance_bus_count(pwvst3_instance* instance);
 int pwvst3_instance_bus_info(pwvst3_instance* instance, int32_t index, pwvst3_bus_info* out);

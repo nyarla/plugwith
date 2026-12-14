@@ -359,7 +359,7 @@ func (a *vst3Hosted) State() ([]byte, error) {
 func (a *vst3Hosted) SetState(data []byte) error {
 	state, err := decodeVST3State(data)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrStateFormat, err)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

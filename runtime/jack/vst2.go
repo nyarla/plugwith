@@ -66,6 +66,11 @@ type vst2Runtime struct {
 	transport jackTransport
 	timeInfo  atomic.Pointer[vst2.TimeInfo]
 
+	// processLevel is published through Host.ProcessLevelFunc so the audio
+	// thread never writes the Host field while a GUI thread reads it
+	// (V2-05).
+	processLevel atomic.Int32
+
 	mu sync.Mutex
 
 	done     chan struct{}
@@ -92,6 +97,10 @@ func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Clie
 		done:        make(chan struct{}),
 	}
 	r.host.TimeInfoFunc = r.timeInfoFunc
+	r.processLevel.Store(int32(vst2.ProcessLevelUser))
+	r.host.ProcessLevelFunc = func() vst2.ProcessLevel {
+		return vst2.ProcessLevel(r.processLevel.Load())
+	}
 	return r, nil
 }
 
@@ -120,7 +129,6 @@ func (r *vst2Runtime) start() error {
 	if r.plan.midiOut {
 		r.host.ProcessEvents = r.processPluginEvents
 	}
-	r.host.ProcessLevel = vst2.ProcessLevelRealtime
 
 	if code := r.client.SetProcessCallback(r.process); code != 0 {
 		return fmt.Errorf("cannot set the JACK process callback: %w", jacklib.StrError(code))
@@ -286,6 +294,13 @@ func (r *vst2Runtime) process(nframes uint32) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	// A plugin may ask for the current process level from the process
+	// callback or from an event callback made inside it. Report realtime
+	// only for the duration of the callback and restore the user level
+	// afterwards (V2-05).
+	restoreLevel := r.enterProcessLevel()
+	defer restoreLevel()
+
 	frames := int(nframes)
 	if frames <= 0 {
 		return 0
@@ -323,6 +338,18 @@ func (r *vst2Runtime) process(nframes uint32) int {
 	r.midiOutBuffer = nil
 	r.frames = 0
 	return 0
+}
+
+// enterProcessLevel marks the host as processing realtime and returns a
+// function that restores the user level. The JACK process callback calls it
+// around every block so editor / idle callbacks do not see stale realtime
+// state (V2-05).
+func (r *vst2Runtime) enterProcessLevel() func() {
+	if r.host == nil {
+		return func() {}
+	}
+	r.processLevel.Store(int32(vst2.ProcessLevelRealtime))
+	return func() { r.processLevel.Store(int32(vst2.ProcessLevelUser)) }
 }
 
 func (r *vst2Runtime) processFloat(frames int) {

@@ -46,11 +46,12 @@ type OpenOptions struct {
 	// library must expose exactly one plugin; otherwise ErrMultiplePlugins is
 	// returned.
 	PluginID string
-	// SampleRate is the default reported to the plugin by Activate. It
-	// defaults to 44100.
+	// SampleRate is the default passed to Activate when its sample rate is
+	// zero or invalid. It defaults to 44100.
 	SampleRate float64
-	// MinFrames and MaxFrames are the default process block bounds used by
-	// Activate. MaxFrames defaults to 8192 and is capped at MaxBlockFrames.
+	// MinFrames and MaxFrames are the defaults Activate uses when its frame
+	// arguments are zero. MaxFrames defaults to 8192 and is capped at
+	// MaxBlockFrames. An explicit Activate argument always wins (CL-02).
 	MinFrames uint32
 	MaxFrames uint32
 	// Debug enables progress logging for this instance.

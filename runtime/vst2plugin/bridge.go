@@ -106,9 +106,14 @@ func plugwithVST2Main(audioMaster unsafe.Pointer) unsafe.Pointer {
 // panic guard here means the cgo export is only pointer bookkeeping and the
 // recovery path can be exercised without cgo in tests.
 func dispatchWithRecovery(plugin *Plugin, opcode, index int32, value int64, ptr unsafe.Pointer, opt float32) int64 {
-	return panicguard.Value("goVST2Dispatch", pluginPanicReport(plugin), func() int64 {
+	result := panicguard.Value("goVST2Dispatch", pluginPanicReport(plugin), func() int64 {
 		return plugin.dispatch(opcode, index, value, ptr, opt)
 	})
+	// setChunk records a display change under p.mu; notify the host only
+	// after dispatch returns so the callback can not re-enter the wrapper
+	// while the lock is held (V2-07).
+	plugin.flushPendingDisplay()
+	return result
 }
 
 func processFloatWithRecovery(plugin *Plugin, inputs, outputs unsafe.Pointer, frames int) {

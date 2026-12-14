@@ -40,6 +40,9 @@ func writeCLAPInfo(w io.Writer, info *clap.Info, short bool) {
 	row("Latency:", "%s", vst3LatencyString(info.LatencySamples))
 	row("Tail:", "%s", vst3TailString(info.TailSamples))
 	row("Editor:", "%s", yesNo(info.HasEditor))
+	if info.DescriptorOnly {
+		row("Probe:", "descriptor only (ports, parameters, latency and state are not inspected)")
+	}
 
 	if short {
 		tw.Flush()

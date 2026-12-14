@@ -76,8 +76,13 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
+	info := infoFromCore(instance.Info())
+	// HasEditor means "an X11 editor view can be created", not merely "an
+	// edit controller exists" (V3-01). Probe once on the main thread and
+	// cache the result; CreateView clears it if the actual creation fails.
+	info.HasEditor = instance.HasEditorView()
 	return &Instance{
-		Info: infoFromCore(instance.Info()),
+		Info: info,
 		core: instance,
 	}, nil
 }
@@ -235,6 +240,7 @@ func (i *Instance) RefreshInfo() Info {
 		return Info{}
 	}
 	info := infoFromCore(i.core.RefreshInfo())
+	info.HasEditor = i.core.HasEditorView()
 	if info.Path == "" && info.PluginName == "" {
 		// lib/vst3 returns the zero Info for a closed instance.
 		return Info{}

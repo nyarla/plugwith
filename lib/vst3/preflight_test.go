@@ -196,3 +196,43 @@ func TestModulePathPrefersMachineDirectory(t *testing.T) {
 		t.Errorf("ModulePath = %q, want %q", got, want)
 	}
 }
+
+func TestModulePathRejectsOtherArchitecture(t *testing.T) {
+	module := fixtureModule(t, "gain")
+	bundle := filepath.Join(t.TempDir(), "OtherArch.vst3")
+	dir := filepath.Join(bundle, "Contents", "other-linux")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "OtherArch.so"), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ModulePath(bundle); err == nil {
+		t.Fatal("ModulePath accepted a bundle without the host architecture")
+	}
+}
+
+func TestModulePathRejectsAmbiguousModules(t *testing.T) {
+	module := fixtureModule(t, "gain")
+	bundle := filepath.Join(t.TempDir(), "Ambiguous.vst3")
+	dir := filepath.Join(bundle, "Contents", machineName()+"-linux")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Helper.so", "Plugin.so"} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ModulePath(bundle); err == nil {
+		t.Fatal("ModulePath chose one of two unrelated .so files")
+	}
+}

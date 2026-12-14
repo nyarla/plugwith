@@ -102,7 +102,7 @@ func TestProcessInputEventLimit(t *testing.T) {
 		Outputs: makeChannels(2, 16),
 		Events:  events,
 	})
-	if err == nil || !strings.Contains(err.Error(), "cannot queue") {
+	if err == nil || !strings.Contains(err.Error(), "event limit") {
 		t.Fatalf("over-limit process error = %v", err)
 	}
 	// The next, smaller batch must still work; a failed push must not leave
