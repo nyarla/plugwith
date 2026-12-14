@@ -30,20 +30,7 @@ func Link() {
 	C.pw_vst3_link()
 }
 
-// getenv reads the process environment through libc instead of the Go
-// runtime's cached environment. A Go c-shared library loaded into an already
-// running Go process can otherwise miss variables changed by os.Setenv in the
-// host. It also matches what non-Go VST3 hosts observe.
-func getenv(name string) string {
-	cname := C.CString(name)
-	defer C.free(unsafe.Pointer(cname))
-	value := C.getenv(cname)
-	if value == nil {
-		return ""
-	}
-	return C.GoString(value)
-}
-
+// selfPath returns the path of the loaded wrapper shared library.
 func selfPath() (string, bool) {
 	buf := make([]byte, 4096)
 	if C.pw_vst3_self_path((*C.char)(unsafe.Pointer(&buf[0])), C.uint32_t(len(buf))) == 0 {
@@ -1369,10 +1356,11 @@ func goVST3Description(out *C.pw_vst3_description) C.int {
 		if desc.Product == "" {
 			desc.Product = desc.Name
 		}
+		// desc.Version is a byte-packed VST2 vendor version, not a decimal
+		// version, so it must not be decoded here. An empty VersionText is
+		// left empty; the shim substitutes "1.0.0" for a class that has no
+		// version string.
 		version := desc.VersionText
-		if version == "" {
-			version = fmt.Sprintf("%d.%d.%d", desc.Version/1000, (desc.Version/10)%100, desc.Version%10)
-		}
 		copyCCharArray(&out.name[0], len(out.name), desc.Name)
 		copyCCharArray(&out.vendor[0], len(out.vendor), desc.Vendor)
 		copyCCharArray(&out.product[0], len(out.product), desc.Product)
@@ -1398,18 +1386,70 @@ func goVST3Description(out *C.pw_vst3_description) C.int {
 // pluginUIDs derives stable VST3 class ids from the wrapper configuration.
 // Copies of the wrapper with different sidecar files therefore expose
 // different classes, which is required when a host indexes plugins by UID.
+//
+// The identity prefers the inner plugin's own class / CLAP ID and only uses
+// the source path when the format exposes no stable ID. Moving or renaming a
+// plugin file therefore keeps the class IDs the host stored in its project
+// (X-13).
 func pluginUIDs(desc pluginhost.Description) ([16]byte, [16]byte) {
-	identity := strings.Join([]string{
-		desc.SourcePath, desc.SourceID, desc.Name, desc.Vendor, desc.Product,
-		desc.VersionText, fmt.Sprint(desc.UniqueID),
-	}, "\x00")
-	processorSum := sha256.Sum256([]byte("processor\x00" + identity))
-	controllerSum := sha256.Sum256([]byte("controller\x00" + identity))
-	var processor [16]byte
-	var controller [16]byte
-	copy(processor[:], processorSum[:16])
-	copy(controller[:], controllerSum[:16])
+	identity := pluginIdentity(desc)
+	processor := classID("processor", identity)
+	controller := classID("controller", identity)
+
+	// A VST3 class ID must not be all zero, and the component and controller
+	// must not share one ID. SHA-256 truncation makes either case extremely
+	// unlikely, but a broken description could still produce a duplicate;
+	// rehash with a counter until the two IDs are distinct and non-zero.
+	for salt := 1; (isZeroUID(processor) || processor == controller) && salt < 256; salt++ {
+		processor = classID("processor", identity+saltSuffix(salt))
+	}
+	for salt := 1; (isZeroUID(controller) || processor == controller) && salt < 256; salt++ {
+		controller = classID("controller", identity+saltSuffix(salt))
+	}
 	return processor, controller
+}
+
+func classID(role, identity string) [16]byte {
+	sum := sha256.Sum256([]byte(role + "\x00" + identity))
+	var id [16]byte
+	copy(id[:], sum[:16])
+	return id
+}
+
+func saltSuffix(salt int) string {
+	return "\x00salt=" + fmt.Sprint(salt)
+}
+
+func isZeroUID(id [16]byte) bool {
+	for _, value := range id {
+		if value != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// pluginIdentity is the stable part of the wrapper class ID. SourceID and
+// UniqueID identify the inner plugin; the file path is only appended when the
+// inner format reports neither.
+func pluginIdentity(desc pluginhost.Description) string {
+	parts := make([]string, 0, 7)
+	if id := strings.TrimSpace(desc.SourceID); id != "" {
+		parts = append(parts, "id="+strings.ToLower(id))
+	}
+	if desc.UniqueID != 0 {
+		parts = append(parts, "uid="+fmt.Sprint(desc.UniqueID))
+	}
+	parts = append(parts,
+		"name="+desc.Name,
+		"vendor="+desc.Vendor,
+		"product="+desc.Product,
+		"version="+desc.VersionText,
+	)
+	if strings.TrimSpace(desc.SourceID) == "" && desc.UniqueID == 0 {
+		parts = append(parts, "path="+desc.SourcePath)
+	}
+	return strings.Join(parts, "\x00")
 }
 
 //export goVST3Initialize

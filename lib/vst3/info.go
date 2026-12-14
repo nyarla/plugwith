@@ -4,7 +4,7 @@ import "path/filepath"
 
 // Info is the runtime information of an opened audio module class.
 type Info struct {
-	// Path is the bundle or module path passed to Open.
+	// Path is the absolute, cleaned bundle or module path passed to Open.
 	Path string
 	// FileName is the base name of Path.
 	FileName string

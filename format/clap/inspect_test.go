@@ -267,3 +267,26 @@ func writeTextFile(t *testing.T, content string) string {
 	}
 	return path
 }
+
+func TestProbeNormalizesRelativePath(t *testing.T) {
+	path := fixtureModule(t, "gain")
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infos, err := Probe(relative)
+	if err != nil {
+		t.Fatalf("Probe(%q): %v", relative, err)
+	}
+	abs, err := filepath.Abs(relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 1 || infos[0].Path != filepath.Clean(abs) {
+		t.Errorf("Probe paths = %+v, want %q", infos, filepath.Clean(abs))
+	}
+}

@@ -619,3 +619,26 @@ func TestProbeKeepProbeAlive(t *testing.T) {
 		t.Fatalf("second ProbeWith returned %d plugins", len(again))
 	}
 }
+
+func TestProbeNormalizesRelativePath(t *testing.T) {
+	path := buildBundle(t, buildModule(t))
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infos, err := Probe(relative)
+	if err != nil {
+		t.Fatalf("Probe(%q): %v", relative, err)
+	}
+	abs, err := filepath.Abs(relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 1 || infos[0].Path != filepath.Clean(abs) {
+		t.Errorf("Probe paths = %+v, want %q", infos, filepath.Clean(abs))
+	}
+}

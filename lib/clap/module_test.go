@@ -2,6 +2,7 @@ package clap
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -364,5 +365,43 @@ func TestInstanceSurvivesModuleClose(t *testing.T) {
 	}
 	if err := inst.CreateGUI(GUIApiX11, false); err != nil {
 		t.Fatalf("CreateGUI after Module.Close: %v", err)
+	}
+}
+
+func TestOpenNormalizesRelativeModulePath(t *testing.T) {
+	path := fixtureModule(t, "gain")
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := Open(relative, Options{})
+	if err != nil {
+		t.Fatalf("Open(%q): %v", relative, err)
+	}
+	defer module.Close()
+
+	abs, err := filepath.Abs(relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs = filepath.Clean(abs)
+	if module.Path() != abs {
+		t.Errorf("Path = %q, want %q", module.Path(), abs)
+	}
+	plugins := module.Plugins()
+	if len(plugins) != 1 || plugins[0].Path != abs {
+		t.Errorf("descriptor paths = %+v, want %q", plugins, abs)
+	}
+	inst, err := module.Open("", OpenOptions{})
+	if err != nil {
+		t.Fatalf("module.Open: %v", err)
+	}
+	defer inst.Close()
+	if inst.Path() != abs || inst.Info().Path != abs {
+		t.Errorf("instance paths = %q/%q, want %q", inst.Path(), inst.Info().Path, abs)
 	}
 }

@@ -1,10 +1,5 @@
 package vst2plugin
 
-import (
-	"hash/fnv"
-	"strings"
-)
-
 func maxInt(a, b int) int {
 	if a > b {
 		return a
@@ -27,19 +22,6 @@ func copyASCII(dst []byte, s string) {
 		w++
 	}
 	dst[w] = 0
-}
-
-// uniqueIDFor returns a stable VST2 unique ID for formats that do not expose
-// one. The value is derived from the plugin identity, so two wrappers for the
-// same plugin report the same ID and different plugins do not collide.
-func uniqueIDFor(parts ...string) int32 {
-	return int32(fnv32(strings.Join(parts, "\x00")))
-}
-
-func fnv32(value string) uint32 {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(value))
-	return h.Sum32()
 }
 
 func midiMessageLength(status byte) int {

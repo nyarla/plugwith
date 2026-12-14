@@ -52,6 +52,10 @@
 #ifndef PWCLAP_NO_GUI
 #define PWCLAP_NO_GUI 0
 #endif
+
+#ifndef PWCLAP_NO_VERSION
+#define PWCLAP_NO_VERSION 0
+#endif
 #ifndef PWCLAP_NO_64
 #define PWCLAP_NO_64 0
 #endif
@@ -141,7 +145,11 @@ static const clap_plugin_descriptor_t gain_descriptor = {
 	.url = "https://example.com/plugwith",
 	.manual_url = "https://example.com/plugwith/manual",
 	.support_url = "https://example.com/plugwith/support",
+#if PWCLAP_NO_VERSION
+	.version = NULL,
+#else
 	.version = "1.2.3",
+#endif
 	.description = "plugwith CLAP test plugin",
 	.features = gain_features,
 };

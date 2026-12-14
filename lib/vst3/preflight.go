@@ -142,7 +142,18 @@ func hasEntryPoint(path string) bool {
 // Preflight checks that path is something the VST3 shim can load. The check
 // runs before dlopen so that an obvious mismatch is reported clearly and the
 // loader is never asked to resolve a file that is not a VST3 plugin.
+//
+// The platform check runs first and matches Open: on platforms without a VST3
+// loader it returns ErrUnsupported without trying to resolve a bundle (X-29).
 func Preflight(path string) error {
+	if runtimeUnsupported() {
+		return &Error{
+			Path:    path,
+			Op:      "preflight",
+			Message: "unsupported platform",
+			Kind:    ErrUnsupported,
+		}
+	}
 	modulePath, err := ModulePath(path)
 	if err != nil {
 		return err
@@ -157,14 +168,6 @@ func Preflight(path string) error {
 			Op:      "preflight",
 			Message: "module path is a directory",
 			Kind:    ErrNotVST3,
-		}
-	}
-	if runtime.GOOS != "linux" {
-		return &Error{
-			Path:    modulePath,
-			Op:      "preflight",
-			Message: "unsupported platform",
-			Kind:    ErrUnsupported,
 		}
 	}
 	f, err := elf.Open(modulePath)

@@ -1,7 +1,7 @@
 # plugwith 現行タスク
 
-- 対象リビジョン: `main` (`57a4163a55455b2c1d2ea058a5ca2b1b343bfa87`, 2026-12-12)
-- 最終更新: 2026-12-13
+- 対象リビジョン: `tasks-p1` (`e90841c`, 2026-12-14)
+- 最終更新: 2026-12-14
 - 対象: `cmd/`, `format/`, `lib/`, `runtime/`, `gui/`, `host/`, `default.nix`, `flake.nix`, `.github/`, `README.md`, `docs/`
 - 位置づけ: 現行実装の仕様・制約・課題・優先順位を 1 か所に集約したもの。形式ごとの機能差を埋めるためのチェックリストと、次に着手する順番を中心に構成する。
 - 前回文書との差異: 前回は `f3fba3d`（VST2 / VST3 / CLAP の `lib/` 移行直後）を対象にしていた。今回の更新で `57a4163` までを取り込み、X-27（`Hosted` の完全 state / transport / output automation）、V2-13（VST2 latency / tail）、V3-06〜V3-10（VST3 state / output changes / context / programs / bus）、X-02 / X-14 / X-17 / X-21 / V2-11 / CL-06 の安全修正を反映した。前回文書のヘッダーは `f3fba3d` のままだったが、本文にはその後の変更が一部混在していたため、今回コードを読み直して整合させた。
@@ -87,7 +87,7 @@
 | ラッパーの state | VST2 chunk + パラメータ | 内部 VST3 の component / controller state + パラメータ | 内部 CLAP の state + パラメータ | 内部 state を丸ごと保存・復元する |
 | モジュール保持 | アンロード | 終了まで保持 | `lib/clap` の `KeepModuleLoaded` を `format` へ公開 | 共通オプションにする |
 
-今回の更新で X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19 は解消した。残るパリティの中心は CL-14（double）と CL-16（keep loaded）である。
+今回の更新で X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29 は解消した。残るパリティの中心は CL-14（double）と CL-16（keep loaded）である。
 
 ### 1.4 重要な制約
 
@@ -168,9 +168,11 @@
 - VST3 のモジュールは `ModuleExit` / `dlclose` 中の補助スレッドによるクラッシュを避けるため、probe 子プロセスと JACK クライアントではプロセス終了まで保持する。モジュールの明示的なアンロード・再ロードはできない。
 - VST3 の `Info.LatencySamples` / `TailSamples` は `info` に表示し、JACK の出力ポート遅延にも使う。
 - 内部 VST2 の `AEffect` 入出力数は state 復元前に確定する必要がある。初回ロード時は環境変数か設定ファイルが必要。
-- ラッパー設定は環境変数（`PLUGWITH_VST2_PLUGIN` / `PLUGWITH_VST3_PLUGIN` など）、明示設定ファイル（`PLUGWITH_*_CONFIG`、なければ共有ライブラリの隣の sidecar `<so>.conf` または `<stem>.conf`）、`-ldflags -X` の既定値の順にマージする。空のフィールドだけが下位から埋まる。現状は環境変数でプラグインを指定すると sidecar が読まれない（X-18）。
+- `Open` / `Probe` とラッパー設定はパスを絶対化・正規化する。ラッパー state の `Config.Plugin` も正規化済みのパスで保存する（X-12 解消済み）。
+- ラッパー設定は環境変数（`PLUGWITH_VST2_PLUGIN` / `PLUGWITH_VST3_PLUGIN` など）、明示設定ファイル（`PLUGWITH_*_CONFIG`、なければ共有ライブラリの隣の sidecar `<so>.conf` または `<stem>.conf`）、`-ldflags -X` の既定値の順にマージする。空のフィールドだけが下位から埋まる。sidecar は明示設定ファイル（`PLUGWITH_*_CONFIG`）がない限り、環境変数でプラグインを指定した場合にも読む（X-18 解消済み）。
 - VST2 の `AEffect` とコールバック橋渡しの C シムは残る。上流の plugin API は `-tags plugin` と host 側 API が排他で、汎用 dispatcher や `audioMaster` 公開、`AEffect` アクセスもないため、完全置換できない。
 - Linux のみ検証。Nix パッケージの c-shared ビルドと生成した `.so` のロードは、過去ログでは未実行。
+- 非 Linux の `Preflight` は `Open` と同じく `ErrUnsupported` を返す（X-29 解消済み）。
 
 ### 1.5 上限値・固定値
 
@@ -228,9 +230,8 @@
    - `format.Detect` に拡張子・VST3 バンドル・ELF エントリポイントの判定と優先順位を集約し、standalone / JACK / pluginhost が同じ結果を使うようにした。詳細は「4. 解決済み課題」を参照する。
 3. **X-03 / X-04 / X-05（scan と CLI 出力）— 完了**
    - `scan` を VST2 / VST3 / CLAP の混在に対応し、明示パス・`.vst3` バンドル・`.clap` を扱うようにした。存在しないパスは警告して残りの走査を継続する。JSON は常に配列になり、失敗件数の分母から bundled CLAP の複数 info を除外し、`-short` を JSON にも適用した。詳細は「4. 解決済み課題」を参照する。
-4. **X-12 / X-13 / X-18 / X-28 / X-29（パス・ID・設定・環境）**
-   - `Probe` と `Open` で `Info.Path` が変わる。`VersionNumber` が衝突する。`UniqueIDFor` と VST3 クラス ID がパスに依存する。sidecar が環境変数指定時に読まれない。非 Linux の `Preflight` と `Open` が一致しない。
-   - 完了条件: 入口での絶対化・正規化、バージョン位取りの修正、プラグイン固有 ID の優先、フィールド単位の sidecar マージ、プラットフォーム判定の統一。
+4. **X-12 / X-13 / X-18 / X-28 / X-29（パス・ID・設定・環境）— 完了**
+   - `Open` / `Probe` とラッパー設定でパスを絶対化・正規化した。`VersionNumber` の位取りを修正し、`UniqueIDFor` と VST3 クラス ID はプラグイン固有 ID を優先する。sidecar は環境変数指定時にも読み、フィールド単位でマージする。両ラッパーの環境変数取得を libc `getenv` に統一し、非 Linux の `Preflight` を `Open` と同じ `ErrUnsupported` にした。詳細は「4. 解決済み課題」を参照する。
 
 ### P2: 形式パリティとライフサイクル
 
@@ -277,13 +278,13 @@
 - [ ] **X-09** `Hosted` 抽象の形式固有フィールドを整理し、JACK / ラッパーの共通処理を集約する。
 - [ ] **X-10** 重複している MIDI 長、バージョン、カテゴリ、設定、state のユーティリティを統合する。
 - [x] **X-11** デッドコードを削除し、`Bridge.Close` の `closed` を必ず設定する。`closed` は atomic にして Close 後の全 export と再初期化を拒否し、`ProbeDescription` / `CopyASCII` / `vst2plugin.versionNumber` / `vst2plugin.vst2Category` / `initialized` / `hostIOChanged` / `vst2plugin.debugf` を削除した。
-- [ ] **X-12** `Open` / `Probe` / `ModulePath` の入口でパスを絶対化・正規化し、キャッシュキーと state のパスを統一する。
-- [ ] **X-13** `VersionNumber` の位取りと `UniqueIDFor` の一意性を修正し、パス変更でホストの ID が変わらないようにする。
+- [x] **X-12** `Open` / `Probe` / `ModulePath` の入口でパスを絶対化・正規化し、キャッシュキーと state のパスを統一する。
+- [x] **X-13** `VersionNumber` の位取りと `UniqueIDFor` の一意性を修正し、パス変更でホストの ID が変わらないようにする。
 - [x] **X-14** state chunk からの任意プラグイン・パスの再ロードを禁止し、設定済みパス / ID との照合を必須にする。state に記録された選択が設定と一致しない場合は、パラメータも内部 chunk も含めて state 全体を拒否する。
 - [x] **X-15** state のパラメータ復元を ID 優先に変更する。`restoreStateParams` が非 0 の ID を `ParamInfo` と照合し、見つからない場合だけ index にフォールバックする。VST2 内部は ID が 0 なので index を使う。
 - [x] **X-16** state 形式（version 2）を長さ付き TLV と CRC32 にし、未知フィールドを読み飛ばせるようにした。version 1 も読み込める。`HasInner` は `len(InnerChunk) > 0` から求める。
 - [x] **X-17** ラッパーの内部 VST3 / CLAP のインスタンス生成から破棄までを 1 本の OS スレッドに固定する。`runtime/pluginhost` の共通メインスレッドがオーディオ処理以外の全 `Hosted` 呼び出しをディスパッチする。
-- [ ] **X-18** sidecar 設定を環境変数でプラグインを指定した場合にも読み、フィールド単位でマージする。
+- [x] **X-18** sidecar 設定を環境変数でプラグインを指定した場合にも読み、フィールド単位でマージする。
 - [ ] **X-19** ラッパー内の CLAP / VST3 エディタに XEmbed の `EMBEDDED_NOTIFY`、子ウィンドウ map、フォーカス処理を追加する。
 - [ ] **X-20** エディタの有無に関係なく、CLAP / VST3 の main-thread 要求と timer を処理するサービスを設ける。
 - [x] **X-21** VST2 dispatch / VST3 export / VST2 host callback の cgo 境界で panic を recover し、エラー値に変換する。CLAP ラッパーは現行ツリーにないため対象外（`lib/clap` のホストコールバックは C 実装で Go export を持たない）。
@@ -291,8 +292,8 @@
 - [ ] **X-23** Nix / CI のビルド・テスト設定を修正する（`B-01`〜`B-09`）。
 - [ ] **X-24** `runtime/standalone`、`runtime/pluginhost`、JACK 結合、X11、ラッパーの回帰テストを追加する（`T-01`〜`T-08`）。
 - [x] **X-27** `Hosted` に VST3 / CLAP の完全 state / latency / tail / transport / output parameter changes を追加し、内部状態をラッパーから扱えるようにする。
-- [ ] **X-28** ラッパーの環境変数取得を `os.Getenv` と libc `getenv` で統一する。
-- [ ] **X-29** 非 Linux の `Preflight` と `Open` の対応判定を一致させる。
+- [x] **X-28** ラッパーの環境変数取得を `os.Getenv` と libc `getenv` で統一する。
+- [x] **X-29** 非 Linux の `Preflight` と `Open` の対応判定を一致させる。
 - [x] **X-30** CLAP GUI の外側ホストコールバックを `clapHosted.mu` の外で呼ぶ。`OpenEditor` / `EditorIdle` の `SizeWindow` をロック解放後に実行し、`TryLock` で再入を検出する回帰テストを追加した。
 - [ ] **X-31** オーディオスレッドから `mainThreadHosted` のディスパッチを呼ばない、または待ち時間をなくす（新規）。
 - [ ] **X-32** 親プロセスの SIGINT / SIGTERM で probe 子プロセスを残さない（新規）。
@@ -311,8 +312,8 @@
 - [ ] **V2-05** JACK の VST2 ホストが `ProcessLevel` を realtime のまま固定している。process callback の前後で realtime / user を切り替える。
 - [x] **V2-06** VST2 エディタと audio thread の同時呼び出しを直列化する。`lib/vst2.Plugin` の `Dispatch` と `ProcessFloat` / `ProcessDouble` は同じ mutex を共有する（GUI が audio を待たせる副作用は X-06）。
 - [x] **V2-13** VST2 の latency / tail を `Info` とラッパーへ公開する。`format/vst2.Info` に `LatencySamples` / `TailSamples` を追加し、負値は 0、`effGetTailSize == 1` は無限テールとして正規化する。
-- [ ] **X-12** パス正規化と state の `Config.Plugin` の絶対化を統一する。
-- [ ] **X-13** VST2 の `VersionNumber` / `UniqueIDFor` とラッパーの ID 生成を修正する。
+- [x] **X-12** パス正規化と state の `Config.Plugin` の絶対化を統一する。
+- [x] **X-13** VST2 の `VersionNumber` / `UniqueIDFor` とラッパーの ID 生成を修正する。
 - [ ] **X-22** VST2 のアンロード方針を VST3 / CLAP の `KeepLoaded` と統一する。
 - [ ] **X-24** VST2 の 32 ビット、ローダ異常系、ラッパー state のテストを追加する。
 
@@ -323,7 +324,7 @@
 - [x] **X-03** VST2 以外の `scan` を実装した。`format.DiscoverPlugins` が `.vst3` バンドルと `.clap` も探索する。
 - [x] **X-04** JSON / エラー表示を修正した。JSON は常に配列で、`-short` を適用する。
 - [x] **X-05** `scan` の存在しないディレクトリ処理を修正した。警告して残りの走査を継続する。
-- [ ] **X-12** `Probe` / `Open` のパス正規化を統一する。
+- [x] **X-12** `Probe` / `Open` のパス正規化を統一する。
 - [x] **V2-13** VST2 の latency / tail を `info` に表示する。
 
 #### 3.2.3 JACK クライアント
@@ -341,7 +342,7 @@
 - [x] **X-14** state からの任意プラグイン再ロードを禁止する。一致しない state は丸ごと拒否する。
 - [x] **X-15** state のパラメータ復元を ID 優先にする（VST2 内部は index）。
 - [x] **X-16** state 形式の前方互換性と `HasInner` を修正する。
-- [ ] **X-18** sidecar 設定のマージ条件を修正する。
+- [x] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **V2-07** state / 設定変更後に表示名・vendor・product をホストへ反映する。
 - [ ] **V2-08** 内部 VST2 の `effEditOpen` / `effSetChunk` の失敗を検出して返す。
 - [ ] **V2-09** `ParamDisplayAt` が値を無視する問題を修正する。
@@ -351,7 +352,7 @@
 - [x] **X-21** VST2 dispatch / VST3 export の panic を recover する。
 - [ ] **X-25** 不明カテゴリを Effect にしない。
 - [ ] **X-26** `HasEditor` の意味を統一する。
-- [ ] **X-28** VST2 ラッパーの環境変数取得を libc 経由に統一する。
+- [x] **X-28** VST2 ラッパーの環境変数取得を libc 経由に統一する。
 
 #### 3.2.5 VST3 ラッパー（`plugwith-vst3`）
 
@@ -359,13 +360,13 @@
 - [x] **X-14** state からの任意プラグイン再ロードを禁止する。一致しない state は丸ごと拒否する。
 - [x] **X-15** state のパラメータ復元を ID 優先にする。
 - [x] **X-16** state 形式の前方互換性と `HasInner` を修正する。
-- [ ] **X-18** sidecar 設定のマージ条件を修正する。
+- [x] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **V2-08 / V2-09 / V2-10** 内部 VST2 の editor / display / time info を修正する。
 - [x] **V2-13** 内部 VST2 の latency / tail を VST2 / VST3 ホストへ伝える。`Hosted.Latency()` / `Tail()` は `format/vst2.Info` の正規化済みの値を使う。
 - [x] **X-21** VST2 dispatch / VST3 export の panic を recover する。
 - [ ] **X-25** 不明カテゴリを Effect にしない。
 - [ ] **X-26** `HasEditor` の意味を統一する。
-- [ ] **X-28** 環境変数取得を libc 経由に統一する。
+- [x] **X-28** 環境変数取得を libc 経由に統一する。
 - [x] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う。Bridge が index と外側 ParamID を対応付け、安定 ID がない場合だけ index へフォールバックする。
 
 ### 3.3 VST3
@@ -384,8 +385,8 @@
 - [x] **V3-10** `format/vst3` に bus 一覧を公開する。`Info.Buses` に audio / event bus の media type・direction・main / aux・channel 数・名前を追加し、JACK の `sidechain_in_*` と `plugwith info` へ反映した。
 - [x] **V3-11** `restartComponent` のフラグ（IO / latency / parameter / MIDI CC など）を種類別に処理し、`RefreshInfo` を呼ぶ。
 - [x] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う。Bridge が index と外側 ParamID を対応付け、安定 ID がない場合だけ index へフォールバックする。
-- [ ] **X-12** `Probe` / `Open` のパスを絶対化し、`Info.Path` と state のパスを統一する。
-- [ ] **X-13** VST3 の `Info.Version` とラッパーの class ID をパス非依存にする。
+- [x] **X-12** `Probe` / `Open` のパスを絶対化し、`Info.Path` と state のパスを統一する。
+- [x] **X-13** VST3 の `Info.Version` とラッパーの class ID をパス非依存にする。
 - [ ] **X-22** VST3 の `KeepModuleLoaded` / `KeepProbeAlive` を共通オプションにする。
 - [x] **X-33** `lib/vst3.SetState` の失敗時に保留オートメーションを破棄する。`defer ClearPendingParameters()` を追加した。
 - [ ] **X-24** VST3 の残りの結合テストを追加する。state / output changes / context / program / bus と restart flags は実フィクスチャで検証済みだが、JACK の実サーバ、ラッパー越しの state / editor は残る。
@@ -394,7 +395,7 @@
 
 - [x] **X-03** VST3 の `scan` と明示パス対応を追加した。`.vst3` バンドルは 1 件として探索し、明示パスは拡張子に関係なく調べる。
 - [x] **X-04** JSON / エラー表示を修正した。JSON は常に配列で、`-short` を適用する。
-- [ ] **X-12** `Probe` のパスを正規化する。
+- [x] **X-12** `Probe` のパスを正規化する。
 - [ ] **V3-01** `info` の `Editor: no` と `Open` 後の `HasEditor` の差を仕様として明記する。
 - [x] **V3-09** `info` のプログラム表示と `Open` 後の program list API の差を整理する。`info` は `Probe` のスナップショット、`Open` 後は `Instance.ProgramLists` / `ProgramNames` / `CurrentProgram` / `SetProgram` を使う。
 - [ ] **DOC-09** `HasEditor` の意味を README と `info` で統一する。
@@ -409,7 +410,7 @@
 - [ ] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
 - [ ] **X-08** X11 エラー時の無限ループを修正する。
-- [ ] **X-12** モジュールパスの正規化を修正する。
+- [x] **X-12** モジュールパスの正規化を修正する。
 - [ ] **X-22** モジュールのアンロード・再ロード方針を整理する。
 - [x] **V3-03** JACK のレイテンシ補償に `Info.LatencySamples` を使う。
 
@@ -422,7 +423,7 @@
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 VST3 のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドが component / controller の生成から破棄までを扱う。
-- [ ] **X-18** sidecar 設定のマージ条件を修正する。
+- [x] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 VST3 エディタの XEmbed 処理を追加する。
 - [ ] **X-20** エディタなしでも VST3 の restart / run loop を処理する。
 - [x] **X-21** VST3 export の panic を recover する。
@@ -442,7 +443,7 @@
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 VST3 のメインスレッド固定を修正する。`pluginhost` の共通メインスレッドが component / controller の生成から破棄までを扱う。
-- [ ] **X-18** sidecar 設定のマージ条件を修正する。
+- [x] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 VST3 エディタの XEmbed 処理を追加する。
 - [ ] **X-20** エディタなしでも VST3 の restart / run loop を処理する。
 - [x] **X-21** VST3 export の panic を recover する。
@@ -473,7 +474,7 @@
 - [ ] **CL-17** 同じ `.clap` を独立した 2 つの `lib/clap.Module` で開いた場合の `clap_entry` 共有をパス単位にする。現状の参照カウントは Module 単位。
 - [ ] **CL-18** CLAP の plugin ID 選択を大文字小文字を区別しない形に統一する。`lib/clap.selectPlugin` は完全一致、VST3 の `selectAudioClass` は `EqualFold` で、X-11 で `pluginhost.selectCLAPInfo` を削除したため CLAP だけ完全一致が残る。
 - [x] **CL-19** パラメータ rescan / clear / flush を受けたときに `clapHosted.params` のキャッシュを更新する。
-- [ ] **X-12** `Probe` のパスを正規化する（`Open` は絶対パス、`Probe` は入力パスを保持）。
+- [x] **X-12** `Probe` / `Open` のパスを絶対化・正規化する。
 - [ ] **X-22** CLAP の `KeepAlive` / アンロード方針を VST3 と共通化する。
 
 #### 3.4.2 スタンドアロン CLI
@@ -484,7 +485,7 @@
 - [x] **X-02** probe のハングを修正する。
 - [x] **X-03** CLAP の `scan` を実装した。`.clap` をディレクトリから再帰探索し、明示パスも調べる。
 - [x] **X-04** JSON / エラー表示を修正した。JSON は常に配列で、`-short` を適用する。
-- [ ] **X-12** `Probe` のパスを正規化する。
+- [x] **X-12** `Probe` のパスを正規化する。
 
 #### 3.4.3 JACK クライアント
 
@@ -497,7 +498,7 @@
 - [ ] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を追加する。
 - [ ] **X-08** X11 エラー時の無限ループを修正する。
-- [ ] **X-12** パス正規化を修正する。
+- [x] **X-12** パス正規化を修正する。
 - [ ] **X-22** CLAP のアンロード方針を整理する。
 - [x] **CL-05** JACK の停止時に `stop_processing` が audio thread で確実に走るようにする。
 
@@ -514,7 +515,7 @@
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 CLAP のメインスレッド固定を修正する。
-- [ ] **X-18** sidecar 設定のマージ条件を修正する。
+- [x] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 CLAP エディタの XEmbed 処理を追加する。
 - [ ] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
 - [x] **X-21** CLAP export の panic を recover する。現行ツリーに CLAP ラッパーはないため対象外（`lib/clap` のホストコールバックは C 実装で Go export を持たない）。
@@ -537,7 +538,7 @@
 - [x] **X-14** state の任意パスを修正する。パス / ID が設定と一致しない state は拒否する。
 - [x] **X-15 / X-16** state の ID/index、前方互換性を修正する。
 - [x] **X-17** 内部 CLAP のメインスレッド固定を修正する。
-- [ ] **X-18** sidecar 設定のマージ条件を修正する。
+- [x] **X-18** sidecar 設定のマージ条件を修正する。
 - [ ] **X-19** 内部 CLAP エディタの XEmbed 処理を追加する。
 - [ ] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
 - [x] **X-21** CLAP export の panic を recover する。現行ツリーに CLAP ラッパーはないため対象外。
@@ -568,12 +569,59 @@
 - [ ] **T-02** `runtime/pluginhost` の `ApplyConfig`、`VersionNumber`、`UniqueIDFor` の異常系テストを追加する。形式判定は `format.Detect` に移し、`format/detect_test.go` でテスト済み。state / latency / tail / transport / output changes / programs / multibus はテスト済み。
 - [ ] **T-03** JACK の process / buffer / sample rate / shutdown を実 JACK またはモックで検証する結合テストを追加する。state envelope / VST3 state / transport / port plan は単体テスト済み。
 - [ ] **T-04** X11 の接続、XEmbed、フォーカス、`PollForEvent` エラー、リサイズのテストを追加する。現状はサイズ計算のテストだけ。
-- [ ] **T-05** ラッパーの sidecar + 環境変数、ロード失敗時の state 復元、time info の回帰テストを追加する。state の ID/index、V3-12（ParamID）、state selection / edit queue / panic / main thread はテスト済み。
+- [ ] **T-05** ラッパーのロード失敗時の state 復元、time info の回帰テストを追加する。sidecar + 環境変数（X-18）、state の ID/index、V3-12（ParamID）、state selection / edit queue / panic / main thread はテスト済み。
 - [ ] **T-06** `cmd/plugwith-vst2` / `cmd/plugwith-vst3` の c-shared を実ホストからロードする結合テストを追加する。VST2 / VST3 ラッパーの programs と CLAP / VST3 の main thread は実フィクスチャで確認済みだが、state / editor / 複数インスタンスは未検証。
 - [ ] **T-07** state デコーダ、CLAP descriptor、VST2 event byteSize、MIDI メッセージ長の fuzz テストを追加する。
 - [ ] **T-08** `go test -race` を CI に入れ、cgo / スレッド / GUI 周りの競合を検出する。
 
 ## 4. 解決済み課題: 問題だった点と解決手法
+
+### X-12 パスの絶対化が形式ごとに不統一（Medium・解決済み）
+
+- 問題だった点:
+  - `format/vst2.Open` は `filepath.Abs` する一方、`lib/clap.Module` は入力パスを `Info.Path` に残し、`lib/vst3.Module` も入力パスを `Module.path` / `Info.Path` に保持していた。`Probe` と `Open`、相対パスと絶対パスで `Info.Path` が変わった。
+  - ラッパー state の `Config.Plugin` も入力パスをそのまま保存していたため、CWD が変わると state のパスを再解決できなかった。
+- 解決した手法:
+  - `lib/vst3.Open` と `lib/clap.Open` の入口で `filepath.Abs`（内部で `Clean`）を行い、`Module.Path`、`Instance.Path`、`Info.Path`、キャッシュキーを同じ絶対パスへ揃えた。`ModulePath` は従来どおり絶対パスを返す。
+  - 両ラッパーの `loadConfig` は設定ファイル・環境変数・既定値のマージ後に `pluginhost.NormalizePluginPath` を通し、`Config.Plugin` と state に絶対パスを記録する。`pluginhost.Open` も入口で同じ正規化を行う。
+  - `format/vst2` / `format/vst3` / `format/clap` の `Open` / `Probe` に相対パスを渡すテストを追加し、`Info.Path` が絶対パスになることを検証した。
+- 残る制約: シンボリックリンクは `filepath.Abs` では解決しない。state の同一性判定は `SelectionMatches` が `EvalSymlinks` で吸収する。
+
+### X-13 `VersionNumber` と `UniqueIDFor` の衝突・一意性の問題（Medium・解決済み）
+
+- 問題だった点:
+  - `runtime/pluginhost.VersionNumber` は `1.2.13` と `1.3.3` をどちらも 1033 にしていた。
+  - `UniqueIDFor` の呼び出しがパスを先頭に含めていたため、プラグインを移動すると VST2 unique ID と VST3 ラッパーのクラス ID が変わった。32 ビット FNV の 0 もそのまま公開され得た。
+- 解決した手法:
+  - `VersionNumber` を「1〜4 個の十進コンポーネントをバイトへ詰める」規則に変更した（`major<<24 | minor<<16 | patch<<8 | build`、major は 0..127）。数値でない、5 個以上、範囲外の場合は FNV-1a の安定ハッシュへフォールバックする。`1.2.13` / `1.3.3` / `1.2.3-beta` などの非衝突テストを追加した。
+  - `UniqueIDFor` は非 0 を保証し、`FallbackUniqueID` がプラグイン自身の VST3 class ID / CLAP ID / VST2 `AEffect.uniqueID` を先に、名前、パスの順でフォールバックする。`pluginhost.ApplyConfig`、`inner_vst3` / `inner_clap`、VST2 ラッパーの `refreshIdentity` を同じ規則へ揃えた。
+  - VST3 ラッパーの `pluginUIDs` は `SourceID` / `UniqueID` がある限り `SourcePath` を identity に含めない。クラス ID が全 0、または processor と controller が同一になった場合は salt 付きで再ハッシュする衝突検出を追加した。`goVST3Description` は `VersionText` が空でもバイトパック済みの `Version` を 1000 進としてデコードせず、shim の既定値 `1.0.0` に任せる。
+  - `VersionNumber` / `UniqueIDFor` / `FallbackUniqueID` / `ApplyConfig` / `pluginUIDs` のパス非依存性と衝突検出に加え、実際の CLAP / VST3 フィクスチャを 2 つのパスへ複製して `Hosted.Describe().UniqueID` が一致することを検証する回帰テストを追加した。
+- 残る制約: VST2 の unique ID は 32 ビットのため、異なるプラグイン同士のハッシュ衝突をプロセス横断で検出することはできない。衝突検出は 1 つのラッパーが公開するクラス ID の全 0 / 重複に限定する。
+
+### X-18 sidecar 設定が環境変数のプラグイン指定時に読まれない（Medium・解決済み）
+
+- 問題だった点:
+  - 両ラッパーの `loadConfig` は `PLUGWITH_*_CONFIG` が空かつ `cfg.Plugin == ""` のときだけ sidecar を探していた。`PLUGWITH_*_PLUGIN` を設定すると sidecar の `name` / `vendor` / `product` が無視された。
+- 解決した手法:
+  - 明示設定ファイルがない場合は常に sidecar を探索し、環境変数 → 設定ファイル → `-ldflags` 既定値の順でフィールド単位にマージする。環境変数が設定したフィールドは上書きされない。
+  - `loadConfigWith` を追加し、環境変数と sidecar の探索をテストから注入できるようにした。`PLUGWITH_*_PLUGIN` と sidecar の併用、明示設定ファイルが sidecar を置き換えること、パス正規化を両ラッパーで検証した。
+- 残る制約: sidecar は共有ライブラリの隣（`<so>.conf` / `<stem>.conf`）だけを探す。探索パスの追加は別タスク。
+
+### X-28 ラッパーの環境変数取得が VST2 と VST3 で異なる（Low・解決済み）
+
+- 問題だった点: `runtime/vst2plugin/config.go` は `os.Getenv`、`runtime/vst3plugin` は libc の `getenv` を使っており、ホストが libc の `setenv` で設定した値を VST2 ラッパーだけが見ない可能性があった。
+- 解決した手法: `runtime/pluginhost.Getenv` を追加し、libc の `getenv` を両ラッパーの `debugEnabled` と `loadConfig` で使うようにした。VST3 側の重複実装を削除し、libc 経由で値が見えることと未設定時に空文字を返すことをテストした。
+- 残る制約: Go の `os.Setenv` は libc の `setenv` も更新するため、通常のテストでは両者の差は再現しない。ホストが環境を差し替える実 DAW での確認は未実施。
+
+### X-29 非 Linux の `Preflight` と `Open` の判定が一致しない（Low・解決済み）
+
+- 問題だった点: `format/vst2.Preflight` は非 Linux でディレクトリを含む任意のパスを許可し、`lib/clap.Preflight` は非 Linux で通常ファイルを許可していたが、それぞれの `Open` は `ErrUnsupported` を返していた。形式判定が通ってからロードで初めて未対応が分かった。
+- 解決した手法:
+  - `format/vst2.Preflight` と `lib/clap.Preflight` の先頭で `platformSupported(goos)` を確認し、非 Linux は `ErrUnsupported`（VST2 は `lib/vst2.ErrUnsupported` をラップ）で拒否する。`lib/clap.openModuleEntry` も同じヘルパーを使う。
+  - `lib/vst3.Preflight` はプラットフォーム判定を `ModulePath` より先に移し、`Open` と同じ `ErrUnsupported` を返す。
+  - `platformSupported("linux")` / 非 Linux の判定テストを追加した。Linux 上の実行では非 Linux 分岐自体は実行できないため、ヘルパーを直接検証する。
+- 残る制約: 非 Linux 実機での `Open` / `Preflight` の一致は未検証。
 
 ### X-27 `Hosted` に VST3 / CLAP の完全 state / latency / tail / transport / output changes がない（High / Medium・解決済み）
 
@@ -697,7 +745,7 @@
   - `runtime/pluginhost/identity.go` の `SelectionMatches` を唯一の照合実装にした。前後の空白、`.` / `..`、相対 / 絶対パス、シンボリックリンク（存在しないファイルは親ディレクトリで解決）を吸収し、ID は大文字小文字を区別しない。
   - 両ラッパーは一致しない state を丸ごと拒否し、パラメータも内部 chunk も適用しない。state からの再ロード経路は削除した。記録側にパスも ID もない state は切り替えを要求していないので受理し、設定側にパスがないのに state がパスを名指す場合は拒否する。
   - `identity_test.go`、`state_selection_test.go`、`state_selection_native_test.go` で拒否・受理・実 VST2 / VST3 ローダを検証した。
-- 残る制約: 相対パスの CWD 依存は X-12 で解消する。ハードリンクは同一視しない（fail-closed）。クラス ID の一致は X-13 の範囲。state の ID 復元は X-15、VST3 の ParamID は V3-12 で対応済み。
+- 残る制約: ハードリンクは同一視しない（fail-closed）。設定側のパスは読み込み時に絶対化される（X-12）。クラス ID の一致は X-13 の範囲。state の ID 復元は X-15、VST3 の ParamID は V3-12 で対応済み。
 
 ### X-17 ラッパーの VST3 / CLAP メインスレッド契約が守られていない（High・解決済み）
 
@@ -898,7 +946,7 @@
   - `go test ./... -count=1`、`go test -race ./format ./runtime/standalone ./runtime/jack ./runtime/pluginhost -count=1`、`go vet ./...`、`gofmt -l` を実行した。
 - 残スコープ:
   - 拡張子で決めたパスは `Detect` では preflight しない。存在確認と ELF 検証は各形式の `Open` / `Probe` が行う。
-  - 非 Linux の `Preflight` と `Open` のプラットフォーム判定は X-29 のまま。
+  - 非 Linux の `Preflight` と `Open` のプラットフォーム判定は X-29 で統一した。
   - 実サードパーティプラグインでの確認ではなく、ELF シンボルを持つスタブと既存のフィクスチャで検証した。
 
 ### X-03 `scan` が VST3 を黙って捨て、CLAP を実質走査しない（Medium・解決済み）
@@ -979,27 +1027,9 @@
 
 #### X-10 同じユーティリティが複数パッケージに重複している（Low）
 
-- 根拠: `midiMessageLength` が `runtime/jack/vst2_midi.go`、`runtime/pluginhost/inner_vst2.go`、`runtime/vst2plugin/util.go`、`format/clap/events.go` にある。`fnv32` は `runtime/pluginhost` と `runtime/vst2plugin` に重複する。`copyASCII` は `runtime/vst2plugin` と `lib/vst2` に類似実装がある。`config.go` / `state.go` は両ラッパーでほぼ同一。`allocFloats` / `allocDoubles` は JACK の CLAP / VST3 で重複する。
-- 影響: 一方だけ修正される（X-25 の category、X-18 の sidecar など）。コード量とテスト対象が増える。
+- 根拠: `midiMessageLength` が `runtime/jack/vst2_midi.go`、`runtime/pluginhost/inner_vst2.go`、`runtime/vst2plugin/util.go`、`format/clap/events.go` にある。`fnv32` は X-13 で `runtime/pluginhost` に統合した。`copyASCII` は `runtime/vst2plugin` と `lib/vst2` に類似実装がある。`config.go` / `state.go` は両ラッパーでほぼ同一。`allocFloats` / `allocDoubles` は JACK の CLAP / VST3 で重複する。
+- 影響: 一方だけ修正される（X-25 の category、設定の読み込みなど）。コード量とテスト対象が増える。
 - 対応案: `internal/midi`、`internal/wrapperstate` などへ集約する。
-
-#### X-12 パスの絶対化が形式ごとに不統一（Medium）
-
-- 根拠: `format/vst2.Open` は `filepath.Abs` する。`format/clap.Open` は絶対パスを `lib/clap` に渡すが、`format/clap.Probe` は `Module.Plugins()` の入力パスを保持する。`format/vst3.Open` / `Probe` は `lib/vst3` へ渡したパスを `Info.Path` に使い、`lib/vst3.ModulePath` は絶対化するが `Module.path` は入力のまま。ラッパー state の `Config.Plugin` も入力パスを保持する。
-- 影響: 相対パスと絶対パスで `Info.Path` が変わり、VST3 モジュールが二重にロードされ得る。state の `Config.Plugin` が相対パスのまま保存され、後から解決できなくなる。
-- 対応案: `Open` / `Probe` の入口で必ず `filepath.Abs` と `filepath.Clean` を行い、キャッシュキーと state のパスを正規化する。
-
-#### X-13 `VersionNumber` と `UniqueIDFor` の衝突・一意性の問題（Medium）
-
-- 根拠: `runtime/pluginhost.VersionNumber` は `1.2.13` と `1.3.3` がどちらも 1033 になる（4 番目は加算されるだけで位取りがない）。`UniqueIDFor` は渡された文字列（パスを含む）に依存する。`runtime/vst3plugin.pluginUIDs` は `SourcePath` / `SourceID` / 表示名 / バージョンから SHA-256 でクラス ID を作る。
-- 影響: VST2 の vendor version が衝突する。同じプラグインでもパスが変わるとラッパーの Unique ID / VST3 クラス ID が変わり、ホストのプリセットやセッションを引き継げない。32 ビット FNV の衝突も検出しない。
-- 対応案: `VersionNumber` を VST2 の慣例に合わせて位取りを定義し直す。Unique ID はプラグイン自身の Unique ID / CLAP ID を優先し、パスは最後のフォールバックにする。衝突検出を追加する。
-
-#### X-18 sidecar 設定が環境変数のプラグイン指定時に読まれない（Medium）
-
-- 根拠: `runtime/vst2plugin/config.go` と `runtime/vst3plugin/config.go` は、`PLUGWITH_*_CONFIG` が空かつ `cfg.Plugin == ""` のときだけ sidecar を探す。
-- 影響: `PLUGWITH_VST2_PLUGIN` / `PLUGWITH_VST3_PLUGIN` を設定すると、同名 sidecar の `name` / `vendor` / `product` がマージされない。README の「環境変数、設定ファイル、既定値の順にマージ」と実際の挙動が一致しない。
-- 対応案: sidecar の探索条件を「明示設定ファイルがなく、環境変数で全フィールドが埋まっていない場合」に変更し、フィールド単位でマージする。`PLUGWITH_*_PLUGIN` と sidecar の併用テストを追加する。
 
 #### X-19 ラッパー内の CLAP / VST3 エディタに XEmbed の埋め込み処理がない（Medium）
 
@@ -1030,18 +1060,6 @@
 - 根拠: VST3 は `lib/vst3` の `hasEditor()` が `controller_ != nullptr` を返し、`format/vst3.Instance.HasEditor` はそれを委譲する。CLAP は `lib/clap.Instance` の `Info.HasEditor`（`clap.gui` 拡張の有無）で、X11 対応は見ていない。ラッパーの `clapHosted.HasEditor` は `HasGUI() && GUISupported(X11, false)` で判定が異なる。JACK の CLAP `-gui` 事前チェックは `inst.HasGUI()` のみ。JACK の VST3 事前チェックは `Info.HasEditor` のみ。
 - 影響: `-gui` を付けると起動後に「editor がない」エラーになる。VST2 ホストが `effEditOpen` を呼んで失敗する。`info` の `Editor:` と実際の起動可否が一致しない。`lib/vst3.State` は `HasEditor` を controller state の有無判定に使うため、意味を変えると state の保存・復元が壊れる。
 - 対応案: 「edit controller がある」と「X11 view を作れる」を別フィールドに分ける。`createView` / `isPlatformTypeSupported` を実際に試すか結果をキャッシュして `HasEditor` に反映する。`lib/vst3.State` の controller 判定は別の「controller がある」フラグへ移す。
-
-#### X-28 ラッパーの環境変数取得が VST2 と VST3 で異なる（Low）
-
-- 根拠: `runtime/vst2plugin/config.go` は `os.Getenv`、`runtime/vst3plugin/bridge.go` は libc の `getenv` を使う。VST3 側は「Go の c-shared が既存の Go プロセスに読み込まれた場合、`os.Setenv` の変更を取りこぼす」ことを避けている。
-- 影響: ホストが libc の `setenv` で環境変数を設定した場合、VST2 ラッパーだけが値を見ない。デバッグや設定の再現性が下がる。
-- 対応案: 共通の `getenv` ヘルパ（C の `getenv`）を `runtime/vst2plugin` でも使う。あるいは両方 `os.Getenv` に統一し、制約をドキュメント化する。
-
-#### X-29 非 Linux の `Preflight` と `Open` の判定が一致しない（Low）
-
-- 根拠: `format/vst2/preflight.go` は Linux 以外でディレクトリを含む任意のパスを許可するが、`lib/vst2.Open` は Linux 以外で `ErrUnsupported` を返す。`lib/clap/preflight.go` は Linux 以外で通常ファイルなら許可するが、`lib/clap.openModuleEntry` は `runtime.GOOS != "linux"` で `ErrUnsupported` を返す。`lib/vst3/preflight.go` は Linux 以外を `ErrUnsupported` で拒否する。
-- 影響: 非 Linux で形式判定が VST2 / CLAP を選び、その後のロードで初めて未対応が分かる。エラーメッセージが不正確になる。
-- 対応案: `Preflight` で `Open` と同じプラットフォーム判定を行い、非 Linux では `ErrUnsupported` を返す。X-01 で形式判定は `format.Detect` に集約したが、`Preflight` のプラットフォーム判定はまだ統一されていない。
 
 #### X-31 オーディオスレッドから `mainThreadHosted` のディスパッチが呼ばれ得る（Medium・新規）
 
@@ -1190,7 +1208,7 @@
 - `runtime/pluginhost`: `ApplyConfig`、`VersionNumber`、`UniqueIDFor` の異常系がない。形式判定は `format/detect_test.go` でテスト済み。state / transport / output changes / programs / buses / main thread はテスト済み。
 - `runtime/jack`: 実 JACK の process / buffer / sample rate / shutdown と `-state` / `-save-state` 起動経路の結合テストがない。state envelope / transport / port plan / VST3 state はテスト済み。
 - `gui/x11`: 接続、XEmbed、フォーカス、`PollForEvent` エラー、リサイズのテストがない。
-- ラッパー: X-18（sidecar + 環境変数）、V2-10（time info）の回帰テストがない。state の ID/index、V3-12（ParamID）、V3-05 のロード失敗はユニットテストと c-shared 結合テストで検証済み。
+- ラッパー: V2-10（time info）の回帰テストがない。sidecar + 環境変数（X-18）はユニットテストで検証済み。state の ID/index、V3-12（ParamID）、V3-05 のロード失敗はユニットテストと c-shared 結合テストで検証済み。
 - c-shared: VST2 / VST3 ラッパーの programs と main thread は実フィクスチャで確認済みだが、state / editor / 複数インスタンスは未検証。
 - fuzz: state デコーダ、CLAP descriptor、VST2 event byteSize、MIDI メッセージ長の fuzz がない。
 - CI に `go test -race` がない。

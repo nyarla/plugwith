@@ -130,3 +130,63 @@ func build(t *testing.T, compiler string, args ...string) {
 		t.Fatalf("build failed: %v\n%s", err, output)
 	}
 }
+
+// TestVST3WrapperSubstitutesVersionForInnerWithoutVersion guards X-13: the
+// wrapper must not decode its byte-packed VST2 vendor version as a decimal
+// version when the inner CLAP plugin has no version string. The shim supplies
+// its 1.0.0 default instead of producing a negative decimal string.
+func TestVST3WrapperSubstitutesVersionForInnerWithoutVersion(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping c-shared and native fixture builds in short mode")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
+	}
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skipf("C compiler not available: %v", err)
+	}
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Skipf("go tool not available: %v", err)
+	}
+
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	inner := filepath.Join(dir, "gain.clap")
+	build(t, cc, "-std=c11", "-shared", "-fPIC",
+		"-DPWCLAP_NO_VERSION=1",
+		"-I", filepath.Join(root, "lib", "clap", "include"),
+		"-o", inner,
+		filepath.Join(root, "lib", "clap", "testdata", "gain.c"),
+		"-lm")
+
+	wrapper := filepath.Join(dir, "plugwith-vst3.so")
+	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", wrapper,
+		filepath.Join(root, "cmd", "plugwith-vst3"))
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("c-shared build: %v\n%s", err, output)
+	}
+
+	t.Setenv("PLUGWITH_VST3_PLUGIN", inner)
+	t.Setenv("PLUGWITH_VST3_PLUGIN_ID", "")
+	t.Setenv("PLUGWITH_VST3_CONFIG", "")
+	t.Setenv("PLUGWITH_VST3_NAME", "")
+	t.Setenv("PLUGWITH_VST3_VENDOR", "")
+	t.Setenv("PLUGWITH_VST3_PRODUCT", "")
+
+	infos, err := vst3host.Probe(wrapper)
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if len(infos) != 1 {
+		t.Fatalf("Probe returned %d classes, want 1", len(infos))
+	}
+	if infos[0].Version != "1.0.0" {
+		t.Errorf("wrapper version = %q, want the shim default 1.0.0", infos[0].Version)
+	}
+}

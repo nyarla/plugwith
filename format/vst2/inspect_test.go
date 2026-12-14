@@ -272,3 +272,26 @@ func TestPluginPaths(t *testing.T) {
 		t.Errorf("ExistingDirs = %v, want [%s]", existing, dir)
 	}
 }
+
+func TestProbeNormalizesRelativePath(t *testing.T) {
+	path := buildFixture(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := Probe(relative)
+	if err != nil {
+		t.Fatalf("Probe(%q): %v", relative, err)
+	}
+	abs, err := filepath.Abs(relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Path != filepath.Clean(abs) {
+		t.Errorf("Path = %q, want %q", info.Path, filepath.Clean(abs))
+	}
+}
