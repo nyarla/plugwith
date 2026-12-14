@@ -9,9 +9,11 @@ package vst2plugin
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/nyarla/plugwith/lib/vst2"
@@ -33,6 +35,23 @@ type Plugin struct {
 	blockSize  int
 	active     bool
 	editorOpen bool
+
+	// resumeErr keeps the reason the inner plugin could not be resumed. A
+	// failed resume leaves active false; process then writes silence and
+	// reports this error once so the host can see why the output is silent
+	// (V2-12).
+	resumeErr error
+
+	// timeInfoSupported records whether the outer VST2 host returned time
+	// info during plugin creation. VST2 has no capability query for hosts,
+	// so a single probe is the only honest answer to receiveVstTimeInfo
+	// (V2-10).
+	timeInfoSupported bool
+
+	// pendingDisplay is set when state changed the name, vendor or product.
+	// The host is notified after dispatch releases p.mu so a synchronous
+	// callback can not deadlock on the wrapper (V2-07).
+	pendingDisplay atomic.Bool
 
 	name     string
 	vendor   string
@@ -81,6 +100,10 @@ func createPlugin(audioMaster uintptr) unsafe.Pointer {
 
 	cfg := loadConfig(logger)
 	p.cfg = cfg
+	// Probe the outer host before the inner plugin is opened so the inner
+	// VST2 host can answer receiveVstTimeInfo with the real capability
+	// (V2-10).
+	p.timeInfoSupported = p.probeTimeInfo()
 	opts := openOptions{
 		sampleRate: p.sampleRate,
 		blockSize:  p.blockSize,
@@ -387,7 +410,7 @@ func (p *Plugin) canDo(name string) int64 {
 			return 1
 		}
 	case "receiveVstTimeInfo":
-		return 1
+		return boolInt(p.timeInfoSupported)
 	case "supportsDouble":
 		return 1
 	case "bypass":
@@ -478,15 +501,21 @@ func (p *Plugin) setBlockSizeLocked(frames int) {
 	p.host.SetBlockSize(frames)
 }
 
-func (p *Plugin) resumeLocked() {
+func (p *Plugin) resumeLocked() bool {
 	if p.active {
-		return
+		return true
 	}
 	if err := p.host.Resume(); err != nil {
-		p.reportError("cannot resume plugin: %v", err)
-		return
+		p.resumeErr = err
+		// VST2 has no return value for effMainsChanged that means "failed".
+		// Keep active false so process writes silence, and make the reason
+		// explicit in the log (V2-12).
+		p.reportError("cannot resume plugin; audio output is silent until the wrapper is reloaded: %v", err)
+		return false
 	}
 	p.active = true
+	p.resumeErr = nil
+	return true
 }
 
 func (p *Plugin) suspendLocked() {
@@ -585,21 +614,31 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 	if len(state.InnerChunk) > 0 {
 		if p.host.CanRestoreState() {
 			err := p.host.SetState(state.InnerChunk)
-			if err == nil {
-				return
+			if err != nil {
+				// A state written by an older wrapper contains the raw VST2
+				// chunk rather than the complete-state envelope. Only an
+				// unrecognised envelope triggers that fallback; a failure to
+				// apply a decoded chunk is reported instead of passing the
+				// envelope to the plugin as if it were a chunk (V2-08).
+				if errors.Is(err, pluginhost.ErrStateFormat) {
+					if legacyErr := p.host.SetChunk(state.InnerChunk, isProgram); legacyErr != nil {
+						p.reportError("cannot restore inner plugin state: %v (legacy: %v)", err, legacyErr)
+					}
+				} else {
+					p.reportError("cannot restore inner plugin state: %v", err)
+				}
 			}
-			// A state written by an older wrapper contains the raw VST2
-			// chunk rather than the complete-state envelope. Fall back so
-			// existing projects still load.
-			if legacyErr := p.host.SetChunk(state.InnerChunk, isProgram); legacyErr != nil {
-				p.reportError("cannot restore inner plugin state: %v (legacy: %v)", err, legacyErr)
-			}
-			return
-		}
-		if err := p.host.SetChunk(state.InnerChunk, isProgram); err != nil {
+		} else if err := p.host.SetChunk(state.InnerChunk, isProgram); err != nil {
 			p.reportError("cannot restore inner plugin state: %v", err)
 		}
 	}
+	// Recompute the name / vendor / product from the restored configuration
+	// and the inner plugin, then let the host re-query the AEffect fields
+	// (V2-07). The notification itself is deferred until dispatch releases
+	// p.mu.
+	p.refreshIdentity()
+	p.writeEffect()
+	p.pendingDisplay.Store(true)
 }
 
 func (p *Plugin) setParam(index int32, value float32) {
@@ -629,12 +668,17 @@ func (p *Plugin) getParam(index int32) float32 {
 func (p *Plugin) processFloatPointers(inputs **C.float, outputs **C.float, frames int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || !p.active || frames <= 0 {
+	if p.closed || frames <= 0 {
+		return
+	}
+	out := floatChannels(outputs, p.outputs, frames)
+	if !p.active {
+		clearFloatChannels(out)
+		p.reportInactive()
 		return
 	}
 	p.updateTimeInfo()
 	in := floatChannels(inputs, p.inputs, frames)
-	out := floatChannels(outputs, p.outputs, frames)
 	events := p.pendingEvents
 	p.pendingEvents = nil
 	pluginEvents, err := p.host.ProcessFloat(frames, in, out, events)
@@ -659,12 +703,17 @@ func (p *Plugin) processDoubleRaw(inputs, outputs unsafe.Pointer, frames int) {
 func (p *Plugin) processDoublePointers(inputs **C.double, outputs **C.double, frames int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || !p.active || frames <= 0 {
+	if p.closed || frames <= 0 {
+		return
+	}
+	out := doubleChannels(outputs, p.outputs, frames)
+	if !p.active {
+		clearDoubleChannels(out)
+		p.reportInactive()
 		return
 	}
 	p.updateTimeInfo()
 	in := doubleChannels(inputs, p.inputs, frames)
-	out := doubleChannels(outputs, p.outputs, frames)
 	events := p.pendingEvents
 	p.pendingEvents = nil
 	pluginEvents, err := p.host.ProcessDouble(frames, in, out, events)
@@ -674,6 +723,30 @@ func (p *Plugin) processDoublePointers(inputs **C.double, outputs **C.double, fr
 	}
 	p.flushOutputParameterChanges()
 	p.sendEvents(pluginEvents)
+}
+
+func clearFloatChannels(channels [][]float32) {
+	for _, channel := range channels {
+		clear(channel)
+	}
+}
+
+func clearDoubleChannels(channels [][]float64) {
+	for _, channel := range channels {
+		clear(channel)
+	}
+}
+
+// reportInactive explains why a block was not processed. A failed resume is
+// the only way active stays false after an effMainsChanged(1), so the reason
+// is included once instead of leaving the host with unexplained silence
+// (V2-12).
+func (p *Plugin) reportInactive() {
+	if p.resumeErr != nil {
+		p.reportError("plugin is not active; writing silence (resume failed: %v)", p.resumeErr)
+		return
+	}
+	p.reportError("plugin is not active; writing silence")
 }
 
 func floatChannels(ptrs **C.float, count, frames int) [][]float32 {
@@ -815,6 +888,17 @@ func (p *Plugin) timeInfo(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
 	return (*vst2.TimeInfo)(pointerFromUintptr(uintptr(result)))
 }
 
+// probeTimeInfo asks the outer host for its widest time-info mask once during
+// plugin creation. VST2 defines no host capability query, so a non-nil result
+// is the only evidence that receiveVstTimeInfo can be answered truthfully
+// (V2-10).
+func (p *Plugin) probeTimeInfo() bool {
+	if p.master == 0 || p.effect == nil {
+		return false
+	}
+	return p.timeInfo(vst2.TimeInfoFlag(0x7fffffff)) != nil
+}
+
 func (p *Plugin) automate(index int32, value float32) {
 	p.audioMaster(hostAutomate, index, 0, nil, value)
 }
@@ -829,6 +913,23 @@ func (p *Plugin) endEdit(index int32) {
 
 func (p *Plugin) updateDisplay() {
 	p.audioMaster(hostUpdateDisplay, 0, 0, nil, 0)
+}
+
+// flushPendingDisplay notifies the outer host after a state restore changed
+// the display metadata. dispatchWithRecovery calls it after p.mu is released,
+// so a host that synchronously queries the AEffect from its updateDisplay
+// callback can not deadlock the wrapper (V2-07).
+func (p *Plugin) flushPendingDisplay() {
+	if p == nil || !p.pendingDisplay.CompareAndSwap(true, false) {
+		return
+	}
+	p.mu.Lock()
+	closed := p.closed || p.effect == nil
+	p.mu.Unlock()
+	if closed {
+		return
+	}
+	p.updateDisplay()
 }
 
 func (p *Plugin) needIdle() {

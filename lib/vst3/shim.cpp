@@ -1996,6 +1996,32 @@ public:
 
 	bool hasEditor() const { return controller_ != nullptr; }
 
+	// hasEditorView probes createView("editor") + X11 embedding support once
+	// and caches the result. A controller exists for state and parameter
+	// purposes even when it never produces an X11 view (V3-01).
+	bool hasEditorView()
+	{
+		if (editorProbed_)
+			return editorSupported_;
+		editorProbed_ = true;
+		editorSupported_ = false;
+		if (controller_ == nullptr)
+			return false;
+		if (view_ != nullptr)
+		{
+			editorSupported_ = true;
+			return true;
+		}
+		IPlugView* view = controller_->createView(ViewType::kEditor);
+		if (view == nullptr)
+			return false;
+		const bool supported =
+		    view->isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) == kResultTrue;
+		view->release();
+		editorSupported_ = supported;
+		return supported;
+	}
+
 	bool createView(std::string& error)
 	{
 		if (view_ != nullptr)
@@ -2009,6 +2035,8 @@ public:
 		view_ = controller_->createView(ViewType::kEditor);
 		if (view_ == nullptr)
 		{
+			editorProbed_ = true;
+			editorSupported_ = false;
 			error = "plugin does not provide an editor";
 			return false;
 		}
@@ -2016,9 +2044,13 @@ public:
 		{
 			view_->release();
 			view_ = nullptr;
+			editorProbed_ = true;
+			editorSupported_ = false;
 			error = "plugin editor does not support X11 embedding";
 			return false;
 		}
+		editorProbed_ = true;
+		editorSupported_ = true;
 
 		view_->setFrame(&frame_);
 		IPlugViewContentScaleSupport* scale = nullptr;
@@ -2664,6 +2696,8 @@ private:
 	IComponent* component_ = nullptr;
 	IEditController* controller_ = nullptr;
 	IPlugView* view_ = nullptr;
+	bool editorProbed_ = false;
+	bool editorSupported_ = false;
 	bool viewAttached_ = false;
 	IAudioProcessor* processor_ = nullptr;
 	IConnectionPoint* componentCP_ = nullptr;
@@ -3000,6 +3034,11 @@ extern "C" uint32_t pwvst3_instance_tail_samples(pwvst3_instance* instance)
 extern "C" int pwvst3_instance_has_editor(pwvst3_instance* instance)
 {
 	return instance != nullptr && instance->impl.hasEditor() ? 1 : 0;
+}
+
+extern "C" int pwvst3_instance_has_editor_view(pwvst3_instance* instance)
+{
+	return instance != nullptr && instance->impl.hasEditorView() ? 1 : 0;
 }
 
 extern "C" int32_t pwvst3_instance_bus_count(pwvst3_instance* instance)

@@ -345,6 +345,9 @@ static int64_t dispatch(CPlugin *plugin, int32_t opcode, int32_t index,
 		return 1;
 	case effEditOpen:
 		state->editorOpenCalls++;
+		if (testOverride("PW_TEST_REJECT_EDIT") != NULL) {
+			return 0;
+		}
 		return 1;
 	case effEditClose:
 		return 0;
@@ -358,6 +361,10 @@ static int64_t dispatch(CPlugin *plugin, int32_t opcode, int32_t index,
 		return state->chunkLength;
 	case effSetChunk: {
 		int32_t n = (int32_t)value;
+		if (testOverride("PW_TEST_REJECT_SET_CHUNK") != NULL) {
+			state->chunkLength = 0;
+			return 0;
+		}
 		if (n < 0) {
 			n = 0;
 		}
@@ -628,6 +635,9 @@ CPlugin *VSTPluginMain(HostCallback host) {
 	plugin->numInputs = 2;
 	plugin->numOutputs = 2;
 	plugin->flags = (1 << 4) | (1 << 5) | (1 << 12); /* float, chunks, double */
+	if (testOverride("PW_TEST_NO_CHUNKS") != NULL) {
+		plugin->flags &= ~(1 << 5);
+	}
 	plugin->object = state;
 	plugin->uniqueID = 0x74736574; /* test */
 	plugin->version = 1000;

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"unsafe"
 )
@@ -32,7 +33,10 @@ type Options struct {
 	// Lower-level shim diagnostics are written to stderr by the C host log.
 	Debug func(string)
 	// KeepModuleLoaded leaves the shared library mapped and initialized after
-	// Module.Close. This is intended for hosts that run until process exit.
+	// Module.Close. The policy is sticky per absolute path: once any Module
+	// requests it for a path, later Modules and Instances for the same path
+	// leave the library loaded too (CL-17). This is intended for hosts that run
+	// until process exit.
 	KeepModuleLoaded bool
 }
 
@@ -42,16 +46,20 @@ type OpenOptions struct {
 	// library must expose exactly one plugin; otherwise ErrMultiplePlugins is
 	// returned.
 	PluginID string
-	// SampleRate is the default reported to the plugin by Activate. It
-	// defaults to 44100.
+	// SampleRate is the default passed to Activate when its sample rate is
+	// zero or invalid. It defaults to 44100.
 	SampleRate float64
-	// MinFrames and MaxFrames are the default process block bounds used by
-	// Activate. MaxFrames defaults to 8192 and is capped at MaxBlockFrames.
+	// MinFrames and MaxFrames are the defaults Activate uses when its frame
+	// arguments are zero. MaxFrames defaults to 8192 and is capped at
+	// MaxBlockFrames. An explicit Activate argument always wins (CL-02).
 	MinFrames uint32
 	MaxFrames uint32
 	// Debug enables progress logging for this instance.
 	Debug func(string)
-	// KeepModuleLoaded leaves the shared library mapped after Close.
+	// KeepModuleLoaded leaves the shared library mapped after Close when no
+	// other Module or Instance still uses it. The policy is sticky per
+	// absolute path, so a later Open for the same path reuses the initialized
+	// entry without calling clap_entry.init again (CL-17).
 	KeepModuleLoaded bool
 }
 
@@ -86,6 +94,68 @@ type moduleEntry struct {
 	debug       func(string)
 	refs        int
 	mu          sync.Mutex
+}
+
+// moduleEntries shares one moduleEntry per absolute .clap path. CLAP calls
+// clap_entry.init once per library and deinit once when the last user is gone;
+// opening the same library through two independent Modules must therefore
+// share the entry instead of calling init twice (CL-17).
+//
+// The registry lock is held while an entry is loaded so two concurrent Opens
+// cannot both initialize the same library. Entry methods never take the
+// registry lock while holding entry.mu: release forgets the entry only after
+// unlocking it.
+var moduleEntries = struct {
+	sync.Mutex
+	byPath map[string]*moduleEntry
+}{byPath: make(map[string]*moduleEntry)}
+
+// acquireModuleEntry returns a retained entry for path. A new entry is loaded
+// only when no usable entry is registered; a dormant KeepModuleLoaded entry is
+// reused without calling clap_entry.init again.
+func acquireModuleEntry(path string, keepLoaded bool, debug func(string)) (*moduleEntry, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, &Error{Path: path, Op: "open", Message: err.Error(), Kind: err}
+	}
+
+	moduleEntries.Lock()
+	defer moduleEntries.Unlock()
+
+	if entry := moduleEntries.byPath[abs]; entry != nil {
+		entry.mu.Lock()
+		if !entry.closed && entry.ptr != nil {
+			entry.refs++
+			if keepLoaded {
+				entry.keepLoaded = true
+			}
+			entry.mu.Unlock()
+			return entry, nil
+		}
+		entry.mu.Unlock()
+		delete(moduleEntries.byPath, abs)
+	}
+
+	entry, err := openModuleEntry(abs, keepLoaded, debug)
+	if err != nil {
+		return nil, err
+	}
+	moduleEntries.byPath[abs] = entry
+	return entry, nil
+}
+
+// forgetModuleEntry removes e from the registry if it is still the registered
+// entry for its path. A new entry may have replaced it while release was
+// closing the old one.
+func forgetModuleEntry(e *moduleEntry) {
+	if e == nil {
+		return
+	}
+	moduleEntries.Lock()
+	defer moduleEntries.Unlock()
+	if moduleEntries.byPath[e.path] == e {
+		delete(moduleEntries.byPath, e.path)
+	}
 }
 
 func openModuleEntry(path string, keepLoaded bool, debug func(string)) (*moduleEntry, error) {
@@ -192,26 +262,36 @@ func (e *moduleEntry) markKeepLoaded() {
 	}
 }
 
-// release drops one reference and closes the entry when the last one is gone.
-// It is safe to call more than once. The closing work runs under the same
-// mutex as retain, so a concurrent retain can never observe an entry that is
-// in the middle of being torn down.
+// release drops one reference. When the last reference is gone, the entry is
+// either kept initialized for a later Open (KeepModuleLoaded) or deinitialized
+// and unloaded and removed from the path registry. It is safe to call more
+// than once. The closing work runs under the same mutex as retain, so a
+// concurrent retain can never observe an entry that is in the middle of being
+// torn down.
 func (e *moduleEntry) release() {
 	if e == nil {
 		return
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.closed {
+		e.mu.Unlock()
 		return
 	}
 	if e.refs > 0 {
 		e.refs--
 	}
 	if e.refs > 0 {
+		e.mu.Unlock()
+		return
+	}
+	if e.keepLoaded {
+		debugf(e.debug, "keeping CLAP library %s loaded", e.path)
+		e.mu.Unlock()
 		return
 	}
 	e.closeLocked()
+	e.mu.Unlock()
+	forgetModuleEntry(e)
 }
 
 // close force-closes the entry. It is used for entries that never left the
@@ -225,17 +305,13 @@ func (e *moduleEntry) close() {
 	e.closeLocked()
 }
 
-// closeLocked deinitializes and unloads the library. KeepModuleLoaded leaves
-// both the initialization and the mapping alone.
+// closeLocked deinitializes and unloads the library. A KeepModuleLoaded entry
+// is never closed through this path; release leaves it initialized instead.
 func (e *moduleEntry) closeLocked() {
 	if e.closed {
 		return
 	}
 	e.closed = true
-	if e.keepLoaded {
-		debugf(e.debug, "keeping CLAP library %s loaded", e.path)
-		return
-	}
 	if e.initialized && e.ptr != nil {
 		C.pwclap_entry_deinit(e.ptr)
 		e.initialized = false
@@ -251,7 +327,9 @@ func (e *moduleEntry) closeLocked() {
 // Close is idempotent. Instances opened through the module share the module's
 // initialized clap_entry: the library is deinitialized only after the module
 // and every instance created from it have been closed. An instance therefore
-// remains usable after Module.Close.
+// remains usable after Module.Close. Modules opened for the same absolute path
+// also share one clap_entry, so clap_entry.init/deinit run once per library
+// even when independent Modules open it (CL-17).
 type Module struct {
 	mu sync.Mutex
 
@@ -279,23 +357,23 @@ func Open(path string, opts Options) (*Module, error) {
 	if err != nil {
 		return nil, &Error{Path: path, Op: "open", Message: err.Error(), Kind: err}
 	}
-	entry, err := openModuleEntry(abs, opts.KeepModuleLoaded, opts.Debug)
+	entry, err := acquireModuleEntry(abs, opts.KeepModuleLoaded, opts.Debug)
 	if err != nil {
 		return nil, err
 	}
 	factory, err := entry.factory()
 	if err != nil {
-		entry.close()
+		entry.release()
 		return nil, err
 	}
 	count := int(C.pwclap_factory_plugin_count(factory))
 	debugf(opts.Debug, "clap factory: %d plugin(s)", count)
 	if count <= 0 {
-		entry.close()
+		entry.release()
 		return nil, &Error{Path: abs, Op: "open", Message: "plugin factory exposes no plugins", Kind: ErrNotCLAP}
 	}
 	if count > maxPlugins {
-		entry.close()
+		entry.release()
 		return nil, &Error{Path: abs, Op: "open", Message: fmt.Sprintf("plugin factory reports %d plugins (limit %d)", count, maxPlugins), Kind: ErrNotCLAP}
 	}
 
@@ -321,7 +399,7 @@ func Open(path string, opts Options) (*Module, error) {
 		module.plugins = append(module.plugins, info)
 	}
 	if len(module.plugins) == 0 {
-		entry.close()
+		entry.release()
 		if err := errors.Join(failures...); err != nil {
 			return nil, &Error{Path: abs, Op: "open", Message: err.Error(), Kind: ErrNotCLAP}
 		}
@@ -537,8 +615,16 @@ func OpenPlugin(path, pluginID string, opts OpenOptions) (*Instance, error) {
 
 func selectPlugin(plugins []Info, pluginID string) (Info, error) {
 	if pluginID != "" {
+		// Prefer an exact match, then fall back to a case-insensitive one.
+		// VST3 accepts class IDs without regard to case (CL-18); CLAP keeps
+		// the same rule so -plugin-id behaves the same for both formats.
 		for _, plugin := range plugins {
 			if plugin.ID == pluginID {
+				return copyInfo(plugin), nil
+			}
+		}
+		for _, plugin := range plugins {
+			if strings.EqualFold(plugin.ID, pluginID) {
 				return copyInfo(plugin), nil
 			}
 		}

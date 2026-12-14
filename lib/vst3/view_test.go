@@ -140,3 +140,20 @@ func TestRunLoopNegativeFDIsIgnored(t *testing.T) {
 		t.Errorf("RunLoopFDs changed after a negative dispatch: before=%v after=%v", before, after)
 	}
 }
+
+func TestEditorViewWithoutX11Support(t *testing.T) {
+	t.Setenv("PW_VST3_FIXTURE_NO_X11_VIEW", "1")
+	instance := openFixtureInstance(t)
+	if !instance.HasEditor() {
+		t.Fatal("HasEditor = false, want the edit controller to be reported")
+	}
+	if instance.HasEditorView() {
+		t.Fatal("HasEditorView = true although the view rejects X11")
+	}
+	if err := instance.CreateView(); err == nil {
+		t.Fatal("CreateView accepted a view without X11 support")
+	}
+	if instance.HasEditorView() {
+		t.Fatal("HasEditorView stayed true after a failed CreateView")
+	}
+}

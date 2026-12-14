@@ -31,15 +31,30 @@ type OpenOptions struct {
 	// its mandatory id or name is skipped and does not occupy an index. It
 	// defaults to 0.
 	PluginIndex int
-	// SampleRate is reported to the plugin by Activate. It defaults to
-	// 44100.
+	// SampleRate is the default used by Activate when its sample rate is
+	// zero or invalid. It defaults to 44100. An explicit Activate argument
+	// always wins (CL-02).
 	SampleRate float64
-	// MinFrames and MaxFrames bound the process block size. MaxFrames
-	// defaults to 8192.
+	// MinFrames and MaxFrames are the defaults used by Activate when its
+	// frame arguments are zero. MaxFrames defaults to 8192. An explicit
+	// Activate argument always wins (CL-02).
 	MinFrames uint32
 	MaxFrames uint32
 	// Debug, when not nil, receives a line for every lifecycle call.
 	Debug func(string)
+	// KeepModuleLoaded leaves the shared library mapped and initialized after
+	// Close. This is the CLAP counterpart of the VST3 option with the same
+	// name (CL-16). It is intended for hosts that run until process exit and
+	// for plugins that crash while their helper threads are still running.
+	KeepModuleLoaded bool
+	// KeepLoaded is the format-independent alias for KeepModuleLoaded. Either
+	// field enables the same policy; KeepLoaded is the common name shared by
+	// VST2, VST3 and CLAP (X-22).
+	KeepLoaded bool
+}
+
+func (o OpenOptions) keepLoaded() bool {
+	return o.KeepLoaded || o.KeepModuleLoaded
 }
 
 func (o OpenOptions) withDefaults() OpenOptions {
@@ -59,7 +74,9 @@ func (o OpenOptions) withDefaults() OpenOptions {
 }
 
 // Instance is a loaded and initialized CLAP plugin. It owns a lib/clap
-// instance, which keeps the library loaded until Close is called.
+// instance, which keeps the library loaded until Close is called. When the
+// instance was opened with KeepModuleLoaded or KeepLoaded, the library stays
+// mapped and initialized after Close.
 //
 // The CLAP specification requires the plugin to be created, activated and
 // destroyed on the main thread. Callers must make sure Open, Activate,
@@ -72,6 +89,11 @@ type Instance struct {
 	Info *Info
 
 	core *core.Instance
+	// noteInput selects how raw MIDI is delivered to the plugin. When no
+	// note input advertises CLAP_NOTE_DIALECT_MIDI, note on/off messages are
+	// converted to clap_event_note for the first port that accepts the CLAP
+	// dialect (CL-03).
+	noteInput noteInputMode
 }
 
 // Open loads the CLAP library at path and creates one of its plugins. The
@@ -89,11 +111,15 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 	}
 	defer module.Close()
 
+	// KeepModuleLoaded is passed only to the instance, not to the module
+	// handle, so a failed instance creation releases the library instead of
+	// leaving it initialized. A successful instance makes the policy sticky.
 	coreOpts := core.OpenOptions{
-		SampleRate: opts.SampleRate,
-		MinFrames:  opts.MinFrames,
-		MaxFrames:  opts.MaxFrames,
-		Debug:      opts.Debug,
+		SampleRate:       opts.SampleRate,
+		MinFrames:        opts.MinFrames,
+		MaxFrames:        opts.MaxFrames,
+		Debug:            opts.Debug,
+		KeepModuleLoaded: opts.keepLoaded(),
 	}
 	var opened *core.Instance
 	if opts.PluginID != "" {
@@ -106,12 +132,17 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 	}
 
 	info := infoFromInstance(opened.Info(), opened.ParameterCount())
-	return &Instance{Info: &info, core: opened}, nil
+	return &Instance{
+		Info:      &info,
+		core:      opened,
+		noteInput: chooseNoteInputMode(opened.NoteInputs()),
+	}, nil
 }
 
-// Close deactivates and destroys the plugin and unloads the library. It must
-// run on the main thread. It is safe to call more than once and on a nil
-// receiver.
+// Close deactivates and destroys the plugin and releases the library. The
+// library is unloaded unless the instance was opened with KeepModuleLoaded or
+// KeepLoaded. It must run on the main thread. It is safe to call more than once
+// and on a nil receiver.
 func (i *Instance) Close() error {
 	if i == nil || i.core == nil {
 		return nil
@@ -226,6 +257,20 @@ type ProcessFrame struct {
 	Events []MIDIEvent
 }
 
+// DoubleFrame is one JACK process cycle with 64-bit audio. It mirrors
+// ProcessFrame and is used by ProcessDouble.
+type DoubleFrame struct {
+	// Frames is the number of samples in this cycle.
+	Frames int
+	// Inputs holds one float64 slice per input channel, in audio port order.
+	Inputs [][]float64
+	// Outputs holds one float64 slice per output channel, in audio port
+	// order. The slices are overwritten.
+	Outputs [][]float64
+	// Events are the input MIDI events for this cycle.
+	Events []MIDIEvent
+}
+
 // ParameterChange is one output parameter change emitted during a process
 // call. ID is the clap.id of the parameter; Frame is the sample offset inside
 // the processed block; Value is the plain value in the parameter's [Min, Max]
@@ -248,19 +293,52 @@ type ProcessResult struct {
 	ParameterChanges []ParameterChange
 }
 
-// Process runs the plugin for one process cycle. Blocks larger than the
-// activated maximum frame count are split into several plugin calls.
+// Process runs the plugin for one process cycle with 32-bit audio. Blocks
+// larger than the activated maximum frame count are split into several plugin
+// calls. Raw MIDI note on/off events are converted to clap_event_note when the
+// plugin's note input ports only accept the CLAP dialect; other MIDI messages
+// (including SysEx) are dropped in that mode (CL-03). Use ProcessDouble for
+// 64-bit audio.
 func (i *Instance) Process(frame ProcessFrame) (ProcessResult, error) {
 	if i == nil || i.core == nil {
 		return ProcessResult{}, errors.New("clap plugin is closed")
 	}
-	result, err := i.core.ProcessFloat(frame.Frames, frame.Inputs, frame.Outputs, coreEvents(frame.Events))
+	result, err := i.core.ProcessFloat(frame.Frames, frame.Inputs, frame.Outputs, i.coreEvents(frame.Events))
 	converted := ProcessResult{
 		Status:           int32(result.Status),
 		Events:           midiEventsFromCore(result.Events),
 		ParameterChanges: parameterChangesFromCore(result.Events),
 	}
 	return converted, err
+}
+
+// ProcessDouble runs the plugin for one process cycle with 64-bit audio.
+// Blocks larger than the activated maximum frame count are split into several
+// plugin calls. The plugin must advertise 64-bit support on every audio port;
+// use SupportsDouble to check that before calling it (CL-14). Note dialect
+// conversion is the same as in Process (CL-03).
+func (i *Instance) ProcessDouble(frame DoubleFrame) (ProcessResult, error) {
+	if i == nil || i.core == nil {
+		return ProcessResult{}, errors.New("clap plugin is closed")
+	}
+	result, err := i.core.ProcessDouble(frame.Frames, frame.Inputs, frame.Outputs, i.coreEvents(frame.Events))
+	converted := ProcessResult{
+		Status:           int32(result.Status),
+		Events:           midiEventsFromCore(result.Events),
+		ParameterChanges: parameterChangesFromCore(result.Events),
+	}
+	return converted, err
+}
+
+// SupportsDouble reports whether every audio port allows 64-bit samples. A
+// plugin without audio ports returns true because there is nothing to format.
+// The value is fixed when the instance is opened; call RefreshInfo after a
+// port-rescan restart to read it again.
+func (i *Instance) SupportsDouble() bool {
+	if i == nil || i.core == nil {
+		return false
+	}
+	return i.core.SupportsDouble()
 }
 
 // OnMainThread calls the plugin's on_main_thread callback. It must run on the
@@ -311,6 +389,8 @@ func (i *Instance) RefreshInfo() Info {
 	}
 	converted := infoFromInstance(info, i.core.ParameterCount())
 	i.Info = &converted
+	// A note-port rescan can change which dialects the inputs accept.
+	i.noteInput = chooseNoteInputMode(i.core.NoteInputs())
 	return converted
 }
 

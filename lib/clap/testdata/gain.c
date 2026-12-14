@@ -59,6 +59,9 @@
 #ifndef PWCLAP_NO_64
 #define PWCLAP_NO_64 0
 #endif
+#ifndef PWCLAP_PARTIAL_64
+#define PWCLAP_PARTIAL_64 0
+#endif
 #ifndef PWCLAP_NO_TIMER
 #define PWCLAP_NO_TIMER 0
 #endif
@@ -94,6 +97,12 @@
 #endif
 #ifndef PWCLAP_RETURN_STATUS
 #define PWCLAP_RETURN_STATUS CLAP_PROCESS_CONTINUE
+#endif
+#ifndef PWCLAP_NOTE_DIALECT_CLAP_ONLY
+#define PWCLAP_NOTE_DIALECT_CLAP_ONLY 0
+#endif
+#ifndef PWCLAP_NOTE_ECHO_CLAP_ONLY
+#define PWCLAP_NOTE_ECHO_CLAP_ONLY 0
 #endif
 #ifndef PWCLAP_LONG_NAMES
 #define PWCLAP_LONG_NAMES 0
@@ -687,7 +696,13 @@ static bool gain_audio_ports_get(const clap_plugin_t *plugin, uint32_t index,
 	info->port_type = index == 0 ? CLAP_PORT_STEREO : CLAP_PORT_MONO;
 	info->flags = index == 0 ? CLAP_AUDIO_PORT_IS_MAIN : 0;
 #if !PWCLAP_NO_64
+#if PWCLAP_PARTIAL_64
+	if (!is_input) {
+		info->flags |= CLAP_AUDIO_PORT_SUPPORTS_64BITS;
+	}
+#else
 	info->flags |= CLAP_AUDIO_PORT_SUPPORTS_64BITS;
+#endif
 #endif
 	info->in_place_pair = CLAP_INVALID_ID;
 	const char *name = index == 0
@@ -717,9 +732,14 @@ static bool gain_note_ports_get(const clap_plugin_t *plugin, uint32_t index,
 	}
 	memset(info, 0, sizeof(*info));
 	info->id = (clap_id)(is_input ? 10u : 11u);
+#if PWCLAP_NOTE_DIALECT_CLAP_ONLY
+	info->supported_dialects = CLAP_NOTE_DIALECT_CLAP;
+	info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+#else
 	info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI |
 	                           CLAP_NOTE_DIALECT_MIDI_MPE | CLAP_NOTE_DIALECT_MIDI2;
 	info->preferred_dialect = CLAP_NOTE_DIALECT_MIDI;
+#endif
 	strncpy(info->name, is_input ? "Note In" : "Note Out", sizeof(info->name) - 1);
 	return true;
 }
@@ -1152,7 +1172,14 @@ static clap_process_status gain_process(const clap_plugin_t *plugin,
 				}
 			}
 			if (process->out_events != NULL) {
+#if PWCLAP_NOTE_ECHO_CLAP_ONLY
+				if (event->space_id == 0 &&
+				    (event->type == CLAP_EVENT_NOTE_ON || event->type == CLAP_EVENT_NOTE_OFF)) {
+					process->out_events->try_push(process->out_events, event);
+				}
+#else
 				process->out_events->try_push(process->out_events, event);
+#endif
 			}
 		}
 	}

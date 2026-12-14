@@ -88,6 +88,8 @@ func testCLAPInfo(name string) pluginInfo {
 			Vendor:     "nyarla",
 			Kind:       host.KindEffect,
 			NumParams:  &count,
+			// The CLI / scan probes are descriptor-only (CL-09).
+			DescriptorOnly: true,
 			Details: clap.Details{
 				ID:          "jp.nyarla." + name,
 				CLAPVersion: "1.2.10",
@@ -467,5 +469,21 @@ func TestRunScanJSONShort(t *testing.T) {
 	}
 	if entries[0]["format"] != vst2Format {
 		t.Errorf("format = %v, want %q", entries[0]["format"], vst2Format)
+	}
+}
+
+func TestWriteCLAPInfoDescriptorOnly(t *testing.T) {
+	var out bytes.Buffer
+	writeCLAPInfo(&out, testCLAPInfo("GainC").CLAP, false)
+	if !strings.Contains(out.String(), "descriptor only") {
+		t.Fatalf("CLAP info does not disclose the descriptor-only probe:\n%s", out.String())
+	}
+
+	out.Reset()
+	opened := testCLAPInfo("GainC").CLAP
+	opened.DescriptorOnly = false
+	writeCLAPInfo(&out, opened, false)
+	if strings.Contains(out.String(), "descriptor only") {
+		t.Fatalf("opened CLAP info still reports a descriptor-only probe:\n%s", out.String())
 	}
 }

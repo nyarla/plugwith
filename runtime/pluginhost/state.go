@@ -17,6 +17,12 @@ var (
 
 const hostedStateVersion uint16 = 1
 
+// ErrStateFormat reports that an inner state envelope is not recognised.
+// Callers can use it to distinguish a state written by an older wrapper (which
+// stored a raw VST2 chunk) from a genuine failure while applying a decoded
+// state (V2-08).
+var ErrStateFormat = errors.New("inner state format is not recognized")
+
 type hostedVST2State struct {
 	Bank    []byte
 	Program []byte

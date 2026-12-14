@@ -203,14 +203,20 @@ type Hosted interface {
 type Callbacks struct {
 	// TimeInfo is used by VST2 inner plugins. The returned pointer must
 	// remain valid until the next call.
-	TimeInfo      func(flags vst2.TimeInfoFlag) *vst2.TimeInfo
-	Automate      func(index int32, value float32)
-	BeginEdit     func(index int32)
-	EndEdit       func(index int32)
-	UpdateDisplay func()
-	NeedIdle      func()
-	Idle          func()
-	SizeWindow    func(width, height int)
+	TimeInfo func(flags vst2.TimeInfoFlag) *vst2.TimeInfo
+	// TimeInfoAvailable reports that the wrapper's outer host supplies time
+	// info. The VST2 adapter uses it to decide whether the inner host may
+	// answer receiveVstTimeInfo and HostGetTime (V2-10). A nil TimeInfo
+	// callback with TimeInfoAvailable true means the values arrive through
+	// Hosted.SetTimeInfo instead (the VST3 wrapper).
+	TimeInfoAvailable bool
+	Automate          func(index int32, value float32)
+	BeginEdit         func(index int32)
+	EndEdit           func(index int32)
+	UpdateDisplay     func()
+	NeedIdle          func()
+	Idle              func()
+	SizeWindow        func(width, height int)
 	// ForwardHost handles VST2 audioMaster requests the wrapper wants to
 	// pass through to its own host. It is only used by VST2 inner plugins.
 	ForwardHost func(op vst2.HostOpcode, index int32, value int64, ptr unsafe.Pointer, opt float32) (int64, bool)
@@ -223,6 +229,13 @@ type OpenOptions struct {
 	Debug      func(string)
 	Logger     *log.Logger
 	Callbacks  Callbacks
+	// KeepLoaded asks the inner format to leave its shared library or module
+	// mapped after Close. The meaning is the same for VST2, VST3 and CLAP
+	// (X-22). VST2 skips dlclose, CLAP skips clap_entry.deinit and dlclose,
+	// and VST3 skips ModuleExit. The VST3 adapter always keeps its module
+	// mapped because ModuleExit and dlclose can crash plugins with live
+	// helper threads; KeepLoaded is therefore already true for VST3.
+	KeepLoaded bool
 }
 
 // Config selects the plugin hosted by the wrapper.

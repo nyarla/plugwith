@@ -112,3 +112,24 @@ func TestCloseWithOpenView(t *testing.T) {
 	inst.DestroyView()
 	inst.DetachView()
 }
+
+func TestOpenHasEditorRequiresX11View(t *testing.T) {
+	t.Setenv("PW_VST3_FIXTURE_NO_X11_VIEW", "1")
+	inst, err := Open(fixtureModule(t, "nox11"), OpenOptions{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if inst.Info.HasEditor {
+		t.Error("Info.HasEditor = true although createView cannot make an X11 view")
+	}
+	if inst.HasEditor() {
+		t.Error("Instance.HasEditor = true although createView cannot make an X11 view")
+	}
+	if err := inst.CreateView(); err == nil {
+		t.Error("CreateView accepted a view without X11 support")
+	}
+	if inst.HasEditor() {
+		t.Error("HasEditor stayed true after a failed CreateView")
+	}
+}

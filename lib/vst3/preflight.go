@@ -38,65 +38,50 @@ func ModulePath(path string) (string, error) {
 	}
 
 	contents := filepath.Join(abs, "Contents")
-	entries, err := os.ReadDir(contents)
+	arch := machineName() + "-linux"
+	dir := filepath.Join(contents, arch)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", &Error{
 			Path:    abs,
 			Op:      "resolve",
-			Message: "no VST3 module under Contents/*-linux",
+			Message: "no " + arch + " directory under Contents",
 			Kind:    ErrNotVST3,
 		}
 	}
 
 	stem := strings.TrimSuffix(filepath.Base(abs), filepath.Ext(abs))
-	preferredArch := machineName() + "-linux"
-	var archDirs []string
+	var names []string
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasSuffix(entry.Name(), "-linux") {
-			continue
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".so") {
+			names = append(names, entry.Name())
 		}
-		archDirs = append(archDirs, entry.Name())
 	}
-	sort.Slice(archDirs, func(i, j int) bool {
-		if archDirs[i] == preferredArch {
-			return true
+	sort.Strings(names)
+	if len(names) == 0 {
+		return "", &Error{
+			Path:    abs,
+			Op:      "resolve",
+			Message: "no .so module under Contents/" + arch,
+			Kind:    ErrNotVST3,
 		}
-		if archDirs[j] == preferredArch {
-			return false
-		}
-		return archDirs[i] < archDirs[j]
-	})
-
-	for _, arch := range archDirs {
-		dir := filepath.Join(contents, arch)
-		files, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		var names []string
-		for _, file := range files {
-			if !file.IsDir() && strings.HasSuffix(file.Name(), ".so") {
-				names = append(names, file.Name())
-			}
-		}
-		sort.Strings(names)
-		// Prefer the module named after the bundle, then fall back to the
-		// first .so in the architecture directory.
-		for _, candidate := range names {
-			if candidate == stem+".so" {
-				return filepath.Join(dir, candidate), nil
-			}
-		}
-		for _, candidate := range names {
+	}
+	// Prefer the module named after the bundle. A helper library in the
+	// same directory must never be mistaken for the VST3 module (V3-02).
+	for _, candidate := range names {
+		if candidate == stem+".so" {
 			return filepath.Join(dir, candidate), nil
 		}
 	}
-	return "", &Error{
-		Path:    abs,
-		Op:      "resolve",
-		Message: "no VST3 module under Contents/*-linux",
-		Kind:    ErrNotVST3,
+	if len(names) > 1 {
+		return "", &Error{
+			Path:    abs,
+			Op:      "resolve",
+			Message: fmt.Sprintf("ambiguous VST3 module under Contents/%s: %s", arch, strings.Join(names, ", ")),
+			Kind:    ErrNotVST3,
+		}
 	}
+	return filepath.Join(dir, names[0]), nil
 }
 
 // LooksLikeVST3 reports whether path appears to be a VST3 plugin. It is more

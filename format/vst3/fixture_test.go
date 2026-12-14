@@ -51,6 +51,11 @@ var fixtureSpecs = []fixtureSpec{
 		},
 	},
 	{
+		name:    "nox11",
+		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
+		include: filepath.Join("..", "..", "lib", "vst3", "include"),
+	},
+	{
 		name:    "floatonly",
 		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
 		include: filepath.Join("..", "..", "lib", "vst3", "include"),

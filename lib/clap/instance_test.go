@@ -811,3 +811,29 @@ func TestRefreshLatencyTail(t *testing.T) {
 		t.Errorf("Info latency/tail = %d/%d, want 256/512", info.LatencySamples, info.TailSamples)
 	}
 }
+
+func TestActivateUsesOpenOptionsDefaults(t *testing.T) {
+	inst := openFixture(t, "gain", OpenOptions{SampleRate: 48000, MinFrames: 64, MaxFrames: 128})
+	defer inst.Close()
+	if err := inst.Activate(0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if inst.SampleRate() != 48000 {
+		t.Errorf("SampleRate = %v, want the OpenOptions value 48000", inst.SampleRate())
+	}
+	if inst.MinFrames() != 64 || inst.MaxFrames() != 128 {
+		t.Errorf("frames = %d..%d, want the OpenOptions values 64..128", inst.MinFrames(), inst.MaxFrames())
+	}
+}
+
+func TestActivateArgumentsOverrideOpenOptions(t *testing.T) {
+	inst := openFixture(t, "gain", OpenOptions{SampleRate: 48000, MinFrames: 64, MaxFrames: 128})
+	defer inst.Close()
+	if err := inst.Activate(44100, 32, 256); err != nil {
+		t.Fatal(err)
+	}
+	if inst.SampleRate() != 44100 || inst.MinFrames() != 32 || inst.MaxFrames() != 256 {
+		t.Errorf("active values = %v, %d..%d, want the Activate arguments",
+			inst.SampleRate(), inst.MinFrames(), inst.MaxFrames())
+	}
+}

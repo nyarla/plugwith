@@ -288,7 +288,9 @@ func TestModuleNilAndProbeNil(t *testing.T) {
 
 func TestModuleDebugCallback(t *testing.T) {
 	var lines []string
-	path := fixtureModule(t, "gain")
+	// KeepModuleLoaded entries from earlier tests or -count runs must not
+	// suppress the load trace, so this test owns a fresh copy of the library.
+	path := uniqueFixtureModule(t, "gain")
 	module, err := Open(path, Options{Debug: func(line string) { lines = append(lines, line) }})
 	if err != nil {
 		t.Fatal(err)

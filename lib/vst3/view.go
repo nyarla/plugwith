@@ -10,8 +10,9 @@ package vst3
 */
 import "C"
 
-// HasEditor reports whether the plugin has an edit controller that can offer
-// an editor view. It does not create the view.
+// HasEditor reports whether the plugin has an edit controller. A controller
+// may exist without being able to create an X11 view; use HasEditorView for
+// that question (V3-01).
 func (i *Instance) HasEditor() bool {
 	if i == nil {
 		return false
@@ -19,6 +20,19 @@ func (i *Instance) HasEditor() bool {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return !i.closed && i.ptr != nil && C.pwvst3_instance_has_editor(i.ptr) != 0
+}
+
+// HasEditorView reports whether createView("editor") returns a view that
+// supports X11 embedding. The probe runs once and is cached; a later
+// CreateView failure clears the result. The first call must run on the
+// plugin's main thread.
+func (i *Instance) HasEditorView() bool {
+	if i == nil {
+		return false
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return !i.closed && i.ptr != nil && C.pwvst3_instance_has_editor_view(i.ptr) != 0
 }
 
 // CreateView creates the plugin editor view and checks that it supports X11

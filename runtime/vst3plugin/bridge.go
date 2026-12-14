@@ -235,6 +235,10 @@ func (b *Bridge) debugf(format string, args ...any) {
 
 func (b *Bridge) callbacks() pluginhost.Callbacks {
 	return pluginhost.Callbacks{
+		// The outer VST3 host supplies ProcessContext on every block and
+		// setTransportContext forwards it through Hosted.SetTimeInfo. An
+		// inner VST2 plugin can therefore answer receiveVstTimeInfo (V2-10).
+		TimeInfoAvailable: true,
 		Automate: func(index int32, value float32) {
 			b.queueAutomationEdit(index, value)
 		},
@@ -273,6 +277,9 @@ func (b *Bridge) ensureHostLocked() {
 		BlockSize:  b.blockSize,
 		Logger:     b.logger,
 		Callbacks:  b.callbacks(),
+		// The wrapper runs until the host unloads it. Keep the inner module
+		// mapped after Close (X-22).
+		KeepLoaded: true,
 	}
 	if b.debug {
 		opts.Debug = func(line string) { b.logger.Printf("debug: %s", line) }
@@ -2118,7 +2125,7 @@ func globalDescription() pluginhost.Description {
 	templateState.once.Do(func() {
 		logger := newLogger()
 		cfg := loadConfig(logger)
-		opts := pluginhost.OpenOptions{SampleRate: 44100, BlockSize: 512, Logger: logger}
+		opts := pluginhost.OpenOptions{SampleRate: 44100, BlockSize: 512, Logger: logger, KeepLoaded: true}
 		if debugEnabled() {
 			opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
 		}

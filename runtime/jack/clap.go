@@ -50,8 +50,15 @@ type clapRuntime struct {
 	capacity    int
 	frames      int
 
-	inFloats  [][]float32
-	outFloats [][]float32
+	inFloats   [][]float32
+	outFloats  [][]float32
+	inDoubles  [][]float64
+	outDoubles [][]float64
+
+	// mode selects 32-bit or 64-bit audio for every process call. CLAP
+	// supports 64-bit as an optional per-port format; -double selects it when
+	// the plugin advertises it (CL-14).
+	mode processMode
 
 	midiOutBuffer jacklib.MidiBuffer
 
@@ -83,16 +90,30 @@ type clapRuntime struct {
 	hasTransport bool
 }
 
-func newCLAPRuntime(inst *clap.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) *clapRuntime {
+func newCLAPRuntime(inst *clap.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger, mode processMode) *clapRuntime {
 	return &clapRuntime{
 		inst:        inst,
 		plan:        plan,
 		client:      client,
 		logger:      orDiscardLogger(logger),
+		mode:        mode,
 		inChannels:  plan.audioIn,
 		outChannels: plan.audioOut,
 		done:        make(chan struct{}),
 	}
+}
+
+// chooseCLAPProcessMode selects the audio format for the CLAP runtime. 32-bit
+// processing is always available; 64-bit is only used when the plugin
+// advertises it on every audio port and the caller asked for it.
+func chooseCLAPProcessMode(supportsDouble, wantDouble bool) (processMode, error) {
+	if !wantDouble {
+		return processModeFloat, nil
+	}
+	if !supportsDouble {
+		return 0, errors.New("CLAP plugin does not support 64-bit audio")
+	}
+	return processModeDouble, nil
 }
 
 func runCLAPClient(path string, cfg config) error {
@@ -107,7 +128,11 @@ func runCLAPClient(path string, cfg config) error {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	opts := clap.OpenOptions{PluginID: cfg.pluginID}
+	// Keep the library mapped until the process exits, matching the VST3
+	// JACK runtime. CLAP libraries may leave helper threads behind, and a
+	// JACK client has no reason to reclaim the mapping before shutdown
+	// (X-22).
+	opts := clap.OpenOptions{PluginID: cfg.pluginID, KeepModuleLoaded: true}
 	if cfg.debug {
 		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
 	}
@@ -126,6 +151,13 @@ func runCLAPClient(path string, cfg config) error {
 		return err
 	}
 
+	// Validate the requested audio format before touching JACK. An unsupported
+	// -double request should fail at startup even when no JACK server exists.
+	mode, err := chooseCLAPProcessMode(inst.SupportsDouble(), cfg.double)
+	if err != nil {
+		return fmt.Errorf("plugin %s: %w", host.DisplayName(inst.Info.PluginName, inst.Info.FileName), err)
+	}
+
 	client, status := jacklib.ClientOpen(clapClientName(cfg.name, inst.Info), jacklib.NoStartServer)
 	if client == nil {
 		if err := jacklib.StrError(status); err != nil {
@@ -134,7 +166,7 @@ func runCLAPClient(path string, cfg config) error {
 		return errors.New("cannot connect to JACK")
 	}
 
-	r := newCLAPRuntime(inst, plan, client, logger)
+	r := newCLAPRuntime(inst, plan, client, logger, mode)
 	started := false
 	defer func() {
 		r.stop()
@@ -511,22 +543,45 @@ func (r *clapRuntime) process(nframes uint32) int {
 
 	for ch, port := range r.audioIn {
 		src := port.GetBuffer(nframes)
-		dst := r.inFloats[ch][:frames]
-		for i := range dst {
-			if i < len(src) {
-				dst[i] = float32(src[i])
-			} else {
-				dst[i] = 0
+		switch r.mode {
+		case processModeDouble:
+			dst := r.inDoubles[ch][:frames]
+			for i := range dst {
+				if i < len(src) {
+					dst[i] = float64(src[i])
+				} else {
+					dst[i] = 0
+				}
+			}
+		default:
+			dst := r.inFloats[ch][:frames]
+			for i := range dst {
+				if i < len(src) {
+					dst[i] = float32(src[i])
+				} else {
+					dst[i] = 0
+				}
 			}
 		}
 	}
 
-	result, err := r.inst.Process(clap.ProcessFrame{
-		Frames:  frames,
-		Inputs:  r.clapInputs(frames),
-		Outputs: r.clapOutputs(frames),
-		Events:  events,
-	})
+	var result clap.ProcessResult
+	var err error
+	if r.mode == processModeDouble {
+		result, err = r.inst.ProcessDouble(clap.DoubleFrame{
+			Frames:  frames,
+			Inputs:  r.clapDoubleInputs(frames),
+			Outputs: r.clapDoubleOutputs(frames),
+			Events:  events,
+		})
+	} else {
+		result, err = r.inst.Process(clap.ProcessFrame{
+			Frames:  frames,
+			Inputs:  r.clapInputs(frames),
+			Outputs: r.clapOutputs(frames),
+			Events:  events,
+		})
+	}
 	if err != nil {
 		if r.sizeWarning.CompareAndSwap(false, true) {
 			orDiscardLogger(r.logger).Printf("CLAP process failed: %v", err)
@@ -537,12 +592,24 @@ func (r *clapRuntime) process(nframes uint32) int {
 
 	for ch, port := range r.audioOut {
 		dst := port.GetBuffer(nframes)
-		src := r.outFloats[ch][:frames]
-		for i := range dst {
-			if i < len(src) {
-				dst[i] = jacklib.AudioSample(src[i])
-			} else {
-				dst[i] = 0
+		switch r.mode {
+		case processModeDouble:
+			src := r.outDoubles[ch][:frames]
+			for i := range dst {
+				if i < len(src) {
+					dst[i] = jacklib.AudioSample(src[i])
+				} else {
+					dst[i] = 0
+				}
+			}
+		default:
+			src := r.outFloats[ch][:frames]
+			for i := range dst {
+				if i < len(src) {
+					dst[i] = jacklib.AudioSample(src[i])
+				} else {
+					dst[i] = 0
+				}
 			}
 		}
 	}
@@ -571,6 +638,22 @@ func (r *clapRuntime) clapOutputs(frames int) [][]float32 {
 	outputs := make([][]float32, len(r.outFloats))
 	for ch := range r.outFloats {
 		outputs[ch] = r.outFloats[ch][:frames]
+	}
+	return outputs
+}
+
+func (r *clapRuntime) clapDoubleInputs(frames int) [][]float64 {
+	inputs := make([][]float64, len(r.inDoubles))
+	for ch := range r.inDoubles {
+		inputs[ch] = r.inDoubles[ch][:frames]
+	}
+	return inputs
+}
+
+func (r *clapRuntime) clapDoubleOutputs(frames int) [][]float64 {
+	outputs := make([][]float64, len(r.outDoubles))
+	for ch := range r.outDoubles {
+		outputs[ch] = r.outDoubles[ch][:frames]
 	}
 	return outputs
 }
@@ -706,7 +789,11 @@ func (r *clapRuntime) ensureBuffersLocked(frames int) {
 	if frames <= 0 {
 		frames = 1
 	}
-	if frames <= r.capacity && len(r.inFloats) == r.inChannels && len(r.outFloats) == r.outChannels {
+	if r.mode == processModeDouble {
+		if frames <= r.capacity && len(r.inDoubles) == r.inChannels && len(r.outDoubles) == r.outChannels {
+			return
+		}
+	} else if frames <= r.capacity && len(r.inFloats) == r.inChannels && len(r.outFloats) == r.outChannels {
 		return
 	}
 	capacity := frames
@@ -716,8 +803,13 @@ func (r *clapRuntime) ensureBuffersLocked(frames int) {
 	if capacity < defaultMaxBlock {
 		capacity = defaultMaxBlock
 	}
-	r.inFloats = allocFloats(r.inChannels, capacity)
-	r.outFloats = allocFloats(r.outChannels, capacity)
+	if r.mode == processModeDouble {
+		r.inDoubles = allocDoubles(r.inChannels, capacity)
+		r.outDoubles = allocDoubles(r.outChannels, capacity)
+	} else {
+		r.inFloats = allocFloats(r.inChannels, capacity)
+		r.outFloats = allocFloats(r.outChannels, capacity)
+	}
 	r.capacity = capacity
 }
 

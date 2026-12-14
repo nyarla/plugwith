@@ -88,9 +88,10 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 		logger = log.Default()
 	}
 	openOpts := clap.OpenOptions{
-		PluginID:   pluginID,
-		SampleRate: 44100,
-		MaxFrames:  clapMaxBlock,
+		PluginID:         pluginID,
+		SampleRate:       44100,
+		MaxFrames:        clapMaxBlock,
+		KeepModuleLoaded: opts.KeepLoaded,
 	}
 	if opts.Debug != nil {
 		openOpts.Debug = opts.Debug

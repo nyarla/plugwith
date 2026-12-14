@@ -633,10 +633,27 @@ func TestSetChunkPrefersCompleteStateAndFallsBack(t *testing.T) {
 		t.Errorf("SetState success also used the legacy path: %+v", base.chunks)
 	}
 
-	host.setStateErr = errors.New("complete state rejected")
+	host.setStateErr = fmt.Errorf("%w: not an envelope", pluginhost.ErrStateFormat)
 	plugin.setChunk(false, data)
 	if len(base.chunks) != 1 || !bytes.Equal(base.chunks[0], []byte("complete-state")) {
 		t.Errorf("legacy fallback = %+v, want the inner chunk", base.chunks)
+	}
+}
+
+func TestSetChunkDoesNotFallBackForChunkFailures(t *testing.T) {
+	base := newStateTestHosted(1)
+	host := &completeStateHosted{stateTestHosted: base}
+	plugin := newStateTestPlugin(config{Plugin: "/plugins/complete.so"}, base)
+	plugin.host = host
+	data := stateFor(t, config{Plugin: "/plugins/complete.so"}, nil, []byte("complete-state"))
+
+	host.setStateErr = errors.New("inner chunk rejected")
+	plugin.setChunk(false, data)
+	if len(base.chunks) != 0 {
+		t.Errorf("a decoded chunk failure used the legacy path: %+v", base.chunks)
+	}
+	if message := lastReportedError(plugin); !strings.Contains(message, "cannot restore inner plugin state") {
+		t.Errorf("error = %q, want a chunk restore failure", message)
 	}
 }
 

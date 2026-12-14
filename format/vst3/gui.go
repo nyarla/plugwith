@@ -1,14 +1,16 @@
 package vst3
 
-// HasEditor reports whether the plugin has an edit controller that can create
-// an editor view. It does not create the view.
+// HasEditor reports whether the plugin can create an X11 editor view. It is
+// the cached result of the probe performed by Open, so a class that has an
+// edit controller but no X11 view reports false (V3-01). A failed CreateView
+// also clears it.
 func (i *Instance) HasEditor() bool {
 	if i == nil {
 		return false
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	return i.core != nil && i.core.HasEditor()
+	return i.core != nil && i.Info.HasEditor
 }
 
 // CreateView creates the plugin editor view and checks that it supports X11
@@ -23,7 +25,11 @@ func (i *Instance) CreateView() error {
 	if i.core == nil {
 		return closedError("create view")
 	}
-	return i.core.CreateView()
+	if err := i.core.CreateView(); err != nil {
+		i.Info.HasEditor = false
+		return err
+	}
+	return nil
 }
 
 // DestroyView removes and releases the plugin editor view. It is safe to call

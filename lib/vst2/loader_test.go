@@ -251,3 +251,26 @@ func TestScanPathsReturnsCopy(t *testing.T) {
 		t.Fatalf("ScanPaths changed from %q to %q", original, second[0])
 	}
 }
+
+func TestOpenWithKeepLoaded(t *testing.T) {
+	v, err := OpenWithOptions(fixture(t, testFixtures.plugin), OpenOptions{KeepLoaded: true})
+	if err != nil {
+		t.Fatalf("OpenWithOptions: %v", err)
+	}
+	if !v.keepLoaded {
+		t.Fatal("KeepLoaded was not recorded")
+	}
+	if err := v.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := v.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if v.handle != nil || v.main != nil {
+		t.Fatal("Close left the entry point available after closing")
+	}
+	if p := v.Plugin(func(HostOpcode, int32, int64, unsafe.Pointer, float32) int64 { return 0 }); p != nil {
+		p.Close()
+		t.Fatal("Plugin succeeded after VST.Close with KeepLoaded")
+	}
+}

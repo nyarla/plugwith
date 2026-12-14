@@ -285,3 +285,17 @@ func TestHostTimeInfoFunc(t *testing.T) {
 		t.Errorf("sendVstTimeInfo = %d, want 1", got)
 	}
 }
+
+func TestHostProcessLevelFuncTakesPrecedence(t *testing.T) {
+	h := &Host{ProcessLevel: vst2.ProcessLevelUser}
+	level := vst2.ProcessLevelRealtime
+	h.ProcessLevelFunc = func() vst2.ProcessLevel { return level }
+	cb := h.Callback()
+	if got := cb(vst2.HostGetCurrentProcessLevel, 0, 0, nil, 0); got != int64(vst2.ProcessLevelRealtime) {
+		t.Fatalf("process level = %d, want realtime from the func", got)
+	}
+	level = vst2.ProcessLevelUser
+	if got := cb(vst2.HostGetCurrentProcessLevel, 0, 0, nil, 0); got != int64(vst2.ProcessLevelUser) {
+		t.Fatalf("process level after update = %d, want user", got)
+	}
+}

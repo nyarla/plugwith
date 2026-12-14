@@ -72,8 +72,15 @@ type Instance struct {
 	sampleRate float64
 	minFrames  uint32
 	maxFrames  uint32
-	capacity   int
-	steadyTime int64
+	// The OpenOptions values are the defaults Activate uses when it is
+	// called with zero (or an invalid sample rate). The active values above
+	// are overwritten by Activate, so keeping both makes the option
+	// meaningful instead of silently ignored (CL-02).
+	openSampleRate float64
+	openMinFrames  uint32
+	openMaxFrames  uint32
+	capacity       int
+	steadyTime     int64
 
 	active     bool
 	processing bool
@@ -137,17 +144,20 @@ func openInstance(path, modulePath string, info Info, opts OpenOptions, entry *m
 		return nil, &Error{Path: path, Op: "init plugin", Message: fmt.Sprintf("plugin %s failed to initialize", info.ID)}
 	}
 	inst := &Instance{
-		path:        path,
-		modulePath:  modulePath,
-		info:        info,
-		debug:       debug,
-		entry:       entry,
-		host:        host,
-		plugin:      plugin,
-		sampleRate:  opts.SampleRate,
-		minFrames:   opts.MinFrames,
-		maxFrames:   opts.MaxFrames,
-		audioInputs: nil,
+		path:           path,
+		modulePath:     modulePath,
+		info:           info,
+		debug:          debug,
+		entry:          entry,
+		host:           host,
+		plugin:         plugin,
+		sampleRate:     opts.SampleRate,
+		minFrames:      opts.MinFrames,
+		maxFrames:      opts.MaxFrames,
+		openSampleRate: opts.SampleRate,
+		openMinFrames:  opts.MinFrames,
+		openMaxFrames:  opts.MaxFrames,
+		audioInputs:    nil,
 	}
 	inst.inEvents, err = newEventList(MaxEventsPerBlock)
 	if err != nil {
@@ -309,13 +319,23 @@ func (i *Instance) Activate(sampleRate float64, minFrames, maxFrames uint32) err
 		return &Error{Op: "activate", Message: "already activated", Kind: ErrAlreadyActive}
 	}
 	if sampleRate <= 0 || math.IsNaN(sampleRate) || math.IsInf(sampleRate, 0) {
-		sampleRate = 44100
+		// A zero or invalid rate means "use the value from OpenOptions".
+		sampleRate = i.openSampleRate
+		if sampleRate <= 0 {
+			sampleRate = 44100
+		}
 	}
 	if minFrames == 0 {
-		minFrames = 1
+		minFrames = i.openMinFrames
+		if minFrames == 0 {
+			minFrames = 1
+		}
 	}
 	if maxFrames == 0 {
-		maxFrames = 8192
+		maxFrames = i.openMaxFrames
+		if maxFrames == 0 {
+			maxFrames = 8192
+		}
 	}
 	if maxFrames > MaxBlockFrames {
 		return &Error{Op: "activate", Message: fmt.Sprintf("max frames %d exceeds the limit %d", maxFrames, MaxBlockFrames)}
@@ -614,6 +634,15 @@ func (i *Instance) processLocked(frames int, inputs, outputs channelSet, events 
 			queued = append(queued, copy)
 		}
 		sort.SliceStable(queued, func(a, b int) bool { return queued[a].Time < queued[b].Time })
+		if len(queued) > i.inEvents.capacity {
+			// Report the overflow instead of feeding a truncated event list
+			// to the plugin. Pending parameter changes stay queued because
+			// they are only cleared after a successful push (CL-03).
+			return result, &Error{
+				Op:      "process",
+				Message: fmt.Sprintf("%d input events exceed the %d event limit for this block", len(queued), i.inEvents.capacity),
+			}
+		}
 		if err := i.inEvents.pushAll(queued, 0); err != nil {
 			return result, err
 		}
@@ -653,9 +682,22 @@ func (i *Instance) processLocked(frames int, inputs, outputs channelSet, events 
 		}
 		i.copyOutputsLocked(outputs, offset, n, double)
 		i.steadyTime += int64(n)
-		offset += n
 		if status == C.int32_t(ProcessError) {
 			return result, &Error{Op: "process", Message: "plugin processing failed", Kind: ErrProcessFailed}
+		}
+		offset += n
+		// A sleeping plugin does not want more calls. Stop splitting the
+		// block and leave the rest silent instead of calling it again with
+		// a status it already declared terminal (CL-03). Tail and
+		// ContinueIfNotQuiet callers keep processing: both allow further
+		// calls, and treating them as terminal would cut off a tail.
+		if ProcessStatus(status) == ProcessSleep {
+			zeroOutputRange(outputs, offset, frames, double)
+			// The host still advances the timeline for the frames it
+			// chose not to process, so steady_time keeps tracking real
+			// time across a sleep period (CL-03).
+			i.steadyTime += int64(frames - offset)
+			break
 		}
 	}
 	sort.SliceStable(result.Events, func(a, b int) bool { return result.Events[a].Time < result.Events[b].Time })
@@ -1111,6 +1153,39 @@ func (i *Instance) clearOutputsLocked(frames int, double bool) {
 	}
 	for channel := 0; channel < i.info.Outputs; channel++ {
 		C.memset(i.outFloatPtrs[channel], 0, C.size_t(frames)*C.size_t(unsafe.Sizeof(C.float(0))))
+	}
+}
+
+// zeroOutputRange writes silence to the caller's output channels for the
+// frames a sleeping plugin did not process.
+func zeroOutputRange(outputs channelSet, start, end int, double bool) {
+	if start >= end {
+		return
+	}
+	if double {
+		for channel := 0; channel < outputs.len(); channel++ {
+			dst := outputs.f64[channel]
+			if start >= len(dst) {
+				continue
+			}
+			limit := end
+			if limit > len(dst) {
+				limit = len(dst)
+			}
+			clear(dst[start:limit])
+		}
+		return
+	}
+	for channel := 0; channel < outputs.len(); channel++ {
+		dst := outputs.f32[channel]
+		if start >= len(dst) {
+			continue
+		}
+		limit := end
+		if limit > len(dst) {
+			limit = len(dst)
+		}
+		clear(dst[start:limit])
 	}
 }
 

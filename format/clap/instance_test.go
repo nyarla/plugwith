@@ -590,3 +590,17 @@ func makeChannels(channels, frames int) [][]float32 {
 	}
 	return out
 }
+
+func TestActivateUsesOpenOptionsDefaults(t *testing.T) {
+	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{SampleRate: 48000, MinFrames: 32, MaxFrames: 128})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.Activate(0, 0, 0); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	if got := inst.SampleRate(); got != 48000 {
+		t.Errorf("SampleRate = %v, want the OpenOptions value 48000", got)
+	}
+}

@@ -13,6 +13,18 @@ type Options struct {
 	// Debug, when not nil, receives a line for every CLAP call that is made
 	// while probing. It is meant for troubleshooting misbehaving plugins.
 	Debug func(string)
+	// KeepModuleLoaded leaves the shared library mapped and initialized after
+	// the probe. It is the CLAP counterpart of the VST3 option with the same
+	// name (CL-16).
+	KeepModuleLoaded bool
+	// KeepLoaded is the format-independent alias for KeepModuleLoaded. Either
+	// field enables the same policy; KeepLoaded is the common name used by
+	// VST2, VST3 and CLAP (X-22).
+	KeepLoaded bool
+}
+
+func (o Options) keepLoaded() bool {
+	return o.KeepLoaded || o.KeepModuleLoaded
 }
 
 // Details holds the information that is specific to CLAP.
@@ -74,11 +86,19 @@ type Info struct {
 	LatencySamples *uint32 `json:"latencySamples,omitempty"`
 	TailSamples    *uint32 `json:"tailSamples,omitempty"`
 
+	// DescriptorOnly reports that the values above came from the factory
+	// descriptor and no plugin instance was created. A CLAP Probe cannot
+	// know ports, parameters, latency or state without calling init, so
+	// callers must not read the nil / false fields as "absent" (CL-09).
+	// Open clears it.
+	DescriptorOnly bool `json:"descriptorOnly,omitempty"`
+
 	Details Details `json:"details"`
 }
 
 // Probe loads the CLAP plugin library at path and returns the plugins it
-// provides. The library is unloaded before Probe returns.
+// provides. The library is unloaded before Probe returns unless
+// KeepModuleLoaded or KeepLoaded is set.
 //
 // Probe reads descriptors only and does not create plugin instances. The
 // capability fields of Info (channel counts, parameter count and editor
@@ -94,7 +114,10 @@ func ProbeWith(path string, opts Options) ([]Info, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	module, err := core.Open(path, core.Options{Debug: opts.Debug})
+	module, err := core.Open(path, core.Options{
+		Debug:            opts.Debug,
+		KeepModuleLoaded: opts.keepLoaded(),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +155,9 @@ func infoFromCore(info core.Info) Info {
 		Inputs:      nil,
 		Outputs:     nil,
 		HasEditor:   info.HasEditor,
+		// Probe never creates an instance: the port counts, parameter
+		// count and latency below are unknown rather than zero (CL-09).
+		DescriptorOnly: true,
 		Details: Details{
 			ID:          info.ID,
 			Description: info.Description,
@@ -149,6 +175,7 @@ func infoFromCore(info core.Info) Info {
 // count. CLAP has no programs, so NumPrograms remains nil.
 func infoFromInstance(info core.Info, numParams int) Info {
 	result := infoFromCore(info)
+	result.DescriptorOnly = false
 	result.Inputs = intPointer(info.Inputs)
 	result.Outputs = intPointer(info.Outputs)
 	result.MIDIInputChannels = intPointer(info.MIDIInputChannels)
