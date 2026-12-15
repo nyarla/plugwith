@@ -21,6 +21,7 @@ in
 
         gitFull
         gnupg
+        nodejs
         python3
         ripgrep
 
@@ -127,6 +128,8 @@ in
         LOCALE_ARCHIVE = "${pkgs.glibcLocales}/lib/locale/locale-archive";
 
         GOPATH = "/go";
+        CPATH = "/include";
+        LIBRARY_PATH = "/lib";
         PKG_CONFIG_PATH = "/lib/pkgconfig";
       };
     };
