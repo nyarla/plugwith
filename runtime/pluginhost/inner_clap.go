@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/nyarla/plugwith/format/clap"
-	"github.com/nyarla/plugwith/gui/x11"
+	"github.com/nyarla/plugwith/internal/audiostop"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -39,7 +39,7 @@ type clapHosted struct {
 	// embed performs the XEmbed handshake on the outer host's parent window.
 	// The wrapper has no X11 event loop of its own, so the main-thread
 	// service pumps it from EditorIdle (X-19).
-	embed       *x11.Embedder
+	embed       editorEmbedder
 	showPending bool
 	showRetryAt time.Time
 	params      atomic.Pointer[[]clap.ParamInfo]
@@ -64,7 +64,7 @@ type clapHosted struct {
 	// a process callback that arrives in between runs stop_processing and
 	// returns silence instead of restarting the plugin.
 	suspended bool
-	stopDone  chan struct{}
+	stop      audiostop.Handshake
 
 	// fatalErr records a failed reactivation. The plugin is inactive from
 	// then on and the adapter keeps reporting the error instead of
@@ -116,6 +116,7 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 		callbacks:  opts.Callbacks,
 		logger:     logger,
 		debug:      opts.Debug != nil,
+		embed:      newEditorEmbedder("CLAP editor", logger, opts.Debug != nil),
 		sampleRate: 44100,
 		blockSize:  512,
 		width:      320,
@@ -464,21 +465,17 @@ func (a *clapHosted) CanSaveState() bool    { return a != nil && a.inst != nil &
 func (a *clapHosted) CanRestoreState() bool { return a.CanSaveState() }
 
 func (a *clapHosted) Latency() (int, bool) {
-	if a == nil || a.inst == nil || a.inst.Info == nil || a.inst.Info.LatencySamples == nil {
+	if a == nil || a.inst == nil || a.inst.Info == nil {
 		return 0, false
 	}
-	return samplesToInt(*a.inst.Info.LatencySamples), true
+	return optionalLatency(a.inst.Info.LatencySamples)
 }
 
 func (a *clapHosted) Tail() (int, bool) {
-	if a == nil || a.inst == nil || a.inst.Info == nil || a.inst.Info.TailSamples == nil {
+	if a == nil || a.inst == nil || a.inst.Info == nil {
 		return 0, false
 	}
-	value := *a.inst.Info.TailSamples
-	if value == ^uint32(0) {
-		return InfiniteTail, true
-	}
-	return samplesToInt(value), true
+	return optionalTail(a.inst.Info.TailSamples)
 }
 
 func (a *clapHosted) SetTimeInfo(info *vst2.TimeInfo) {
@@ -585,7 +582,7 @@ func (a *clapHosted) Suspend() {
 	a.refreshAfterDeactivateLocked()
 	a.active = false
 	a.suspended = false
-	a.stopDone = nil
+	a.stop.Cancel()
 }
 
 // requestAudioStopLocked asks the next process callback to run
@@ -595,9 +592,7 @@ func (a *clapHosted) requestAudioStopLocked() bool {
 	if a.inst == nil || !a.inst.IsProcessing() {
 		return false
 	}
-	if a.stopDone == nil {
-		a.stopDone = make(chan struct{})
-	}
+	a.stop.Begin()
 	return true
 }
 
@@ -607,27 +602,13 @@ func (a *clapHosted) finishAudioStopLocked() {
 	if a.inst != nil {
 		a.inst.StopProcessing()
 	}
-	if a.stopDone != nil {
-		close(a.stopDone)
-		a.stopDone = nil
-	}
+	a.stop.Complete()
 }
 
 // waitAudioStop waits for a process callback to finish the stop request. The
 // timeout keeps a host that already stopped its audio thread from hanging.
 func (a *clapHosted) waitAudioStop(timeout time.Duration) {
-	a.mu.Lock()
-	done := a.stopDone
-	a.mu.Unlock()
-	if done == nil {
-		return
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-	}
+	a.stop.Wait(timeout)
 }
 
 // stopProcessingLocked delivers stop_processing before a main-thread
@@ -660,26 +641,20 @@ func (a *clapHosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 	a.inst.Deactivate()
 	a.refreshAfterDeactivateLocked()
 	a.active = false
-	if err := a.activateLocked(); err != nil {
-		reactivateErr := fmt.Errorf("cannot reactivate the CLAP plugin: %w", err)
-		newRate, newBlockSize := a.sampleRate, a.blockSize
-		changed := oldRate > 0 && oldBlockSize > 0 && (oldRate != newRate || oldBlockSize != newBlockSize)
-		if changed {
-			// Roll back to the previous setup once. A plugin that rejected
-			// the new rate or block size usually still accepts the old one.
-			a.sampleRate, a.blockSize = oldRate, oldBlockSize
-			if retryErr := a.activateLocked(); retryErr != nil {
-				a.sampleRate, a.blockSize = newRate, newBlockSize
-				a.failLocked(fmt.Errorf("%v; cannot restore %v Hz / %d frames: %w",
-					reactivateErr, oldRate, oldBlockSize, retryErr))
-				return
-			}
-			a.logger.Printf("%v; continuing with %v Hz / %d frames",
-				reactivateErr, oldRate, oldBlockSize)
-			return
-		}
-		a.failLocked(reactivateErr)
-	}
+	reconfigureActive(reactivation{
+		format:   "CLAP",
+		oldRate:  oldRate,
+		oldBlock: oldBlockSize,
+		newRate:  a.sampleRate,
+		newBlock: a.blockSize,
+		setSettings: func(rate float64, block int) {
+			a.sampleRate = rate
+			a.blockSize = block
+		},
+		activate: a.activateLocked,
+		fail:     a.failLocked,
+		logf:     a.logger.Printf,
+	})
 }
 
 // refreshAfterDeactivateLocked applies a deferred audio/note port rescan. The
@@ -768,21 +743,9 @@ func (a *clapHosted) ProcessDouble(frames int, inputs, outputs [][]float64, even
 }
 
 func clapEvents(events []MIDIEvent) []clap.MIDIEvent {
-	if len(events) == 0 {
-		return nil
-	}
-	out := make([]clap.MIDIEvent, 0, len(events))
-	for _, event := range events {
-		if len(event.Data) == 0 {
-			continue
-		}
-		frame := event.Frame
-		if frame < 0 {
-			frame = 0
-		}
-		out = append(out, clap.MIDIEvent{Frame: uint32(frame), Data: event.Data})
-	}
-	return out
+	return convertMIDIEvents(events, func(frame uint32, data []byte) clap.MIDIEvent {
+		return clap.MIDIEvent{Frame: frame, Data: data}
+	})
 }
 
 func (a *clapHosted) midiEventsFromCLAP(events []clap.MIDIEvent) []MIDIEvent {
@@ -885,31 +848,11 @@ func (a *clapHosted) closeEditorLocked() {
 }
 
 func (a *clapHosted) openEmbedLocked(parent uintptr) {
-	a.closeEmbedLocked()
-	if parent == 0 {
-		return
-	}
-	embedder, err := x11.OpenEmbedder(parent, "CLAP editor", a.logger, a.debug)
-	if err != nil {
-		// Embedding is an addition to the outer host's own handling; an
-		// unavailable DISPLAY must not fail the editor open.
-		if a.debug {
-			a.logger.Printf("cannot start XEmbed for the CLAP editor: %v", err)
-		}
-		return
-	}
-	embedder.Embed()
-	a.embed = embedder
+	a.embed.Open(parent)
 }
 
 func (a *clapHosted) closeEmbedLocked() {
-	if a.embed == nil {
-		return
-	}
-	if err := a.embed.Close(); err != nil && a.debug {
-		a.logger.Printf("cannot close the CLAP editor X11 connection: %v", err)
-	}
-	a.embed = nil
+	a.embed.Close()
 }
 
 func (a *clapHosted) EditorCanResize() bool {
@@ -1087,9 +1030,7 @@ func (a *clapHosted) EditorIdle() {
 			}
 			a.retryShowLocked()
 		}
-		if a.embed != nil {
-			a.embed.Pump()
-		}
+		a.embed.Pump()
 	} else {
 		// Clear requests that arrived after the editor was closed so a
 		// later OpenEditor does not replay them against a fresh GUI.

@@ -24,6 +24,7 @@ import (
 
 	"github.com/nyarla/plugwith/format"
 	"github.com/nyarla/plugwith/host"
+	"github.com/nyarla/plugwith/internal/wrapperconfig"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -114,13 +115,46 @@ type ParamInfo struct {
 	ProgramChange bool
 }
 
+// ProcessHost is the audio-processing subset of Hosted shared by all inner
+// formats. It gives the wrappers one minimal interface for transport,
+// activation, latency/tail and audio processing without the editor, state and
+// parameter-table methods (X-09).
+type ProcessHost interface {
+	Describe() Description
+
+	Latency() (samples int, ok bool)
+	Tail() (samples int, ok bool)
+
+	// SetTimeInfo supplies the transport for the next process calls. VST2
+	// uses it directly, VST3 and CLAP convert it to their process context.
+	// A nil value clears the transport. It is called from the audio thread
+	// and must not block on the main thread.
+	SetTimeInfo(info *vst2.TimeInfo)
+
+	// TakeOutputParameterChanges returns and clears the parameter automation
+	// emitted by the most recent process call. It is called from the audio
+	// thread and must not block on the main thread. The returned slice is
+	// only valid until the next process call; callers must consume it before
+	// then.
+	TakeOutputParameterChanges() []ParamChange
+
+	SupportsDouble() bool
+	SetSampleRate(rate float64)
+	SetBlockSize(frames int)
+	Resume() error
+	Suspend()
+
+	ProcessFloat(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error)
+	ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error)
+}
+
 // Hosted is one VST2, VST3 or CLAP plugin loaded inside a wrapper plugin.
 //
 // Parameter values are normalized to [0, 1]. Process methods receive and
 // return flat channel slices in plugin order. Implementations must tolerate
 // buffers that are larger than frames.
 type Hosted interface {
-	Describe() Description
+	ProcessHost
 
 	// SetCallbacks updates the host hooks used by the inner plugin. It is
 	// used when the first wrapper instance adopts the host opened while the
@@ -171,35 +205,6 @@ type Hosted interface {
 	SetState(data []byte) error
 	CanSaveState() bool
 	CanRestoreState() bool
-
-	// Latency and Tail report the inner plugin's processing delay and tail in
-	// samples. ok is false when the format or plugin does not expose the
-	// value. A zero value with ok true means "no latency" or "no tail", and
-	// InfiniteTail with ok true means an unbounded tail.
-	Latency() (samples int, ok bool)
-	Tail() (samples int, ok bool)
-
-	// SetTimeInfo supplies the transport for the next process calls. VST2
-	// uses it directly, VST3 and CLAP convert it to their process context.
-	// A nil value clears the transport. It is called from the audio thread
-	// and must not block on the main thread.
-	SetTimeInfo(info *vst2.TimeInfo)
-
-	// TakeOutputParameterChanges returns and clears the parameter automation
-	// emitted by the most recent process call. It is called from the audio
-	// thread and must not block on the main thread. The returned slice is
-	// only valid until the next process call; callers must consume it before
-	// then.
-	TakeOutputParameterChanges() []ParamChange
-
-	SupportsDouble() bool
-	SetSampleRate(rate float64)
-	SetBlockSize(frames int)
-	Resume() error
-	Suspend()
-
-	ProcessFloat(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error)
-	ProcessDouble(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error)
 
 	// HasEditor reports whether the wrapper can create an X11 view for the
 	// inner plugin. It is not a "the format has a controller or GUI" flag:
@@ -259,14 +264,9 @@ type OpenOptions struct {
 	KeepLoaded bool
 }
 
-// Config selects the plugin hosted by the wrapper.
-type Config struct {
-	Plugin   string
-	PluginID string
-	Name     string
-	Vendor   string
-	Product  string
-}
+// Config selects the plugin hosted by the wrapper. It is shared with the
+// wrapper configuration loader so both wrappers use one definition (X-10).
+type Config = wrapperconfig.Config
 
 // Open loads the inner plugin selected by cfg. An empty plugin path returns a
 // pass-through plugin so the wrapper stays loadable.

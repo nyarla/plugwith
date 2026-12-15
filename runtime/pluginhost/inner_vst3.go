@@ -9,7 +9,6 @@ import (
 	"unsafe"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
-	"github.com/nyarla/plugwith/gui/x11"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -50,7 +49,7 @@ type vst3Hosted struct {
 	// embed performs the XEmbed handshake on the outer host's parent window.
 	// The wrapper has no X11 event loop of its own, so the main-thread
 	// service pumps it from EditorIdle (X-19).
-	embed      *x11.Embedder
+	embed      editorEmbedder
 	lastRunErr string
 
 	paramIndexes map[uint32]int
@@ -120,6 +119,7 @@ func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error)
 		callbacks:  opts.Callbacks,
 		logger:     logger,
 		debug:      opts.Debug != nil,
+		embed:      newEditorEmbedder("VST3 editor", logger, opts.Debug != nil),
 		sampleRate: 44100,
 		blockSize:  512,
 		doubleMode: !inst.SupportsFloat() && inst.SupportsDouble(),
@@ -431,23 +431,19 @@ func (a *vst3Hosted) CanSaveState() bool    { return true }
 func (a *vst3Hosted) CanRestoreState() bool { return true }
 
 func (a *vst3Hosted) Latency() (int, bool) {
-	if a == nil || a.info.LatencySamples == nil {
+	if a == nil {
 		return 0, false
 	}
-	return samplesToInt(*a.info.LatencySamples), true
+	return optionalLatency(a.info.LatencySamples)
 }
 
 func (a *vst3Hosted) Tail() (int, bool) {
-	if a == nil || a.info.TailSamples == nil {
+	if a == nil {
 		return 0, false
 	}
-	value := *a.info.TailSamples
-	if value == ^uint32(0) {
-		// Vst::kInfiniteTail. kNoTail is zero, so it is handled by the
-		// ordinary finite path below.
-		return InfiniteTail, true
-	}
-	return samplesToInt(value), true
+	// Vst::kInfiniteTail uses UINT32_MAX, which optionalTail maps to
+	// InfiniteTail; kNoTail is zero and stays a finite zero.
+	return optionalTail(a.info.TailSamples)
 }
 
 func (a *vst3Hosted) SetTimeInfo(info *vst2.TimeInfo) {
@@ -591,26 +587,20 @@ func (a *vst3Hosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 	}
 	a.inst.Deactivate()
 	a.active = false
-	if err := a.activateLocked(); err != nil {
-		reactivateErr := fmt.Errorf("cannot reactivate the VST3 plugin: %w", err)
-		newRate, newBlockSize := a.sampleRate, a.blockSize
-		changed := oldRate > 0 && oldBlockSize > 0 && (oldRate != newRate || oldBlockSize != newBlockSize)
-		if changed {
-			// Roll back to the previous setup once. A plugin that rejected
-			// the new rate or block size usually still accepts the old one.
-			a.sampleRate, a.blockSize = oldRate, oldBlockSize
-			if retryErr := a.activateLocked(); retryErr != nil {
-				a.sampleRate, a.blockSize = newRate, newBlockSize
-				a.failLocked(fmt.Errorf("%v; cannot restore %v Hz / %d frames: %w",
-					reactivateErr, oldRate, oldBlockSize, retryErr))
-				return
-			}
-			a.logger.Printf("%v; continuing with %v Hz / %d frames",
-				reactivateErr, oldRate, oldBlockSize)
-			return
-		}
-		a.failLocked(reactivateErr)
-	}
+	reconfigureActive(reactivation{
+		format:   "VST3",
+		oldRate:  oldRate,
+		oldBlock: oldBlockSize,
+		newRate:  a.sampleRate,
+		newBlock: a.blockSize,
+		setSettings: func(rate float64, block int) {
+			a.sampleRate = rate
+			a.blockSize = block
+		},
+		activate: a.activateLocked,
+		fail:     a.failLocked,
+		logf:     a.logger.Printf,
+	})
 }
 
 func (a *vst3Hosted) activateLocked() error {
@@ -710,21 +700,9 @@ func (a *vst3Hosted) ProcessDouble(frames int, inputs, outputs [][]float64, even
 }
 
 func vst3Events(events []MIDIEvent) []vst3host.MIDIEvent {
-	if len(events) == 0 {
-		return nil
-	}
-	out := make([]vst3host.MIDIEvent, 0, len(events))
-	for _, event := range events {
-		if len(event.Data) == 0 {
-			continue
-		}
-		frame := event.Frame
-		if frame < 0 {
-			frame = 0
-		}
-		out = append(out, vst3host.MIDIEvent{Frame: uint32(frame), Data: event.Data})
-	}
-	return out
+	return convertMIDIEvents(events, func(frame uint32, data []byte) vst3host.MIDIEvent {
+		return vst3host.MIDIEvent{Frame: frame, Data: data}
+	})
 }
 
 func (a *vst3Hosted) midiEvents(events []vst3host.MIDIEvent) []MIDIEvent {
@@ -822,29 +800,11 @@ func (a *vst3Hosted) closeEditorLocked() {
 // It is best-effort: an unavailable DISPLAY or a rejected connection must not
 // fail the editor open, only leave the plugin window unmapped (X-19).
 func (a *vst3Hosted) openEmbedLocked(parent uintptr) {
-	a.closeEmbedLocked()
-	if parent == 0 {
-		return
-	}
-	embedder, err := x11.OpenEmbedder(parent, "VST3 editor", a.logger, a.debug)
-	if err != nil {
-		if a.debug {
-			a.logger.Printf("cannot start XEmbed for the VST3 editor: %v", err)
-		}
-		return
-	}
-	embedder.Embed()
-	a.embed = embedder
+	a.embed.Open(parent)
 }
 
 func (a *vst3Hosted) closeEmbedLocked() {
-	if a.embed == nil {
-		return
-	}
-	if err := a.embed.Close(); err != nil && a.debug {
-		a.logger.Printf("cannot close the VST3 editor X11 connection: %v", err)
-	}
-	a.embed = nil
+	a.embed.Close()
 }
 
 func (a *vst3Hosted) EditorIdle() {
@@ -881,9 +841,7 @@ func (a *vst3Hosted) EditorIdle() {
 			a.callbacks.SizeWindow(width, height)
 		}
 	}
-	if a.embed != nil {
-		a.embed.Pump()
-	}
+	a.embed.Pump()
 }
 
 // handleRestartFlagsLocked applies one IComponentHandler::restartComponent

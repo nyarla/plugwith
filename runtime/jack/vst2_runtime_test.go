@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
 func buildJACKVST2Fixture(t *testing.T) string {
@@ -49,8 +50,8 @@ func TestVST2RuntimeNotifiesPluginOfBufferSize(t *testing.T) {
 		plugin:      inst.Plugin(),
 		host:        inst.Host(),
 		mode:        processModeFloat,
-		inChannels:  maxInt(1, inst.Info.Inputs),
-		outChannels: maxInt(1, inst.Info.Outputs),
+		inChannels:  pluginhost.MaxInt(1, inst.Info.Inputs),
+		outChannels: pluginhost.MaxInt(1, inst.Info.Outputs),
 	}
 	r.configureLocked(48000, 512)
 	if r.bufferSize != 512 || r.host.BufferSize != 512 {

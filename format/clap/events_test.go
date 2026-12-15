@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/nyarla/plugwith/internal/midi"
 	core "github.com/nyarla/plugwith/lib/clap"
 )
 
@@ -132,8 +133,8 @@ func TestMIDIMessageLength(t *testing.T) {
 		{0x00, 0}, {0x7F, 0},
 	}
 	for _, test := range tests {
-		if got := midiMessageLength(test.status); got != test.want {
-			t.Errorf("midiMessageLength(%#02x) = %d, want %d", test.status, got, test.want)
+		if got := midi.MessageLength(test.status); got != test.want {
+			t.Errorf("midi.MessageLength(%#02x) = %d, want %d", test.status, got, test.want)
 		}
 	}
 }

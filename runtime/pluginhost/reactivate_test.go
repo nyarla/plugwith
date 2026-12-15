@@ -309,3 +309,106 @@ func TestVST3HostedReactivateFailureKeepsPreviousSetup(t *testing.T) {
 		}
 	}
 }
+
+func TestReconfigureActiveRollsBackOnce(t *testing.T) {
+	var events []string
+	rate, block := 48000.0, 128
+	failed := false
+	reconfigureActive(reactivation{
+		format:   "TEST",
+		oldRate:  44100,
+		oldBlock: 64,
+		newRate:  48000,
+		newBlock: 128,
+		deactivate: func() {
+			events = append(events, "deactivate")
+		},
+		setSettings: func(r float64, b int) {
+			rate, block = r, b
+			events = append(events, "settings")
+		},
+		activate: func() error {
+			events = append(events, "activate")
+			if rate == 48000 {
+				return io.EOF
+			}
+			return nil
+		},
+		fail: func(error) {
+			failed = true
+		},
+		logf: func(string, ...any) {},
+	})
+	if failed {
+		t.Fatal("successful rollback entered the fatal state")
+	}
+	if rate != 44100 || block != 64 {
+		t.Errorf("settings = %v/%d, want restored 44100/64", rate, block)
+	}
+	want := []string{"deactivate", "activate", "settings", "activate"}
+	if len(events) != len(want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Errorf("events = %v, want %v", events, want)
+			break
+		}
+	}
+}
+
+func TestReconfigureActiveFailsWhenRollbackFails(t *testing.T) {
+	rate, block := 44100.0, 64
+	var failure error
+	reconfigureActive(reactivation{
+		format:     "TEST",
+		oldRate:    rate,
+		oldBlock:   block,
+		newRate:    48000,
+		newBlock:   128,
+		deactivate: func() {},
+		setSettings: func(r float64, b int) {
+			rate, block = r, b
+		},
+		activate: func() error {
+			return io.EOF
+		},
+		fail: func(err error) {
+			failure = err
+		},
+		logf: func(string, ...any) {},
+	})
+	if failure == nil || !strings.Contains(failure.Error(), "cannot restore 44100 Hz / 64 frames") {
+		t.Errorf("failure = %v, want rollback failure", failure)
+	}
+	if rate != 48000 || block != 128 {
+		t.Errorf("settings after failed rollback = %v/%d, want new settings", rate, block)
+	}
+}
+
+func TestReconfigureActiveWithoutSettingsChange(t *testing.T) {
+	var failure error
+	activations := 0
+	reconfigureActive(reactivation{
+		format:     "TEST",
+		oldRate:    44100,
+		oldBlock:   64,
+		newRate:    44100,
+		newBlock:   64,
+		deactivate: func() {},
+		setSettings: func(float64, int) {
+			t.Error("setSettings called without a settings change")
+		},
+		activate: func() error {
+			activations++
+			return io.EOF
+		},
+		fail: func(err error) {
+			failure = err
+		},
+		logf: func(string, ...any) {},
+	})
+	if activations != 1 || failure == nil {
+		t.Errorf("activations = %d failure = %v", activations, failure)
+	}
+}

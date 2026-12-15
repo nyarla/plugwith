@@ -1,7 +1,7 @@
 # plugwith 現行タスク
 
 - 対象リビジョン: `tasks-p1` (`e90841c`, 2026-12-14)
-- 最終更新: 2026-12-14
+- 最終更新: 2026-12-15
 - 対象: `cmd/`, `format/`, `lib/`, `runtime/`, `gui/`, `host/`, `default.nix`, `flake.nix`, `.github/`, `README.md`, `docs/`
 - 位置づけ: 現行実装の仕様・制約・課題・優先順位を 1 か所に集約したもの。形式ごとの機能差を埋めるためのチェックリストと、次に着手する順番を中心に構成する。
 - 前回文書との差異: 前回は `f3fba3d`（VST2 / VST3 / CLAP の `lib/` 移行直後）を対象にしていた。今回の更新で `57a4163` までを取り込み、X-27（`Hosted` の完全 state / transport / output automation）、V2-13（VST2 latency / tail）、V3-06〜V3-10（VST3 state / output changes / context / programs / bus）、X-02 / X-14 / X-17 / X-21 / V2-11 / CL-06 の安全修正を反映した。前回文書のヘッダーは `f3fba3d` のままだったが、本文にはその後の変更が一部混在していたため、今回コードを読み直して整合させた。
@@ -87,7 +87,7 @@
 | ラッパーの state | VST2 chunk + パラメータ | 内部 VST3 の component / controller state + パラメータ | 内部 CLAP の state + パラメータ | 内部 state を丸ごと保存・復元する |
 | モジュール保持 | `KeepLoaded`（JACK / ラッパーは保持） | 終了まで保持 | `KeepModuleLoaded` / `KeepLoaded`（JACK / ラッパーは保持） | 共通オプションにする |
 
-今回の更新で X-06、X-31、X-08、X-19、X-20、X-26、CL-07、CL-08、X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
+今回の更新で X-06、X-31、X-08、X-19、X-20、X-26、CL-07、CL-08、X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09、X-09 / X-10 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
 
 ### 1.4 重要な制約
 
@@ -265,8 +265,10 @@
 
 9. **X-23 / B-01〜B-09、X-24 / T-01〜T-08**
     - Nix の `checkPhase`、アーキテクチャ依存パス、version、cleanSource、CI の path / vet / race / nix build、`.gitignore`、`go.mod`、テストギャップを埋める。
-10. **DOC-01〜DOC-09、X-09 / X-10 / X-25 / X-32**
-    - README の古い記述、重複ユーティリティ、不明カテゴリ、probe の孤児化を整理する。
+10. **X-09 / X-10 — 完了**
+    - `Hosted` の処理部分を `ProcessHost` として切り出し、JACK のポート登録・クライアント接続・state 入出力・起動情報表示・クライアントループ・コールバック設定、ラッパーの XEmbed・latency / tail・再 activate ロールバック・MIDI 変換・CLAP 停止ハンドシェイクを共通化した。重複ユーティリティは `internal/*` に統合した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-15_x-09-x-10-host-abstraction-utilities.md` を参照する。
+11. **DOC-01〜DOC-09、X-25 / X-32**
+    - README の古い記述、不明カテゴリ、probe の孤児化を整理する。
 
 ## 3. チェックリスト
 
@@ -284,8 +286,8 @@
 - [x] **X-06** リアルタイムスレッド内の割り当て・ロック・ログを削減する。activate 時の事前確保、view / MIDI scratch の再利用、`lib/vst3` のチャネルポインタ事前確保、lock-free ログリングを実装した。イベント payload など一部のブロック割り当ては残る。
 - [x] **X-07** JACK transport / time info / レイテンシ補償を VST2 / VST3 / CLAP に配線する。JACK の `jack_transport_query` を VST2 `TimeInfo` / VST3 `ProcessContext` / CLAP transport へ変換し、出力ポートへ latency を設定する。
 - [x] **X-08** X11 の `PollForEvent` の連続エラーでエディタを終了する。致命的な接続断で無限ループしない。
-- [ ] **X-09** `Hosted` 抽象の形式固有フィールドを整理し、JACK / ラッパーの共通処理を集約する。
-- [ ] **X-10** 重複している MIDI 長、バージョン、カテゴリ、設定、state のユーティリティを統合する。
+- [x] **X-09** `Hosted` 抽象の形式固有フィールドを整理し、JACK / ラッパーの共通処理を集約した。`ProcessHost` を `Hosted` に埋め込み、JACK の共通 runtime 処理と pluginhost の共通エディタ・latency / tail・再 activate・停止処理を `internal` と `runtime/*` の共通ヘルパーへ寄せた。
+- [x] **X-10** 重複している MIDI 長、ASCII、ホーム展開、音声バッファ、設定、state のユーティリティを `internal/midi` / `internal/ascii` / `internal/pathutil` / `internal/audiobuf` / `internal/wrapperconfig` / `internal/wrapperstate` に統合した。
 - [x] **X-11** デッドコードを削除し、`Bridge.Close` の `closed` を必ず設定する。`closed` は atomic にして Close 後の全 export と再初期化を拒否し、`ProbeDescription` / `CopyASCII` / `vst2plugin.versionNumber` / `vst2plugin.vst2Category` / `initialized` / `hostIOChanged` / `vst2plugin.debugf` を削除した。
 - [x] **X-12** `Open` / `Probe` / `ModulePath` の入口でパスを絶対化・正規化し、キャッシュキーと state のパスを統一する。
 - [x] **X-13** `VersionNumber` の位取りと `UniqueIDFor` の一意性を修正し、パス変更でホストの ID が変わらないようにする。
@@ -1062,17 +1064,25 @@
 - 解決した手法: `gui/x11/x11.go` に `eventPump` を追加した。同じ `PollForEvent` エラーが `maxConsecutiveEventErrors`（8 回）連続したら `signalDone()` する。さらに、イベントがないときに 1 秒間隔で `GetInputFocus` の往復を行い、`io.EOF` などが `maxConnectionProbeErrors`（3 回）連続したら終了する。xgb は接続断で event channel を close するため、以降 `PollForEvent` が `(nil, nil)` を返し続け、エラーだけでは検出できない。3 つの editor の `pumpEvents` を同じヘルパーへ統一した。`TestEventPumpStopsAfterConsecutiveErrors` / `TestEventPumpDetectsClosedConnection` で境界を検証した。Xvfb を kill する手動確認で CLAP エディタが約 3 秒で終了することも確認した。
 - 残る制約: 検出は最大で約 3 秒遅れる。接続が生きたまま同じプロトコルエラーを 8 回返す異常系でもエディタを閉じる。3 つのエディタの接続断を自動で再現する回帰テストは Xvfb の起動・停止を伴うため追加していない（`eventPump` の単体テストで代替）。
 
-#### X-09 形式ごとのホスト処理が並置され、共通抽象化がない（Low / Medium）
+#### X-09 形式ごとのホスト処理が並置され、共通抽象化がない（Low / Medium・解決済み）
 
-- 根拠: `runtime/jack/vst2.go`、`vst3.go`、`clap.go` が `runVST*Client` をそれぞれ実装し、`runtime/pluginhost/inner_vst2.go` / `inner_vst3.go` / `inner_clap.go` も同様。
-- 影響: メインスレッド、停止処理、イベント変換、バッファ管理、state、レイテンシの修正を 3 箇所へ反映する必要がある。実際に `clapHosted` と JACK CLAP で `stop_processing` の実装が異なる。
-- 対応案: `Hosted` を拡張した共通 `ProcessHost` のような最小インターフェースを定義し、エディタ X11 埋め込み・MIDI 変換・停止処理・state・latency を共通化する。
+- 問題だった点: `runtime/jack/vst2.go`、`vst3.go`、`clap.go` が `runVST*Client` をそれぞれ実装し、`runtime/pluginhost/inner_vst2.go` / `inner_vst3.go` / `inner_clap.go` も同様だった。メインスレッド、停止処理、イベント変換、バッファ管理、state、レイテンシの修正を 3 箇所へ反映する必要があり、実際に `clapHosted` と JACK CLAP で `stop_processing` の実装が異なっていた。
+- 解決した手法:
+  - `runtime/pluginhost` の `Hosted` から処理系のメソッドを `ProcessHost` として切り出し、`Hosted` に埋め込んだ。XEmbed は `editorEmbedder`、latency / tail 変換は `optionalLatency` / `optionalTail`、再 activate のロールバックは `internal/reactivate`、CLAP の停止待ちは `internal/audiostop.Handshake`、MIDI 変換は `convertMIDIEvents` と `internal/midi` に統一した。
+  - `runtime/jack/runtime.go` にポート登録・解除、JACK クライアント接続、callback 登録と activate、sample rate / buffer size 取得、session state の読み書き、起動情報表示、16ms の `clientLoop` を追加し、VST2 / VST3 / CLAP の `runVST*Client` と各 runtime から使うようにした。再 activate のロールバックも `internal/reactivate` を共有する。
+  - CLAP の stop_processing は JACK とラッパーで同じハンドシェイクを使い、チャネル公開後に要求フラグを立てる順序にした。
+- 検証: `runtime/jack/runtime_test.go`、`runtime/pluginhost/reactivate_test.go`、`internal/audiostop/handshake_test.go`、`internal/reactivate/reactivate_test.go` で共通処理を検証し、既存の JACK / ラッパー / 形式テストを維持した。
+- 残る制約: 形式ごとのプラグイン API 呼び出し自体（作成・activate・process・GUI の詳細）は各アダプタに残る。実 JACK サーバ / 実 DAW での結合確認は未実施。
 
-#### X-10 同じユーティリティが複数パッケージに重複している（Low）
+#### X-10 同じユーティリティが複数パッケージに重複している（Low・解決済み）
 
-- 根拠: `midiMessageLength` が `runtime/jack/vst2_midi.go`、`runtime/pluginhost/inner_vst2.go`、`runtime/vst2plugin/util.go`、`format/clap/events.go` にある。`fnv32` は X-13 で `runtime/pluginhost` に統合した。`copyASCII` は `runtime/vst2plugin` と `lib/vst2` に類似実装がある。`config.go` / `state.go` は両ラッパーでほぼ同一。`allocFloats` / `allocDoubles` は JACK の CLAP / VST3 で重複する。
-- 影響: 一方だけ修正される（X-25 の category、設定の読み込みなど）。コード量とテスト対象が増える。
-- 対応案: `internal/midi`、`internal/wrapperstate` などへ集約する。
+- 問題だった点: `midiMessageLength` が `runtime/jack/vst2_midi.go`、`runtime/pluginhost/inner_vst2.go`、`runtime/vst2plugin/util.go`、`format/clap/events.go` に重複していた。`copyASCII` は `runtime/vst2plugin` / `lib/vst2` / `format/vst2` に類似実装があり、`expandHome` は `format` / `format/vst2` / 両ラッパーに重複していた。`config.go` と `state.go` は両ラッパーでほぼ同一で、`allocFloats` / `allocDoubles` は JACK の CLAP / VST3 で重複していた。
+- 解決した手法:
+  - `internal/midi`（`MessageLength` / `ClampData` / `IsSysEx`）、`internal/ascii`（`Copy` / `CopyPrintable`）、`internal/pathutil`（`ExpandHome`）、`internal/audiobuf`（`AllocFloat32` / `AllocFloat64` / `ResizeViews`）を新設して既存呼び出しを置き換えた。
+  - 両ラッパーの設定読み込みと state エンコード / デコード / パラメータ復元を `internal/wrapperconfig` と `internal/wrapperstate` に統合した。`pluginhost.Config` は `wrapperconfig.Config` の alias、`pluginhost.RestoreWrapperParams` が parameter fallback を担当する。ラッパー側には既存テストと内部利用のための薄い互換ラッパーだけを残し、`runtime/vst2plugin/util.go` は削除した。
+  - MIDI 長は MIDI 1.0 の固定長メッセージ基準に統一し、SysEx 開始 (0xF0) と未定義の 0xF4 / 0xF5 は 0 を返すようにした。呼び出し側は SysEx を先に分岐する。
+- 検証: 各 `internal/*` パッケージに単体テストを追加し、既存の wrapper state/config テスト、`format/clap`、`lib/vst2`、JACK MIDI テストを更新・維持した。state の magic / バージョン / フィールド順 / 上限値 / エラー文言と設定の優先順位は変更前と互換であることを Caster が HEAD と比較して確認した。
+- 残る制約: `midi.MessageLength(0xF0)` は従来の一部実装が 1 を返していたものから 0 に統一したため、SysEx を別経路で扱わない呼び出しでは 0xF0 の単独 MIDI イベントを破棄する。
 
 #### X-19 ラッパー内の CLAP / VST3 エディタに XEmbed の埋め込み処理がない（Medium・解決済み）
 

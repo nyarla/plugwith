@@ -7,17 +7,16 @@ import (
 	"log"
 	"os"
 	ossignal "os/signal"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"time"
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/gui/x11"
 	"github.com/nyarla/plugwith/host"
 	"github.com/nyarla/plugwith/lib/vst2"
+	"github.com/nyarla/plugwith/runtime/pluginhost"
 	jacklib "github.com/xthexder/go-jack"
 	"pipelined.dev/signal"
 )
@@ -97,8 +96,8 @@ func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Clie
 		client:      client,
 		logger:      logger,
 		mode:        mode,
-		inChannels:  maxInt(1, plan.audioIn),
-		outChannels: maxInt(1, plan.audioOut),
+		inChannels:  pluginhost.MaxInt(1, plan.audioIn),
+		outChannels: pluginhost.MaxInt(1, plan.audioOut),
 		latency:     inst.Info.LatencySamples,
 		done:        make(chan struct{}),
 	}
@@ -136,17 +135,6 @@ func (r *vst2Runtime) start() error {
 		r.host.ProcessEvents = r.processPluginEvents
 	}
 
-	if code := r.client.SetProcessCallback(r.process); code != 0 {
-		return fmt.Errorf("cannot set the JACK process callback: %w", jacklib.StrError(code))
-	}
-	if code := r.client.SetBufferSizeCallback(r.bufferSizeChanged); code != 0 {
-		return fmt.Errorf("cannot set the JACK buffer size callback: %w", jacklib.StrError(code))
-	}
-	if code := r.client.SetSampleRateCallback(r.sampleRateChanged); code != 0 {
-		return fmt.Errorf("cannot set the JACK sample rate callback: %w", jacklib.StrError(code))
-	}
-	r.client.OnShutdown(func() { r.signalDone() })
-
 	// Publish the current transport before the plugin is resumed. The
 	// process callback refreshes it for every block.
 	r.updateTransport()
@@ -154,10 +142,7 @@ func (r *vst2Runtime) start() error {
 	// Resume before activating the client: JACK may call the process
 	// callback as soon as the client is active.
 	r.plugin.Resume()
-	if code := r.client.Activate(); code != 0 {
-		return fmt.Errorf("cannot activate the JACK client: %w", jacklib.StrError(code))
-	}
-	return nil
+	return configureJACKClient(r.client, r.process, r.bufferSizeChanged, r.sampleRateChanged, func() { r.signalDone() })
 }
 
 func (r *vst2Runtime) stop() {
@@ -180,40 +165,15 @@ func (r *vst2Runtime) service() {
 }
 
 func (r *vst2Runtime) registerPorts() error {
-	for i := 1; i <= r.plan.audioIn; i++ {
-		name := fmt.Sprintf("audio_in_%d", i)
-		port := r.client.PortRegister(name, jacklib.DEFAULT_AUDIO_TYPE, jacklib.PortIsInput, 0)
-		if port == nil {
-			return fmt.Errorf("cannot register JACK port %s", name)
-		}
-		r.audioIn = append(r.audioIn, port)
-		r.portNames = append(r.portNames, name)
+	ports, err := registerRuntimePorts(r.client, r.plan)
+	if err != nil {
+		return err
 	}
-	for i := 1; i <= r.plan.audioOut; i++ {
-		name := fmt.Sprintf("audio_out_%d", i)
-		port := r.client.PortRegister(name, jacklib.DEFAULT_AUDIO_TYPE, jacklib.PortIsOutput, 0)
-		if port == nil {
-			return fmt.Errorf("cannot register JACK port %s", name)
-		}
-		r.audioOut = append(r.audioOut, port)
-		r.portNames = append(r.portNames, name)
-	}
-	if r.plan.midiIn {
-		port := r.client.PortRegister("midi_in", jacklib.DEFAULT_MIDI_TYPE, jacklib.PortIsInput, 0)
-		if port == nil {
-			return errors.New("cannot register JACK port midi_in")
-		}
-		r.midiIn = port
-		r.portNames = append(r.portNames, "midi_in")
-	}
-	if r.plan.midiOut {
-		port := r.client.PortRegister("midi_out", jacklib.DEFAULT_MIDI_TYPE, jacklib.PortIsOutput, 0)
-		if port == nil {
-			return errors.New("cannot register JACK port midi_out")
-		}
-		r.midiOut = port
-		r.portNames = append(r.portNames, "midi_out")
-	}
+	r.audioIn = ports.audioIn
+	r.audioOut = ports.audioOut
+	r.midiIn = ports.midiIn
+	r.midiOut = ports.midiOut
+	r.portNames = ports.portNames
 	return nil
 }
 
@@ -252,7 +212,7 @@ func (r *vst2Runtime) bufferSizeChanged(nframes uint32) int {
 // common JACK block size allocation-free while still covering the current
 // client buffer size (X-06).
 func vst2RealtimeBufferFrames(bufferSize int) int {
-	return maxInt(bufferSize, defaultMaxBlock)
+	return pluginhost.MaxInt(bufferSize, defaultMaxBlock)
 }
 
 func (r *vst2Runtime) sampleRateChanged(sampleRate uint32) int {
@@ -497,13 +457,6 @@ func copyToJackDouble(dst []jacklib.AudioSample, src []float64) {
 	}
 }
 
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 func runVST2Client(path string, cfg config) error {
 	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
 
@@ -550,12 +503,9 @@ func runVST2Client(path string, cfg config) error {
 		return err
 	}
 
-	client, status := jacklib.ClientOpen(vst2ClientName(cfg.name, inst.Info), jacklib.NoStartServer)
-	if client == nil {
-		if err := jacklib.StrError(status); err != nil {
-			return fmt.Errorf("cannot connect to JACK: %w", err)
-		}
-		return errors.New("cannot connect to JACK")
+	client, err := openJACKClient(vst2ClientName(cfg.name, inst.Info))
+	if err != nil {
+		return err
 	}
 
 	r, err := newVST2Runtime(inst, plan, client, logger)
@@ -569,23 +519,16 @@ func runVST2Client(path string, cfg config) error {
 		if !started || cfg.saveStatePath == "" {
 			return
 		}
-		parts, err := vst2StateParts(inst)
-		if err != nil {
-			logger.Printf("cannot save plugin state: %v", err)
-			return
-		}
-		if err := writeJACKState(cfg.saveStatePath, vst2host.Format, parts); err != nil {
-			logger.Printf("cannot write plugin state %s: %v", cfg.saveStatePath, err)
-		}
+		saveSessionState(cfg.saveStatePath, vst2host.Format, func() ([]jackStatePart, error) {
+			return vst2StateParts(inst)
+		}, logger)
 	}()
 
 	if cfg.statePath != "" {
-		parts, err := readJACKState(cfg.statePath, vst2host.Format)
-		if err != nil {
-			return fmt.Errorf("cannot load plugin state %s: %w", cfg.statePath, err)
-		}
-		if err := applyVST2State(inst, parts); err != nil {
-			return fmt.Errorf("cannot apply plugin state %s: %w", cfg.statePath, err)
+		if err := loadSessionState(cfg.statePath, vst2host.Format, func(parts []jackStatePart) error {
+			return applyVST2State(inst, parts)
+		}); err != nil {
+			return err
 		}
 	}
 	if err := r.start(); err != nil {
@@ -599,41 +542,30 @@ func runVST2Client(path string, cfg config) error {
 		defer editor.Close()
 	}
 
-	fmt.Printf("Plugin: %s (%s)\n", host.DisplayName(inst.Info.PluginName, inst.Info.FileName), inst.Info.Kind)
-	if vendor := inst.Info.Vendor; vendor != "" {
-		fmt.Printf("Vendor: %s\n", vendor)
-	}
-	fmt.Printf("Client: %s\n", client.GetName())
-	fmt.Printf("Ports:  %s\n", strings.Join(r.portNames, ", "))
-	for _, line := range latencyTailLines(inst.Info.LatencySamples, inst.Info.TailSamples) {
-		fmt.Println(line)
-	}
-	if editor != nil {
-		fmt.Println("Editor: X11 window opened")
-	}
+	printSessionInfo(
+		host.DisplayName(inst.Info.PluginName, inst.Info.FileName),
+		inst.Info.Kind,
+		inst.Info.Vendor,
+		"",
+		client.GetName(),
+		r.portNames,
+		inst.Info.LatencySamples,
+		inst.Info.TailSamples,
+		editor != nil,
+	)
 	logger.Printf("active; press Ctrl-C to quit")
 
 	var editorDone <-chan struct{}
 	if editor != nil {
 		editorDone = editor.Done()
 	}
-	ticker := time.NewTicker(16 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			logger.Printf("shutting down")
-			return nil
-		case <-r.done:
-			logger.Printf("JACK server shut down")
-			return nil
-		case <-editorDone:
-			logger.Printf("editor closed, shutting down")
-			return nil
-		case <-ticker.C:
-			r.service()
-		}
-	}
+	return runClientLoop(clientLoop{
+		ctx:        ctx,
+		logger:     logger,
+		done:       r.done,
+		service:    r.service,
+		editorDone: editorDone,
+	})
 }
 
 // makeVST2PortPlan builds the JACK ports that reflect a VST2 plugin's type

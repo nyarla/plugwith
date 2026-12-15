@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/nyarla/plugwith/internal/ascii"
+	"github.com/nyarla/plugwith/internal/midi"
 	"github.com/nyarla/plugwith/lib/vst2"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
@@ -184,14 +186,14 @@ func (p *Plugin) writeEffect() {
 	if p.effect == nil {
 		return
 	}
-	p.numParams = maxInt(0, p.host.NumParams())
+	p.numParams = pluginhost.MaxInt(0, p.host.NumParams())
 	p.paramsKnown = true
 	p.canReceiveMIDI = p.host.CanReceiveMIDI()
 	p.canSendMIDI = p.host.CanSendMIDI()
 	p.midiKnown = true
 	p.tailSamples, p.tailKnown = p.host.Tail()
 	p.tailLoaded = true
-	p.effect.numPrograms = C.int32_t(maxInt(0, p.host.NumPrograms()))
+	p.effect.numPrograms = C.int32_t(pluginhost.MaxInt(0, p.host.NumPrograms()))
 	p.effect.numParams = C.int32_t(p.numParams)
 	p.effect.numInputs = C.int32_t(p.inputs)
 	p.effect.numOutputs = C.int32_t(p.outputs)
@@ -267,7 +269,7 @@ func (p *Plugin) tailLocked() (int, bool) {
 // first read populates the cache. p.mu must be held.
 func (p *Plugin) paramCountLocked() int {
 	if !p.paramsKnown {
-		p.numParams = maxInt(0, p.host.NumParams())
+		p.numParams = pluginhost.MaxInt(0, p.host.NumParams())
 		p.paramsKnown = true
 	}
 	return p.numParams
@@ -447,7 +449,7 @@ func (p *Plugin) pinProperties(ptr unsafe.Pointer, index int32, input bool) int6
 	props := (*vst2.PinProperties)(ptr)
 	*props = vst2.PinProperties{}
 	labelBuffer := unsafe.Slice((*byte)(unsafe.Pointer(&props.Label)), len(props.Label))
-	copyASCII(labelBuffer, fmt.Sprintf("%s %d", label, index+1))
+	ascii.CopyPrintable(labelBuffer, fmt.Sprintf("%s %d", label, index+1))
 	props.Flags = vst2.PinIsActive
 	if count >= 2 {
 		props.Flags |= vst2.PinIsStereo
@@ -1056,7 +1058,7 @@ func parseEvents(ptr unsafe.Pointer) []MIDIEvent {
 		if header.ByteSize < int32(unsafe.Sizeof(vst2.MIDIEvent{})) {
 			continue
 		}
-		length := midiMessageLength(event.Data[0])
+		length := midi.MessageLength(event.Data[0])
 		if length <= 0 {
 			continue
 		}
@@ -1078,7 +1080,7 @@ func writeCString(ptr unsafe.Pointer, max int, value string) {
 		return
 	}
 	dst := unsafe.Slice((*byte)(ptr), max)
-	copyASCII(dst, value)
+	ascii.CopyPrintable(dst, value)
 }
 
 func readCString(ptr unsafe.Pointer, max int) string {

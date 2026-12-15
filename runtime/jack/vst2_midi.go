@@ -1,6 +1,7 @@
 package jack
 
 import (
+	"github.com/nyarla/plugwith/internal/midi"
 	"github.com/nyarla/plugwith/lib/vst2"
 	jacklib "github.com/xthexder/go-jack"
 )
@@ -32,19 +33,16 @@ func midiToVST2(events []*jacklib.MidiData, frames int) (*vst2.EventsPtr, []vst2
 			continue
 		}
 
-		length := midiMessageLength(event.Buffer[0])
-		if length <= 0 {
+		data := midi.ClampData(event.Buffer)
+		if data == nil {
 			continue
 		}
-		if length > len(event.Buffer) {
-			length = len(event.Buffer)
+		if len(data) > 3 {
+			data = data[:3]
 		}
-		if length > 3 {
-			length = 3
-		}
-		midi := &vst2.MIDIEvent{DeltaFrames: delta}
-		copy(midi.Data[:], event.Buffer[:length])
-		vstEvents = append(vstEvents, midi)
+		eventOut := &vst2.MIDIEvent{DeltaFrames: delta}
+		copy(eventOut.Data[:], data)
+		vstEvents = append(vstEvents, eventOut)
 	}
 	if len(vstEvents) == 0 {
 		return nil, sysex
@@ -58,37 +56,5 @@ func vst2MIDIBytes(event *vst2.MIDIEvent) []byte {
 	if event == nil || event.Data[0] == 0 {
 		return nil
 	}
-	length := midiMessageLength(event.Data[0])
-	if length <= 0 {
-		return nil
-	}
-	if length > len(event.Data) {
-		length = len(event.Data)
-	}
-	return event.Data[:length]
-}
-
-func midiMessageLength(status byte) int {
-	switch {
-	case status >= 0xF8:
-		return 1
-	case status == 0xF6 || status == 0xF7 || status == 0xF9 || status == 0xFD:
-		return 1
-	case status == 0xF1 || status == 0xF3:
-		return 2
-	case status == 0xF2:
-		return 3
-	case status >= 0xF0:
-		return 1
-	case status >= 0xE0:
-		return 3
-	case status >= 0xD0:
-		return 2
-	case status >= 0xC0:
-		return 2
-	case status >= 0x80:
-		return 3
-	default:
-		return 0
-	}
+	return midi.ClampData(event.Data[:])
 }

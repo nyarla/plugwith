@@ -3,6 +3,7 @@ package vst2plugin
 import (
 	"unsafe"
 
+	"github.com/nyarla/plugwith/internal/ascii"
 	"github.com/nyarla/plugwith/lib/vst2"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
@@ -105,7 +106,7 @@ func fillParameterProperties(p ParamInfo, dst unsafe.Pointer) {
 	*buf = vst2.ParameterProperties{}
 	buf.StepFloat = p.Step
 	buf.LargeStepFloat = p.LargeStep
-	copyASCII(unsafe.Slice((*byte)(unsafe.Pointer(&buf.Label)), len(buf.Label)), p.Unit)
+	ascii.CopyPrintable(unsafe.Slice((*byte)(unsafe.Pointer(&buf.Label)), len(buf.Label)), p.Unit)
 	if p.Switch {
 		buf.Flags |= vst2.ParameterIsSwitch
 	}
@@ -119,5 +120,5 @@ func fillParameterProperties(p ParamInfo, dst unsafe.Pointer) {
 	if p.FloatSteps {
 		buf.Flags |= vst2.ParameterUsesFloatStep
 	}
-	copyASCII(unsafe.Slice((*byte)(unsafe.Pointer(&buf.ShortLabel)), len(buf.ShortLabel)), p.Short)
+	ascii.CopyPrintable(unsafe.Slice((*byte)(unsafe.Pointer(&buf.ShortLabel)), len(buf.ShortLabel)), p.Short)
 }

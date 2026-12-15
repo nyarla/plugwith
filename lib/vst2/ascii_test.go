@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
+
+	"github.com/nyarla/plugwith/internal/ascii"
 )
 
 func TestCopyASCII(t *testing.T) {
@@ -19,7 +21,7 @@ func TestCopyASCII(t *testing.T) {
 		{0, "abc", ""},
 	} {
 		buf := make([]byte, tc.size)
-		copyASCII(buf, tc.in)
+		ascii.Copy(buf, tc.in)
 		if got := string(buf); got != tc.want {
 			t.Errorf("copyASCII(size=%d, %q) = %q, want %q", tc.size, tc.in, got, tc.want)
 		}

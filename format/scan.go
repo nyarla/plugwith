@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nyarla/plugwith/internal/pathutil"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -52,7 +53,7 @@ func DiscoverPlugins(roots []string) ([]string, []ScanWarning) {
 	}
 
 	for _, root := range roots {
-		root = expandHome(root)
+		root = pathutil.ExpandHome(root)
 		st, err := os.Stat(root)
 		if err != nil {
 			warnings = append(warnings, ScanWarning{Path: root, Err: err})
@@ -108,13 +109,4 @@ func isPluginName(path string) bool {
 	default:
 		return strings.EqualFold(ext, vst2.FileExtension)
 	}
-}
-
-func expandHome(path string) string {
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(path, "~"))
-		}
-	}
-	return path
 }

@@ -6,6 +6,7 @@ import (
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/host"
+	"github.com/nyarla/plugwith/internal/midi"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -120,11 +121,11 @@ func TestMIDIMessageLength(t *testing.T) {
 		{0xF2, 3}, // song position
 		{0xF6, 1}, // tune request
 		{0xF8, 1}, // clock
-		{0xF0, 1}, // sysex start (handled separately)
+		{0xF0, 0}, // sysex start is variable length and handled separately
 		{0x00, 0},
 	} {
-		if got := midiMessageLength(tc.status); got != tc.want {
-			t.Errorf("midiMessageLength(%#x) = %d, want %d", tc.status, got, tc.want)
+		if got := midi.MessageLength(tc.status); got != tc.want {
+			t.Errorf("midi.MessageLength(%#x) = %d, want %d", tc.status, got, tc.want)
 		}
 	}
 }
