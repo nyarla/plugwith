@@ -1,4 +1,6 @@
-/plugwith
+*.dll
 *.so
 *.vst
-*.dll
+.tmp-arion-*
+/plugwith
+result
