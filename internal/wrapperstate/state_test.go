@@ -167,3 +167,30 @@ func envelopeForTest(magic [8]byte, payload []byte) []byte {
 	buf.Write(payload)
 	return buf.Bytes()
 }
+
+func FuzzCodecDecode(f *testing.F) {
+	for _, codec := range []Codec{VST2, VST3} {
+		f.Add(codec.Encode(State{
+			Config:     wrapperconfig.Config{Plugin: "/plugin.so", PluginID: "id", Name: "Example"},
+			InnerChunk: []byte{1, 2, 3},
+			Params:     []Param{{ID: 1, Index: 0, Value: 0.5}},
+		}))
+	}
+	f.Add([]byte("short"))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		for _, codec := range []Codec{VST2, VST3} {
+			state, err := codec.Decode(data)
+			if err != nil {
+				continue
+			}
+			if len(state.InnerChunk) > MaxChunk || len(state.Params) > MaxParams {
+				t.Fatalf("decoded %s state exceeds limits: chunk=%d params=%d",
+					codec.Label, len(state.InnerChunk), len(state.Params))
+			}
+			if state.HasInner != (len(state.InnerChunk) > 0) {
+				t.Fatalf("%s HasInner = %v with %d chunk bytes", codec.Label, state.HasInner, len(state.InnerChunk))
+			}
+		}
+	})
+}

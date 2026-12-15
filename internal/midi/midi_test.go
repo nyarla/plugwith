@@ -48,3 +48,37 @@ func TestIsSysEx(t *testing.T) {
 		}
 	}
 }
+
+func FuzzMIDIMessage(f *testing.F) {
+	f.Add(uint8(0x90), []byte{0x90, 60, 100})
+	f.Add(uint8(0xC0), []byte{0xC0, 7, 99})
+	f.Add(uint8(0xF0), []byte{0xF0, 1, 2, 0xF7})
+	f.Add(uint8(0xF2), []byte{0xF2, 1})
+	f.Add(uint8(0x00), []byte{})
+	f.Fuzz(func(t *testing.T, status uint8, data []byte) {
+		if length := MessageLength(status); length < 0 || length > 3 {
+			t.Fatalf("MessageLength(%#x) = %d, want 0..3", status, length)
+		}
+		clamped := ClampData(data)
+		if len(data) == 0 {
+			if clamped != nil {
+				t.Fatalf("ClampData(empty) = %v, want nil", clamped)
+			}
+			return
+		}
+		length := MessageLength(data[0])
+		if length == 0 {
+			if clamped != nil {
+				t.Fatalf("ClampData(%v) = %v, want nil", data, clamped)
+			}
+			return
+		}
+		want := min(length, len(data))
+		if len(clamped) != want {
+			t.Fatalf("ClampData(%v) length = %d, want %d", data, len(clamped), want)
+		}
+		if clamped[0] != data[0] {
+			t.Fatalf("ClampData changed the status byte: %v", clamped)
+		}
+	})
+}

@@ -162,6 +162,28 @@ func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
 
 func (a *vst2Hosted) SetCallbacks(callbacks Callbacks) {
 	a.callbacks = callbacks
+	if a.inst == nil {
+		return
+	}
+	host := a.inst.Host()
+	if host == nil {
+		return
+	}
+	// The wrapper may learn that the outer host provides time info after
+	// the inner VST2 plugin has already been opened (V2-10). Install or
+	// remove the host time callback to match the current callbacks.
+	if callbacks.TimeInfoAvailable || callbacks.TimeInfo != nil {
+		host.TimeInfoFunc = func(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
+			if a.callbacks.TimeInfo != nil {
+				if info := a.callbacks.TimeInfo(flags); info != nil {
+					return info
+				}
+			}
+			return a.currentTimeInfo()
+		}
+	} else {
+		host.TimeInfoFunc = nil
+	}
 }
 
 func (a *vst2Hosted) Describe() Description {

@@ -17,6 +17,32 @@ func missingPluginPath(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "missing.vst3")
 }
 
+func TestSetStateRejectsMalformedStateWithoutChanges(t *testing.T) {
+	host := newStateTestHosted(2)
+	b, logs := newStateTestBridge(t, config{Plugin: "/plugins/inner.vst3", Name: "Configured"}, host)
+	before := append([]float32(nil), host.params...)
+	cfgBefore := b.cfg
+
+	if b.SetState([]byte("not a wrapper state")) {
+		t.Fatal("SetState accepted malformed wrapper state")
+	}
+	if b.cfg != cfgBefore {
+		t.Errorf("configuration = %+v, want the unchanged %+v", b.cfg, cfgBefore)
+	}
+	for index := range before {
+		if host.params[index] != before[index] {
+			t.Errorf("parameter %d = %v, want the unchanged %v",
+				index, host.params[index], before[index])
+		}
+	}
+	if len(host.chunks) != 0 {
+		t.Errorf("malformed state applied an inner chunk: %v", host.chunks)
+	}
+	if !strings.Contains(logs.String(), "cannot restore wrapper state") {
+		t.Errorf("log = %q, want a decode failure", logs.String())
+	}
+}
+
 func TestInitializeRejectsInnerLoadFailure(t *testing.T) {
 	missing := missingPluginPath(t)
 	b, logs := newStateTestBridge(t, config{Plugin: missing}, nil)

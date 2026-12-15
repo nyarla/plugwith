@@ -118,3 +118,35 @@ func TestVST2HostedTimeInfoCapability(t *testing.T) {
 		t.Errorf("HostGetTime after clearing the transport = %d, want 0", got)
 	}
 }
+
+func TestVST2HostedSetCallbacksUpdatesTimeInfoCapability(t *testing.T) {
+	path := buildVST2HostedFixture(t)
+	name := append([]byte("sendVstTimeInfo"), 0)
+
+	hosted, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
+	if err != nil {
+		t.Fatalf("openVST2Hosted: %v", err)
+	}
+	defer hosted.Close()
+	callback := hosted.inst.Host().Callback()
+	if got := callback(vst2.HostCanDo, 0, 0, unsafe.Pointer(&name[0]), 0); got != 0 {
+		t.Fatalf("sendVstTimeInfo before SetCallbacks = %d, want 0", got)
+	}
+
+	hosted.SetCallbacks(Callbacks{TimeInfoAvailable: true})
+	hosted.SetTimeInfo(&vst2.TimeInfo{Tempo: 120, Flags: vst2.TempoValid})
+	if got := callback(vst2.HostCanDo, 0, 0, unsafe.Pointer(&name[0]), 0); got != 1 {
+		t.Errorf("sendVstTimeInfo after enabling callbacks = %d, want 1", got)
+	}
+	if got := callback(vst2.HostGetTime, 0, 0, nil, 0); got == 0 {
+		t.Error("HostGetTime after enabling callbacks returned nil")
+	}
+
+	hosted.SetCallbacks(Callbacks{})
+	if got := callback(vst2.HostCanDo, 0, 0, unsafe.Pointer(&name[0]), 0); got != 0 {
+		t.Errorf("sendVstTimeInfo after disabling callbacks = %d, want 0", got)
+	}
+	if got := callback(vst2.HostGetTime, 0, 0, nil, 0); got != 0 {
+		t.Errorf("HostGetTime after disabling callbacks = %d, want 0", got)
+	}
+}

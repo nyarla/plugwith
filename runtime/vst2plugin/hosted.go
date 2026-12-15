@@ -60,9 +60,9 @@ func callbacksFor(outer *Plugin) pluginhost.Callbacks {
 		},
 	}
 	// Only advertise time info to an inner VST2 plugin when the outer host
-	// actually supplied it during creation. VST3 and CLAP inner plugins get
-	// the transport through Hosted.SetTimeInfo instead (V2-10).
-	if outer.timeInfoSupported {
+	// actually provides it. VST3 and CLAP inner plugins get the transport
+	// through Hosted.SetTimeInfo instead (V2-10).
+	if outer.timeInfoSupported.Load() {
 		callbacks.TimeInfo = outer.timeInfo
 		callbacks.TimeInfoAvailable = true
 	}

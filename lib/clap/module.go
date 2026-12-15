@@ -639,19 +639,49 @@ func selectPlugin(plugins []Info, pluginID string) (Info, error) {
 	return copyInfo(plugins[0]), nil
 }
 
-func describeDescriptor(path string, d *C.clap_plugin_descriptor_t) (Info, error) {
-	id := C.GoString(d.id)
-	name := C.GoString(d.name)
-	if id == "" || name == "" {
+// descriptorFields is the Go-side view of one clap_plugin_descriptor_t.
+// Keeping the validation in a pure helper lets tests fuzz every descriptor
+// field without constructing a C struct.
+type descriptorFields struct {
+	ID          string
+	Name        string
+	Vendor      string
+	URL         string
+	ManualURL   string
+	SupportURL  string
+	Version     string
+	Description string
+	CLAPVersion Version
+	Features    []string
+}
+
+func descriptorInfo(path string, fields descriptorFields) (Info, error) {
+	if fields.ID == "" || fields.Name == "" {
 		return Info{}, errors.New("descriptor is missing the mandatory id or name")
 	}
-	features := descriptorFeatures(d)
+	features := append([]string(nil), fields.Features...)
 	return Info{
 		Path:        path,
 		FileName:    FileNameOf(path),
 		Format:      Format,
-		ID:          id,
-		Name:        name,
+		ID:          fields.ID,
+		Name:        fields.Name,
+		Vendor:      fields.Vendor,
+		URL:         fields.URL,
+		ManualURL:   fields.ManualURL,
+		SupportURL:  fields.SupportURL,
+		Version:     fields.Version,
+		Description: fields.Description,
+		CLAPVersion: fields.CLAPVersion,
+		Features:    features,
+		Kind:        KindOf(features),
+	}, nil
+}
+
+func describeDescriptor(path string, d *C.clap_plugin_descriptor_t) (Info, error) {
+	return descriptorInfo(path, descriptorFields{
+		ID:          C.GoString(d.id),
+		Name:        C.GoString(d.name),
 		Vendor:      C.GoString(d.vendor),
 		URL:         C.GoString(d.url),
 		ManualURL:   C.GoString(d.manual_url),
@@ -663,9 +693,8 @@ func describeDescriptor(path string, d *C.clap_plugin_descriptor_t) (Info, error
 			Minor:    uint32(d.clap_version.minor),
 			Revision: uint32(d.clap_version.revision),
 		},
-		Features: features,
-		Kind:     KindOf(features),
-	}, nil
+		Features: descriptorFeatures(d),
+	})
 }
 
 func descriptorFeatures(d *C.clap_plugin_descriptor_t) []string {

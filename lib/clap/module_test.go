@@ -407,3 +407,42 @@ func TestOpenNormalizesRelativeModulePath(t *testing.T) {
 		t.Errorf("instance paths = %q/%q, want %q", inst.Path(), inst.Info().Path, abs)
 	}
 }
+
+func FuzzDescriptorInfo(f *testing.F) {
+	f.Add("jp.example.gain", "Gain", "nyarla", "1.2.3", []byte("audio-effect\x00instrument"))
+	f.Add("", "Gain", "", "", []byte(nil))
+	f.Add("id", "", "vendor", "", []byte("unknown\x00"))
+	f.Fuzz(func(t *testing.T, id, name, vendor, version string, rawFeatures []byte) {
+		features := strings.Split(string(rawFeatures), "\x00")
+		info, err := descriptorInfo("/tmp/test.clap", descriptorFields{
+			ID:          id,
+			Name:        name,
+			Vendor:      vendor,
+			Version:     version,
+			Description: string(rawFeatures),
+			CLAPVersion: Version{Major: 1, Minor: 2, Revision: 10},
+			Features:    features,
+		})
+		if id == "" || name == "" {
+			if err == nil {
+				t.Fatal("descriptor with an empty mandatory field was accepted")
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("valid descriptor rejected: %v", err)
+		}
+		if info.ID != id || info.Name != name || info.Vendor != vendor || info.Version != version {
+			t.Fatalf("descriptor fields changed: %+v", info)
+		}
+		if info.Path != "/tmp/test.clap" || info.FileName != "test.clap" || info.Format != Format {
+			t.Fatalf("descriptor path fields = %+v", info)
+		}
+		if info.Kind != KindOf(features) || len(info.Features) != len(features) {
+			t.Fatalf("descriptor features = %+v, kind = %s", info.Features, info.Kind)
+		}
+		if info.Kind != KindOf(info.Features) {
+			t.Fatalf("Kind is not stable for %q", info.Features)
+		}
+	})
+}

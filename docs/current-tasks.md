@@ -87,7 +87,7 @@
 | ラッパーの state | VST2 chunk + パラメータ | 内部 VST3 の component / controller state + パラメータ | 内部 CLAP の state + パラメータ | 内部 state を丸ごと保存・復元する |
 | モジュール保持 | `KeepLoaded`（JACK / ラッパーは保持） | 終了まで保持 | `KeepModuleLoaded` / `KeepLoaded`（JACK / ラッパーは保持） | 共通オプションにする |
 
-今回の更新で X-06、X-31、X-08、X-19、X-20、X-26、CL-07、CL-08、X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09、X-09 / X-10 / X-25 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
+今回の更新で X-06、X-31、X-08、X-19、X-20、X-26、CL-07、CL-08、X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09、X-09 / X-10 / X-25、X-24 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
 
 ### 1.4 重要な制約
 
@@ -263,13 +263,15 @@
 
 ### P4: 品質・ビルド・ドキュメント
 
-9. **X-23 / B-01〜B-09、X-24 / T-01〜T-08**
-    - Nix の `checkPhase`、アーキテクチャ依存パス、version、cleanSource、CI の path / vet / race / nix build、`.gitignore`、`go.mod`、テストギャップを埋める。
-10. **X-09 / X-10 — 完了**
+9. **X-23 / B-01〜B-09**
+    - Nix の `checkPhase`、アーキテクチャ依存パス、version、cleanSource、CI の path / vet / race / nix build、`.gitignore`、`go.mod` を埋める。
+10. **X-24 / T-01〜T-08 — 完了**
+    - standalone / pluginhost / JACK モック結合 / X11 / c-shared ラッパー / fuzz の回帰テストを追加し、CI に `go test -race ./...` を追加した。VST2 ラッパーの time info probe が callback 登録前に走って常に無効になる問題も修正した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-15_x-24-regression-tests.md` を参照する。
+11. **X-09 / X-10 — 完了**
     - `Hosted` の処理部分を `ProcessHost` として切り出し、JACK のポート登録・クライアント接続・state 入出力・起動情報表示・クライアントループ・コールバック設定、ラッパーの XEmbed・latency / tail・再 activate ロールバック・MIDI 変換・CLAP 停止ハンドシェイクを共通化した。重複ユーティリティは `internal/*` に統合した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-15_x-09-x-10-host-abstraction-utilities.md` を参照する。
-11. **X-25 — 完了**
+12. **X-25 — 完了**
     - 形式非依存の `Kind` から VST2 カテゴリへの変換で、`KindEffect` だけを Effect にし、不明な `Kind` は Unknown にした。詳細は「4. 解決済み課題」を参照する。
-12. **DOC-01〜DOC-09、X-32**
+13. **DOC-01〜DOC-09、X-32**
     - README の古い記述、probe の孤児化を整理する。
 
 ## 3. チェックリスト
@@ -303,7 +305,7 @@
 - [x] **X-21** VST2 dispatch / VST3 export / VST2 host callback の cgo 境界で panic を recover し、エラー値に変換する。CLAP ラッパーは現行ツリーにないため対象外（`lib/clap` のホストコールバックは C 実装で Go export を持たない）。
 - [x] **X-22** VST3 / CLAP / VST2 のモジュール・プラグインのライフサイクルを統一し、`KeepLoaded` / `KeepAlive` の共通オプションを設ける。`KeepLoaded` を VST2 / VST3 / CLAP のオプションと `pluginhost.OpenOptions` に追加し、JACK とラッパーは終了までモジュールを保持する。
 - [ ] **X-23** Nix / CI のビルド・テスト設定を修正する（`B-01`〜`B-09`）。
-- [ ] **X-24** `runtime/standalone`、`runtime/pluginhost`、JACK 結合、X11、ラッパーの回帰テストを追加する（`T-01`〜`T-08`）。
+- [x] **X-24** `runtime/standalone`、`runtime/pluginhost`、JACK モック結合、X11、ラッパー、fuzz の回帰テストを追加し、CI に `go test -race ./...` を追加した（`T-01`〜`T-08`）。
 - [x] **X-27** `Hosted` に VST3 / CLAP の完全 state / latency / tail / transport / output parameter changes を追加し、内部状態をラッパーから扱えるようにする。
 - [x] **X-28** ラッパーの環境変数取得を `os.Getenv` と libc `getenv` で統一する。
 - [x] **X-29** 非 Linux の `Preflight` と `Open` の対応判定を一致させる。
@@ -328,7 +330,7 @@
 - [x] **X-12** パス正規化と state の `Config.Plugin` の絶対化を統一する。
 - [x] **X-13** VST2 の `VersionNumber` / `UniqueIDFor` とラッパーの ID 生成を修正する。
 - [x] **X-22** VST2 のアンロード方針を VST3 / CLAP の `KeepLoaded` と統一する。`lib/vst2.OpenOptions.KeepLoaded` と `format/vst2.Options.KeepLoaded` を追加した。
-- [ ] **X-24** VST2 の 32 ビット、ローダ異常系、ラッパー state のテストを追加する。
+- [x] **X-24** VST2 のローダ連続失敗・空パス、ラッパー state の不正形式・ロード失敗時拒否のテストを追加した。32-bit 境界変換は既存の `IntSize` 分岐テストで担保する。
 
 #### 3.2.2 スタンドアロン CLI
 
@@ -402,7 +404,7 @@
 - [x] **X-13** VST3 の `Info.Version` とラッパーの class ID をパス非依存にする。
 - [x] **X-22** VST3 の `KeepModuleLoaded` / `KeepProbeAlive` を共通オプションにする。`KeepLoaded` を共通名の別名として追加した。
 - [x] **X-33** `lib/vst3.SetState` の失敗時に保留オートメーションを破棄する。`defer ClearPendingParameters()` を追加した。
-- [ ] **X-24** VST3 の残りの結合テストを追加する。state / output changes / context / program / bus と restart flags は実フィクスチャで検証済みだが、JACK の実サーバ、ラッパー越しの state / editor は残る。
+- [x] **X-24** VST3 の残りの結合テストを追加した。JACK はモックで callback / state を、ラッパーは c-shared で state / 複数インスタンス / editor の view 作成を検証した。
 
 #### 3.3.2 スタンドアロン CLI
 
@@ -581,13 +583,13 @@
 - [ ] **B-08** `flake.nix` の `description = "infolista";` をプロジェクトの説明に更新する。
 - [ ] **B-09** `go.mod` の `go 1.26.11` を `go 1.26` とし、必要なら `toolchain` でパッチ版を指定する。
 - [x] **T-01** `runtime/standalone` の `reorderArgs`、`runInfo` / `runScan` の出力・JSON 形状、不明 format、`-short` のテストを追加した。`format.DiscoverPlugins` の混在探索・存在しないパス・明示パスもテスト済み。probe の timeout / 子プロセス失敗 / fd 3 / プロセスグループは既にテスト済み。
-- [ ] **T-02** `runtime/pluginhost` の `ApplyConfig`、`VersionNumber`、`UniqueIDFor` の異常系テストを追加する。形式判定は `format.Detect` に移し、`format/detect_test.go` でテスト済み。state / latency / tail / transport / output changes / programs / multibus はテスト済み。
-- [ ] **T-03** JACK の process / buffer / sample rate / shutdown を実 JACK またはモックで検証する結合テストを追加する。state envelope / VST3 state / transport / port plan は単体テスト済み。
-- [ ] **T-04** X11 の接続、XEmbed、フォーカス、`PollForEvent` エラー、リサイズのテストを追加する。現状はサイズ計算のテストだけ。
-- [ ] **T-05** ラッパーのロード失敗時の state 復元、time info の回帰テストを追加する。sidecar + 環境変数（X-18）、state の ID/index、V3-12（ParamID）、state selection / edit queue / panic / main thread はテスト済み。
-- [ ] **T-06** `cmd/plugwith-vst2` / `cmd/plugwith-vst3` の c-shared を実ホストからロードする結合テストを追加する。VST2 / VST3 ラッパーの programs と CLAP / VST3 の main thread は実フィクスチャで確認済みだが、state / editor / 複数インスタンスは未検証。
-- [ ] **T-07** state デコーダ、CLAP descriptor、VST2 event byteSize、MIDI メッセージ長の fuzz テストを追加する。
-- [ ] **T-08** `go test -race` を CI に入れ、cgo / スレッド / GUI 周りの競合を検出する。
+- [x] **T-02** `runtime/pluginhost` の `ApplyConfig` の既定値・上書き・負値 clamp、`VersionNumber` / `UniqueIDFor` の空入力・空白・異常値のテストを追加した。
+- [x] **T-03** JACK の VST2 / VST3 / CLAP について、process / buffer size / sample rate / shutdown をモックで検証する結合テストを追加した。CLAP / VST2 の state part のファイル経由 round-trip も追加した（実 JACK サーバは環境制約で未実行）。
+- [x] **T-04** X11 の接続・XEmbed・フォーカス・`PollForEvent` エラーは既存テストで、無効な parent / `DISPLAY` なしの `OpenEmbedder` と VST2 editor のウィンドウ・サイズヒント更新を追加した（Xvfb で成功）。
+- [x] **T-05** VST2 / VST3 ラッパーの不正 state 拒否、VST2 のロード失敗時 state 拒否、c-shared VST2 ラッパーの time info 提供有無による `receiveVstTimeInfo` と内部 VST2 への forwarding の回帰テストを追加した。time info probe が callback 登録前に走っていた問題も修正した。
+- [x] **T-06** c-shared VST2 / VST3 ラッパーを実フィクスチャの内部プラグインで開き、state round-trip、複数インスタンスの独立性、editor の公開（VST2 の editor rect、VST3 の CreateView / ViewSize）を追加した。実 DAW での editor 表示は未実行。
+- [x] **T-07** wrapper state / hosted state / JACK state デコーダ、CLAP descriptor 変換、VST2 event byteSize、MIDI メッセージ長の fuzz target を追加した。
+- [x] **T-08** GitHub Actions の test job に `go test -race ./...` を追加した。
 
 ## 4. 解決済み課題: 問題だった点と解決手法
 
@@ -1053,6 +1055,32 @@
 - 検証: `runtime/pluginhost/category_test.go` で全既知 `Kind`、`KindUnknown`、空文字、未知の `Kind` 文字列の変換を検証した。未知の値が Effect（1）ではなく Unknown（0）になることを確認した。
 - 残スコープ: カテゴリは VST2 ホストへ `effGetPlugCategory` で公開される値であり、外側ホスト側のカテゴリ別表示・MIDI ポート判定の実機確認は未実施。
 
+### X-24 回帰テスト・fuzz・CI race のギャップ（Medium・解決済み）
+
+- 問題だった点:
+  - `runtime/standalone` の CLI 出力・JSON・不正 format、`runtime/pluginhost` の `ApplyConfig` / version / ID 異常系、JACK の callback ライフサイクル、X11 の接続・リサイズ、ラッパーのロード失敗時 state と time info、c-shared ラッパーの state / editor / 複数インスタンスの回帰テストが不足していた。
+  - state デコーダ、CLAP descriptor、VST2 event、MIDI 長の fuzz target がなく、CI で `-race` も実行していなかった。
+  - c-shared VST2 ラッパーの time info テストを追加したところ、`probeTimeInfo` が `VSTPluginMain` 内（外側 callback 登録前）に走るため常に失敗することが判明した。
+- 解決した手法:
+  - `runtime/pluginhost/version_test.go` に `ApplyConfig` の既定値・上書き・負値 clamp と `UniqueIDFor` の空入力テストを追加した。`runtime/standalone` は既存の T-01 テストを回帰確認した。
+  - `runtime/jack/lifecycle_test.go` を追加し、VST2 / VST3 / CLAP の buffer size / sample rate callback、process、shutdown channel、client loop、CLAP / VST2 の state part のファイル経由 round-trip をモックで検証した。
+  - `gui/x11/x11_test.go` に `OpenEmbedder` の無効 parent / `DISPLAY` なしと VST2 editor の `ConfigureWindow` / `WM_NORMAL_HINTS` リサイズテストを追加した。
+  - VST2 ラッパーに `loadErr` を保持し、内部プラグインのロード失敗後は state の表示名・パラメータ・chunk を適用せず拒否するようにした。VST2 / VST3 の不正 state 拒否テストも追加した。
+  - VST2 ラッパーの time info probe を `p.mu` の外で最初の dispatch / process 時に 1 回実行するよう修正し（probe 中の再入は atomic state で skip）、probe 成功後は `vst2Hosted.SetCallbacks` 経由で内部 VST2 の `Host.TimeInfoFunc` も更新するようにした。c-shared テスト `TestVST2WrapperTimeInfoFollowsOuterHost` / `TestVST2WrapperForwardsTimeInfoToInnerVST2` と `TestVST2HostedSetCallbacksUpdatesTimeInfoCapability` で、外側ホストの time info 提供有無と内部 VST2 への forwarding を確認した。
+  - c-shared VST2 / VST3 ラッパーのテストで、state round-trip、複数インスタンスの独立性、editor の公開（VST2 の `HasEditor` / `EditorRect`、VST3 の `CreateView` / `ViewSize`）を確認した。
+  - `lib/vst2/loader_test.go` に連続失敗後の再ロードと空パスのテストを追加した。32-bit は実ビルド環境がないため、既存の `IntSize` 分岐付き境界値テストと `clampInitialDelay` / `samplesToInt` のテストで変換を担保する。
+  - fuzz target として `FuzzCodecDecode`、`FuzzHostedStateDecoders`、`FuzzJACKStateDecode`、`FuzzDescriptorInfo`、`FuzzDecodeMIDIEvent`、`FuzzMIDIMessage` を追加した。CLAP descriptor は C 構造体から切り出した純粋な `descriptorInfo` を fuzz する。
+  - `.github/workflows/test.yml` に `go test -race ./...` の step を追加した。
+- 検証:
+  - `CGO_LDFLAGS=-L/lib go test ./... -count=1` / `-short -count=1` が全パッケージ成功。
+  - 6 つの fuzz target を各 1 秒実行して成功。
+  - Xvfb 上で `gui/x11` の全テスト（新規リサイズ・接続テストを含む）が成功。
+  - Caster による独立検証は `docs/logs/2026-12-15_x-24-regression-tests.md` を参照する。
+- 残る制約:
+  - 実 JACK サーバ、実 DAW、実 X11 上のプラグイン editor 表示はこの環境で実行できないため、JACK はモック、X11 は Xvfb、ラッパーは実フィクスチャの c-shared テストで代替した。
+  - 32-bit 実機・実ビルドは 32-bit libc ヘッダと上流 `pipelined.dev/audio/vst2` の制約により未実行である。
+  - state / CLAP / VST2 の fuzz は seed corpus と短時間のランダム入力による確認であり、長時間のキャンペーンは CI に入れていない。
+
 ## 5. 課題詳細（解決済みを含む）
 
 ### 5.1 横断
@@ -1162,7 +1190,7 @@
 #### V2-10 内部 VST2 に time info を「あり」と答えるが、外側ホストの time info を確認しない（Medium・解決済み）
 
 - 問題だった点: 内側 VST2 の `TimeInfoFunc` を常に設定し、VST2 ラッパーの `canDo("receiveVstTimeInfo")` も常に 1 を返していた。外側ホストが time info を提供しない場合も「利用可能」と嘘をついた。
-- 解決した手法: VST2 ラッパーは plugin 作成時に外側ホストの `audioMasterGetTime` を 1 回 probe し、非 NULL のときだけ `receiveVstTimeInfo` を肯定する。`pluginhost.Callbacks.TimeInfoAvailable` を追加し、内側 VST2 の `Host.TimeInfoFunc` は提供がある場合だけ設定する。VST3 ラッパーは `ProcessContext` を提供するため true を渡す。`TestVST2HostedTimeInfoCapability` で `sendVstTimeInfo` と `HostGetTime` の応答を検証した。
+- 解決した手法: VST2 ラッパーは外側ホストの `audioMasterGetTime` を 1 回 probe し、非 NULL のときだけ `receiveVstTimeInfo` を肯定する。`lib/vst2` は `VSTPluginMain` から戻ってから callback を登録するため、probe は最初の dispatch / process 時に実行する（X-24 で修正）。`pluginhost.Callbacks.TimeInfoAvailable` を追加し、内側 VST2 の `Host.TimeInfoFunc` は提供がある場合だけ設定する。VST3 ラッパーは `ProcessContext` を提供するため true を渡す。`TestVST2HostedTimeInfoCapability` と c-shared の `TestVST2WrapperTimeInfoFollowsOuterHost` で `sendVstTimeInfo` と `HostGetTime` の応答を検証した。
 
 #### V2-12 VST2 ラッパーの `Resume` 失敗が外側ホストへ伝わらない（Medium・解決済み）
 
@@ -1231,16 +1259,9 @@
 - `flake.nix` の `description` が `infolista` のまま。
 - `go.mod` の `go 1.26.11` がパッチ版固定。
 
-#### X-24 / T-01〜T-08（Medium）
+#### X-24 / T-01〜T-08（Medium・解決済み）
 
-- `runtime/standalone`: `reorderArgs`、`runInfo` / `runScan` の出力・JSON、`-short`、不明 format のテストがない。probe の timeout / プロセスグループ / fd 3 はテスト済み。
-- `runtime/pluginhost`: `ApplyConfig`、`VersionNumber`、`UniqueIDFor` の異常系がない。形式判定は `format/detect_test.go` でテスト済み。state / transport / output changes / programs / buses / main thread はテスト済み。
-- `runtime/jack`: 実 JACK の process / buffer / sample rate / shutdown と `-state` / `-save-state` 起動経路の結合テストがない。state envelope / transport / port plan / VST3 state はテスト済み。
-- `gui/x11`: 接続、XEmbed、フォーカス、`PollForEvent` エラー、リサイズのテストがない。
-- ラッパー: V2-10（time info）の回帰テストを追加した。sidecar + 環境変数（X-18）はユニットテストで検証済み。state の ID/index、V3-12（ParamID）、V3-05 のロード失敗はユニットテストと c-shared 結合テストで検証済み。
-- c-shared: VST2 / VST3 ラッパーの programs と main thread は実フィクスチャで確認済みだが、state / editor / 複数インスタンスは未検証。
-- fuzz: state デコーダ、CLAP descriptor、VST2 event byteSize、MIDI メッセージ長の fuzz がない。
-- CI に `go test -race` がない。
+- `runtime/standalone`、`runtime/pluginhost`、JACK モック結合、X11（Xvfb）、c-shared ラッパーの state / editor / 複数インスタンス、fuzz target、CI の `-race` を追加した。詳細と残る制約は「4. 解決済み課題」の X-24 を参照する。
 
 ## 6. 参照ファイル
 

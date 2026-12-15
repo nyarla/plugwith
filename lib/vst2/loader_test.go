@@ -274,3 +274,57 @@ func TestOpenWithKeepLoaded(t *testing.T) {
 		t.Fatal("Plugin succeeded after VST.Close with KeepLoaded")
 	}
 }
+
+func TestOpenRepeatedFailuresKeepLoaderUsable(t *testing.T) {
+	plain := filepath.Join(t.TempDir(), "plain"+FileExtension)
+	if err := os.WriteFile(plain, []byte("not a shared library"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "missing"+FileExtension)
+	directory := t.TempDir()
+	noEntry := fixture(t, testFixtures.noentry)
+	valid := fixture(t, testFixtures.plugin)
+
+	failures := []struct {
+		path string
+		op   string
+	}{
+		{missing, "stat"},
+		{directory, "dlopen"},
+		{plain, "dlopen"},
+		{noEntry, "dlsym"},
+	}
+	for round := 0; round < 25; round++ {
+		for _, failure := range failures {
+			_, err := Open(failure.path)
+			if err == nil {
+				t.Fatalf("round %d: Open(%q) succeeded", round, failure.path)
+			}
+			var loadErr *LoadError
+			if !errors.As(err, &loadErr) {
+				t.Fatalf("round %d: Open(%q) error type = %T, want *LoadError", round, failure.path, err)
+			}
+			if loadErr.Op != failure.op {
+				t.Fatalf("round %d: Open(%q) op = %q, want %q", round, failure.path, loadErr.Op, failure.op)
+			}
+		}
+		v, err := Open(valid)
+		if err != nil {
+			t.Fatalf("round %d: Open(valid) after failures: %v", round, err)
+		}
+		if err := v.Close(); err != nil {
+			t.Fatalf("round %d: Close(valid): %v", round, err)
+		}
+	}
+}
+
+func TestOpenEmptyPathFails(t *testing.T) {
+	_, err := Open("")
+	if err == nil {
+		t.Fatal("Open(\"\") succeeded")
+	}
+	var loadErr *LoadError
+	if !errors.As(err, &loadErr) {
+		t.Fatalf("Open(\"\") error type = %T, want *LoadError", err)
+	}
+}

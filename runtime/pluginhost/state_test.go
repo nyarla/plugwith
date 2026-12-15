@@ -133,3 +133,26 @@ func TestHostedStateDecodersRejectBadInput(t *testing.T) {
 		}
 	})
 }
+
+func FuzzHostedStateDecoders(f *testing.F) {
+	vst2, _ := encodeVST2State(hostedVST2State{Bank: []byte("bank"), Program: []byte("program")})
+	vst3, _ := encodeVST3State(hostedVST3State{Component: []byte("component"), Controller: []byte("controller")})
+	f.Add(vst2)
+	f.Add(vst3)
+	f.Add([]byte("PW"))
+	f.Add([]byte("not a state"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		// Neither decoder may panic on untrusted host state. A successful
+		// decode must also be bounded by the documented size limit.
+		if state, err := decodeVST2State(data); err == nil {
+			if len(state.Bank) > maxHostedStateSize || len(state.Program) > maxHostedStateSize {
+				t.Fatalf("decoded VST2 state exceeds the limit: %d/%d", len(state.Bank), len(state.Program))
+			}
+		}
+		if state, err := decodeVST3State(data); err == nil {
+			if len(state.Component) > maxHostedStateSize || len(state.Controller) > maxHostedStateSize {
+				t.Fatalf("decoded VST3 state exceeds the limit: %d/%d", len(state.Component), len(state.Controller))
+			}
+		}
+	})
+}
