@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/internal/midi"
 	"github.com/nyarla/plugwith/lib/vst2"
 	"pipelined.dev/signal"
 )
@@ -161,6 +162,28 @@ func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
 
 func (a *vst2Hosted) SetCallbacks(callbacks Callbacks) {
 	a.callbacks = callbacks
+	if a.inst == nil {
+		return
+	}
+	host := a.inst.Host()
+	if host == nil {
+		return
+	}
+	// The wrapper may learn that the outer host provides time info after
+	// the inner VST2 plugin has already been opened (V2-10). Install or
+	// remove the host time callback to match the current callbacks.
+	if callbacks.TimeInfoAvailable || callbacks.TimeInfo != nil {
+		host.TimeInfoFunc = func(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
+			if a.callbacks.TimeInfo != nil {
+				if info := a.callbacks.TimeInfo(flags); info != nil {
+					return info
+				}
+			}
+			return a.currentTimeInfo()
+		}
+	} else {
+		host.TimeInfoFunc = nil
+	}
 }
 
 func (a *vst2Hosted) Describe() Description {
@@ -343,24 +366,19 @@ func (a *vst2Hosted) CanSaveState() bool    { return true }
 func (a *vst2Hosted) CanRestoreState() bool { return true }
 
 func (a *vst2Hosted) Latency() (int, bool) {
-	if !a.canReportTiming() || a.info.LatencySamples == nil {
+	if !a.canReportTiming() {
 		return 0, false
 	}
-	return samplesToInt(*a.info.LatencySamples), true
+	return optionalLatency(a.info.LatencySamples)
 }
 
 func (a *vst2Hosted) Tail() (int, bool) {
-	if !a.canReportTiming() || a.info.TailSamples == nil {
+	if !a.canReportTiming() {
 		return 0, false
 	}
-	value := *a.info.TailSamples
-	if value == ^uint32(0) {
-		// VST2 uses 1 for an unknown/unbounded tail, which format/vst2
-		// normalises to the same sentinel as VST3 kInfiniteTail and CLAP
-		// UINT32_MAX. Convert it to Hosted's platform-independent value.
-		return InfiniteTail, true
-	}
-	return samplesToInt(value), true
+	// VST2 uses 1 for an unknown/unbounded tail, which format/vst2
+	// normalises to the shared UINT32_MAX sentinel.
+	return optionalTail(a.info.TailSamples)
 }
 
 // canReportTiming reports whether the inner instance is still open. The Info
@@ -767,39 +785,11 @@ func midiBytes(event *vst2.MIDIEvent) []byte {
 	if event == nil || event.Data[0] == 0 {
 		return nil
 	}
-	length := midiMessageLength(event.Data[0])
-	if length <= 0 {
+	trimmed := midi.ClampData(event.Data[:])
+	if trimmed == nil {
 		return nil
 	}
-	if length > len(event.Data) {
-		length = len(event.Data)
-	}
-	data := make([]byte, length)
-	copy(data, event.Data[:length])
+	data := make([]byte, len(trimmed))
+	copy(data, trimmed)
 	return data
-}
-
-func midiMessageLength(status byte) int {
-	switch {
-	case status >= 0xF8:
-		return 1
-	case status == 0xF6 || status == 0xF7 || status == 0xF9 || status == 0xFD:
-		return 1
-	case status == 0xF1 || status == 0xF3:
-		return 2
-	case status == 0xF2:
-		return 3
-	case status >= 0xF0:
-		return 1
-	case status >= 0xE0:
-		return 3
-	case status >= 0xD0:
-		return 2
-	case status >= 0xC0:
-		return 2
-	case status >= 0x80:
-		return 3
-	default:
-		return 0
-	}
 }

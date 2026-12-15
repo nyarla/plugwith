@@ -19,3 +19,30 @@ func TestSamplesToInt(t *testing.T) {
 		t.Errorf("samplesToInt(%d) = %d, want %d", value, got, want)
 	}
 }
+
+func TestOptionalLatencyAndTail(t *testing.T) {
+	if _, ok := optionalLatency(nil); ok {
+		t.Error("optionalLatency(nil) reported ok")
+	}
+	if _, ok := optionalTail(nil); ok {
+		t.Error("optionalTail(nil) reported ok")
+	}
+	zero := uint32(0)
+	if got, ok := optionalLatency(&zero); !ok || got != 0 {
+		t.Errorf("optionalLatency(0) = %d/%v", got, ok)
+	}
+	if got, ok := optionalTail(&zero); !ok || got != 0 {
+		t.Errorf("optionalTail(0) = %d/%v", got, ok)
+	}
+	infinite := ^uint32(0)
+	if got, ok := optionalLatency(&infinite); !ok || got != samplesToInt(infinite) {
+		t.Errorf("optionalLatency(UINT32_MAX) = %d/%v, want clamped %d", got, ok, samplesToInt(infinite))
+	}
+	if got, ok := optionalTail(&infinite); !ok || got != InfiniteTail {
+		t.Errorf("optionalTail(UINT32_MAX) = %d/%v, want InfiniteTail", got, ok)
+	}
+	finite := uint32(128)
+	if got, ok := optionalTail(&finite); !ok || got != 128 {
+		t.Errorf("optionalTail(128) = %d/%v", got, ok)
+	}
+}

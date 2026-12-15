@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/nyarla/plugwith/internal/wrapperstate"
 )
 
 const maxHostedStateSize = 64 << 20
@@ -164,4 +166,55 @@ func readHostedStateData(reader *bytes.Reader, name string, length uint32) ([]by
 		return nil, err
 	}
 	return data, nil
+}
+
+// RestoreWrapperParams applies the parameter fallback stored in a wrapper state
+// chunk. Stable parameter IDs win over indexes: VST3 and CLAP parameters keep
+// their ID across releases while an index can point at a different parameter
+// (X-15). VST2 parameters report ID 0 and are restored by index, as the
+// format requires.
+func RestoreWrapperParams(host Hosted, params []wrapperstate.Param) {
+	if host == nil || len(params) == 0 {
+		return
+	}
+	count := host.NumParams()
+	if count <= 0 {
+		return
+	}
+	var indexes map[uint32]int
+	var indexesBuilt bool
+	for _, param := range params {
+		if param.ID != 0 {
+			if !indexesBuilt {
+				indexes = parameterIndexesByID(host, count)
+				indexesBuilt = true
+			}
+			if index, ok := indexes[param.ID]; ok {
+				host.SetParamValue(index, param.Value)
+				continue
+			}
+		}
+		if uint64(param.Index) < uint64(count) {
+			host.SetParamValue(int(param.Index), param.Value)
+		}
+	}
+}
+
+// parameterIndexesByID maps stable parameter IDs to indexes. A missing or
+// duplicate ID means the format can not identify parameters stably, so the
+// whole parameter list falls back to the index space, matching the wrapper's
+// outer ParamID mapping (X-15 / V3-12).
+func parameterIndexesByID(host Hosted, count int) map[uint32]int {
+	indexes := make(map[uint32]int, count)
+	for index := 0; index < count; index++ {
+		id := host.ParamInfo(index).ID
+		if id == 0 {
+			return nil
+		}
+		if _, exists := indexes[id]; exists {
+			return nil
+		}
+		indexes[id] = index
+	}
+	return indexes
 }

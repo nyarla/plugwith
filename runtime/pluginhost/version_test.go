@@ -17,6 +17,7 @@ func TestVersionNumberPacksEachComponent(t *testing.T) {
 		{"1.2.13.4", 0x01020d04},
 		{"127.0.0.0", 0x7f000000},
 		{"01.02.03", 0x01020300},
+		{" 1.2.3 ", 0x01020300},
 	}
 	for _, tc := range cases {
 		if got := VersionNumber(tc.version); got != tc.want {
@@ -84,6 +85,12 @@ func TestUniqueIDForIsStableAndNonZero(t *testing.T) {
 	if UniqueIDFor("id", "name") == UniqueIDFor("id", "other") {
 		t.Fatal("UniqueIDFor collided for different identities")
 	}
+	if got := UniqueIDFor(); got == 0 || got != UniqueIDFor() {
+		t.Fatalf("UniqueIDFor() = %d, want a stable non-zero value", got)
+	}
+	if UniqueIDFor("a", "") == UniqueIDFor("a") {
+		t.Fatal("UniqueIDFor ignored an empty part boundary")
+	}
 }
 
 func TestApplyConfigUniqueIDIgnoresPathWhenPluginIDIsSet(t *testing.T) {
@@ -105,6 +112,45 @@ func TestApplyConfigUniqueIDIgnoresPathWhenNameIsKnown(t *testing.T) {
 	second := ApplyConfig(Description{Name: "Gain"}, Config{Plugin: "/b/Gain.so"})
 	if first.UniqueID != second.UniqueID {
 		t.Errorf("UniqueID changed with the plugin path: %d != %d", first.UniqueID, second.UniqueID)
+	}
+}
+
+func TestApplyConfigDefaultsAndBounds(t *testing.T) {
+	got := ApplyConfig(Description{Inputs: -2, Outputs: -3}, Config{})
+	if got.Name != "plugwith" || got.Product != "plugwith" || got.Vendor != "nyarla" {
+		t.Errorf("defaults = %q/%q/%q, want plugwith/plugwith/nyarla", got.Name, got.Product, got.Vendor)
+	}
+	if got.UniqueID == 0 {
+		t.Error("default UniqueID = 0")
+	}
+	if got.Version != 1000 {
+		t.Errorf("default Version = %d, want 1000", got.Version)
+	}
+	if got.Inputs != 0 || got.Outputs != 0 {
+		t.Errorf("negative I/O = %d/%d, want 0/0", got.Inputs, got.Outputs)
+	}
+
+	overridden := ApplyConfig(Description{
+		Name:     "Inner",
+		Vendor:   "Inner Vendor",
+		Product:  "Inner Product",
+		Version:  0x01020304,
+		UniqueID: 123,
+	}, Config{
+		Name:    "Configured",
+		Vendor:  "Configured Vendor",
+		Product: "Configured Product",
+	})
+	if overridden.Name != "Configured" || overridden.Vendor != "Configured Vendor" || overridden.Product != "Configured Product" {
+		t.Errorf("overrides = %+v", overridden)
+	}
+	if overridden.Version != 0x01020304 || overridden.UniqueID != 123 {
+		t.Errorf("explicit version/id = %#x/%d, want preserved", uint32(overridden.Version), overridden.UniqueID)
+	}
+
+	partial := ApplyConfig(Description{Name: "Inner"}, Config{Vendor: "Configured Vendor"})
+	if partial.Name != "Inner" || partial.Product != "Inner" || partial.Vendor != "Configured Vendor" {
+		t.Errorf("partial override = %+v", partial)
 	}
 }
 

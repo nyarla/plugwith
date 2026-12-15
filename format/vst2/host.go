@@ -9,6 +9,7 @@ package vst2
 import (
 	"unsafe"
 
+	"github.com/nyarla/plugwith/internal/ascii"
 	"github.com/nyarla/plugwith/lib/vst2"
 	"pipelined.dev/signal"
 )
@@ -268,14 +269,5 @@ func writeASCII(ptr unsafe.Pointer, n int, s string) {
 	if ptr == nil || n <= 0 {
 		return
 	}
-	buf := unsafe.Slice((*byte)(ptr), n)
-	w := 0
-	for r := 0; r < len(s) && w < n-1; r++ {
-		if s[r] > 127 {
-			continue
-		}
-		buf[w] = s[r]
-		w++
-	}
-	buf[w] = 0
+	ascii.Copy(unsafe.Slice((*byte)(ptr), n), s)
 }

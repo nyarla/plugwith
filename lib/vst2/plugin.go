@@ -12,6 +12,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/nyarla/plugwith/internal/ascii"
 	"pipelined.dev/signal"
 )
 
@@ -413,7 +414,7 @@ func (p *Plugin) ProgramName(index int) string {
 // are passed to the plugin.
 func (p *Plugin) SetCurrentProgramName(name string) {
 	var s ascii24
-	copyASCII(s[:], name)
+	ascii.Copy(s[:], name)
 	p.Dispatch(plugSetProgramName, 0, 0, unsafe.Pointer(&s), 0)
 }
 

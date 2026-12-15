@@ -3,6 +3,7 @@ package clap
 import (
 	"math"
 
+	"github.com/nyarla/plugwith/internal/midi"
 	core "github.com/nyarla/plugwith/lib/clap"
 )
 
@@ -62,7 +63,7 @@ func midiEventFromCore(event core.Event) (MIDIEvent, bool) {
 		if len(event.Data) == 0 {
 			return MIDIEvent{}, false
 		}
-		size := midiMessageLength(event.Data[0])
+		size := midi.MessageLength(event.Data[0])
 		if size <= 0 {
 			return MIDIEvent{}, false
 		}
@@ -113,28 +114,6 @@ func noteEventMIDI(event core.Event) ([]byte, bool) {
 		out[2] = byte(velocity*127.0 + 0.5)
 	}
 	return out, true
-}
-
-// midiMessageLength returns the number of bytes in a MIDI 1.0 message from
-// its status byte. It mirrors pw_midi_length in the retired shim.
-func midiMessageLength(status byte) int {
-	switch status {
-	case 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF:
-		return 1
-	case 0xF1, 0xF3:
-		return 2
-	case 0xF2:
-		return 3
-	}
-	if status >= 0x80 && status <= 0xEF {
-		switch status & 0xF0 {
-		case 0xC0, 0xD0:
-			return 2
-		default:
-			return 3
-		}
-	}
-	return 0
 }
 
 // parameterChangesFromCore extracts output parameter values from the events a

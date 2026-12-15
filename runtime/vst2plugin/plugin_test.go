@@ -231,3 +231,64 @@ func TestClampInitialDelay(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeMIDIEvent(t *testing.T) {
+	validSize := int32(unsafe.Sizeof(vst2.MIDIEvent{}))
+	tests := []struct {
+		name     string
+		byteSize int32
+		delta    int32
+		data     []byte
+		ok       bool
+		length   int
+	}{
+		{"note on", validSize, 3, []byte{0x90, 60, 100}, true, 3},
+		{"program change", validSize, 1, []byte{0xC0, 5, 99}, true, 2},
+		{"clock", validSize, 2, []byte{0xF8, 0, 0}, true, 1},
+		{"short header", validSize - 1, 0, []byte{0x90, 60, 100}, false, 0},
+		{"empty data", validSize, 0, nil, false, 0},
+		{"data byte", validSize, 0, []byte{0x00, 1, 2}, false, 0},
+		{"sysex start", validSize, 0, []byte{0xF0, 1, 2}, false, 0},
+		{"undefined status", validSize, 0, []byte{0xF4, 0, 0}, false, 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			event, ok := decodeMIDIEvent(test.byteSize, test.delta, test.data)
+			if ok != test.ok {
+				t.Fatalf("decodeMIDIEvent ok = %v, want %v", ok, test.ok)
+			}
+			if !ok {
+				return
+			}
+			if event.Frame != test.delta || len(event.Data) != test.length {
+				t.Fatalf("event = %+v, want delta=%d length=%d", event, test.delta, test.length)
+			}
+		})
+	}
+}
+
+func FuzzDecodeMIDIEvent(f *testing.F) {
+	validSize := int32(unsafe.Sizeof(vst2.MIDIEvent{}))
+	f.Add(validSize, int32(0), uint8(0x90), uint8(60), uint8(100))
+	f.Add(validSize, int32(3), uint8(0xC0), uint8(1), uint8(2))
+	f.Add(validSize-1, int32(0), uint8(0x80), uint8(0), uint8(0))
+	f.Add(int32(0), int32(-1), uint8(0xF0), uint8(0), uint8(0))
+	f.Fuzz(func(t *testing.T, byteSize, delta int32, status, data1, data2 uint8) {
+		event, ok := decodeMIDIEvent(byteSize, delta, []byte{status, data1, data2})
+		if !ok {
+			return
+		}
+		if event.Frame != delta {
+			t.Fatalf("Frame = %d, want %d", event.Frame, delta)
+		}
+		if len(event.Data) < 1 || len(event.Data) > 3 {
+			t.Fatalf("decoded MIDI length = %d, want 1..3", len(event.Data))
+		}
+		if event.Data[0] != status {
+			t.Fatalf("status = %#x, want %#x", event.Data[0], status)
+		}
+		if byteSize < validSize {
+			t.Fatalf("accepted byteSize %d below the event header size %d", byteSize, validSize)
+		}
+	})
+}

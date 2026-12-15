@@ -183,3 +183,34 @@ func TestJACKStateDeclaredLengthExceedsData(t *testing.T) {
 		t.Fatal("decodeJACKState accepted a length larger than the remaining data")
 	}
 }
+
+func FuzzJACKStateDecode(f *testing.F) {
+	valid, _ := encodeJACKState("VST3", []jackStatePart{
+		{Name: "component", Data: []byte("component")},
+		{Name: "controller", Data: []byte("controller")},
+	})
+	f.Add(valid)
+	f.Add([]byte("PWJACKS"))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		parts, err := decodeJACKState(data, "VST3")
+		if err != nil {
+			return
+		}
+		if len(parts) > maxJACKStateParts {
+			t.Fatalf("decoded %d parts, limit %d", len(parts), maxJACKStateParts)
+		}
+		total := 0
+		seen := make(map[string]bool, len(parts))
+		for _, part := range parts {
+			if part.Name == "" || len(part.Name) > maxJACKStateName || seen[part.Name] {
+				t.Fatalf("invalid decoded part name %q", part.Name)
+			}
+			seen[part.Name] = true
+			total += len(part.Data)
+		}
+		if total > maxJACKState {
+			t.Fatalf("decoded state exceeds size limit: %d", total)
+		}
+	})
+}

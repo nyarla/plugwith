@@ -14,3 +14,23 @@ func samplesToInt(samples uint32) int {
 	}
 	return int(samples)
 }
+
+// optionalLatency converts an optional uint32 latency to Hosted's int form.
+func optionalLatency(samples *uint32) (int, bool) {
+	if samples == nil {
+		return 0, false
+	}
+	return samplesToInt(*samples), true
+}
+
+// optionalTail converts an optional uint32 tail to Hosted's int form and maps
+// the shared UINT32_MAX sentinel to InfiniteTail.
+func optionalTail(samples *uint32) (int, bool) {
+	if samples == nil {
+		return 0, false
+	}
+	if *samples == ^uint32(0) {
+		return InfiniteTail, true
+	}
+	return samplesToInt(*samples), true
+}

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nyarla/plugwith/internal/pathutil"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
@@ -35,7 +36,7 @@ func PluginPaths(dirs []string) ([]string, error) {
 	}
 
 	for _, dir := range dirs {
-		dir = expandHome(dir)
+		dir = pathutil.ExpandHome(dir)
 		st, err := os.Stat(dir)
 		if err != nil {
 			return nil, err
@@ -94,18 +95,9 @@ func Scan(dirs []string, opts Options) ([]Result, error) {
 func ExistingDirs(dirs []string) []string {
 	existing := make([]string, 0, len(dirs))
 	for _, dir := range dirs {
-		if _, err := os.Stat(expandHome(dir)); err == nil {
+		if _, err := os.Stat(pathutil.ExpandHome(dir)); err == nil {
 			existing = append(existing, dir)
 		}
 	}
 	return existing
-}
-
-func expandHome(path string) string {
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(path, "~"))
-		}
-	}
-	return path
 }

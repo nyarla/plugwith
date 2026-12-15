@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/nyarla/plugwith/internal/ascii"
+	"github.com/nyarla/plugwith/internal/midi"
 	"github.com/nyarla/plugwith/lib/vst2"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
@@ -30,6 +32,11 @@ type Plugin struct {
 
 	cfg  config
 	host hosted
+	// loadErr keeps the reason the configured inner plugin could not be
+	// loaded. The pass-through host stays in place so every export remains
+	// safe, but state restore must not present the failed load as success
+	// (matching the VST3 wrapper's hostErr handling).
+	loadErr error
 
 	sampleRate float64
 	blockSize  int
@@ -43,10 +50,15 @@ type Plugin struct {
 	resumeErr error
 
 	// timeInfoSupported records whether the outer VST2 host returned time
-	// info during plugin creation. VST2 has no capability query for hosts,
-	// so a single probe is the only honest answer to receiveVstTimeInfo
-	// (V2-10).
-	timeInfoSupported bool
+	// info. VST2 has no capability query for hosts, so a single probe is the
+	// only honest answer to receiveVstTimeInfo (V2-10). The probe runs on
+	// the first dispatch or process call because lib/vst2 registers the outer
+	// host callback only after VSTPluginMain returns.
+	timeInfoSupported atomic.Bool
+	// timeInfoProbeState is 0 before the probe, 1 while probing and 2 after
+	// it finished. It lets a reentrant dispatch from the outer host callback
+	// skip the probe instead of deadlocking on a one-shot guard.
+	timeInfoProbeState atomic.Int32
 
 	// pendingDisplay is set when state changed the name, vendor or product.
 	// The host is notified after dispatch releases p.mu so a synchronous
@@ -115,10 +127,9 @@ func createPlugin(audioMaster uintptr) unsafe.Pointer {
 
 	cfg := loadConfig(logger)
 	p.cfg = cfg
-	// Probe the outer host before the inner plugin is opened so the inner
-	// VST2 host can answer receiveVstTimeInfo with the real capability
-	// (V2-10).
-	p.timeInfoSupported = p.probeTimeInfo()
+	// The outer host callback is not registered until VSTPluginMain returns,
+	// so time info is probed on the first dispatch or process call instead of
+	// during creation (V2-10).
 	opts := openOptions{
 		sampleRate: p.sampleRate,
 		blockSize:  p.blockSize,
@@ -129,6 +140,7 @@ func createPlugin(audioMaster uintptr) unsafe.Pointer {
 	plugin, err := openHosted(cfg, opts, p)
 	if err != nil {
 		logger.Printf("cannot load %s: %v", cfg.Plugin, err)
+		p.loadErr = fmt.Errorf("cannot load %s: %w", cfg.Plugin, err)
 		plugin = pluginhost.NewNull("plugwith-vst2 (load failed)")
 	}
 	p.host = plugin
@@ -184,14 +196,14 @@ func (p *Plugin) writeEffect() {
 	if p.effect == nil {
 		return
 	}
-	p.numParams = maxInt(0, p.host.NumParams())
+	p.numParams = pluginhost.MaxInt(0, p.host.NumParams())
 	p.paramsKnown = true
 	p.canReceiveMIDI = p.host.CanReceiveMIDI()
 	p.canSendMIDI = p.host.CanSendMIDI()
 	p.midiKnown = true
 	p.tailSamples, p.tailKnown = p.host.Tail()
 	p.tailLoaded = true
-	p.effect.numPrograms = C.int32_t(maxInt(0, p.host.NumPrograms()))
+	p.effect.numPrograms = C.int32_t(pluginhost.MaxInt(0, p.host.NumPrograms()))
 	p.effect.numParams = C.int32_t(p.numParams)
 	p.effect.numInputs = C.int32_t(p.inputs)
 	p.effect.numOutputs = C.int32_t(p.outputs)
@@ -267,13 +279,16 @@ func (p *Plugin) tailLocked() (int, bool) {
 // first read populates the cache. p.mu must be held.
 func (p *Plugin) paramCountLocked() int {
 	if !p.paramsKnown {
-		p.numParams = maxInt(0, p.host.NumParams())
+		p.numParams = pluginhost.MaxInt(0, p.host.NumParams())
 		p.paramsKnown = true
 	}
 	return p.numParams
 }
 
 func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, opt float32) int64 {
+	if opcode != opClose {
+		p.ensureTimeInfoProbe()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -447,7 +462,7 @@ func (p *Plugin) pinProperties(ptr unsafe.Pointer, index int32, input bool) int6
 	props := (*vst2.PinProperties)(ptr)
 	*props = vst2.PinProperties{}
 	labelBuffer := unsafe.Slice((*byte)(unsafe.Pointer(&props.Label)), len(props.Label))
-	copyASCII(labelBuffer, fmt.Sprintf("%s %d", label, index+1))
+	ascii.CopyPrintable(labelBuffer, fmt.Sprintf("%s %d", label, index+1))
 	props.Flags = vst2.PinIsActive
 	if count >= 2 {
 		props.Flags |= vst2.PinIsStereo
@@ -466,7 +481,7 @@ func (p *Plugin) canDo(name string) int64 {
 			return 1
 		}
 	case "receiveVstTimeInfo":
-		return boolInt(p.timeInfoSupported)
+		return boolInt(p.timeInfoSupported.Load())
 	case "supportsDouble":
 		return 1
 	case "bypass":
@@ -654,6 +669,13 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 	if !p.acceptStateSelection(state.Config) {
 		return
 	}
+	if p.loadErr != nil {
+		// The state cannot be restored into a plugin that never loaded.
+		// Keep the configuration and the pass-through host untouched so a
+		// rejected state is not reported as a successful restore.
+		p.reportError("cannot restore wrapper state: %v", p.loadErr)
+		return
+	}
 	// Only the display metadata follows the state: it is written back by a
 	// later getChunk. The name, vendor and product the host already queried
 	// stay as they are, and the plugin selection never changes.
@@ -722,6 +744,7 @@ func (p *Plugin) getParam(index int32) float32 {
 }
 
 func (p *Plugin) processFloatPointers(inputs **C.float, outputs **C.float, frames int) {
+	p.ensureTimeInfoProbe()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || frames <= 0 {
@@ -757,6 +780,7 @@ func (p *Plugin) processDoubleRaw(inputs, outputs unsafe.Pointer, frames int) {
 }
 
 func (p *Plugin) processDoublePointers(inputs **C.double, outputs **C.double, frames int) {
+	p.ensureTimeInfoProbe()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || frames <= 0 {
@@ -947,15 +971,51 @@ func (p *Plugin) timeInfo(flags vst2.TimeInfoFlag) *vst2.TimeInfo {
 	return (*vst2.TimeInfo)(pointerFromUintptr(uintptr(result)))
 }
 
-// probeTimeInfo asks the outer host for its widest time-info mask once during
-// plugin creation. VST2 defines no host capability query, so a non-nil result
-// is the only evidence that receiveVstTimeInfo can be answered truthfully
-// (V2-10).
+// probeTimeInfo asks the outer host for its widest time-info mask. VST2
+// defines no host capability query, so a non-nil result is the only evidence
+// that receiveVstTimeInfo can be answered truthfully (V2-10). The effect and
+// master pointers are snapshotted under p.mu but the host callback itself runs
+// without p.mu, so a host that re-enters the wrapper from audioMasterGetTime
+// cannot deadlock on the wrapper lock.
 func (p *Plugin) probeTimeInfo() bool {
-	if p.master == 0 || p.effect == nil {
+	p.mu.Lock()
+	if p.closed || p.master == 0 || p.effect == nil {
+		p.mu.Unlock()
 		return false
 	}
-	return p.timeInfo(vst2.TimeInfoFlag(0x7fffffff)) != nil
+	master, effect := p.master, p.effect
+	p.mu.Unlock()
+	result := C.pw_vst2_call_master(
+		C.uintptr_t(master),
+		effect,
+		C.int32_t(hostGetTime),
+		0,
+		C.intptr_t(vst2.TimeInfoFlag(0x7fffffff)),
+		nil,
+		0,
+	)
+	return result != 0
+}
+
+// ensureTimeInfoProbe runs the time-info probe once, on the first call that
+// runs after lib/vst2 has registered the outer host callback. A reentrant
+// call made while the probe is in progress skips the probe and uses the
+// current (not yet confirmed) answer.
+func (p *Plugin) ensureTimeInfoProbe() {
+	if p.timeInfoProbeState.Load() != 0 {
+		return
+	}
+	if !p.timeInfoProbeState.CompareAndSwap(0, 1) {
+		return
+	}
+	supported := p.probeTimeInfo()
+	p.timeInfoSupported.Store(supported)
+	if supported && p.host != nil {
+		// An inner VST2 plugin was opened before the outer callback was
+		// registered, so update its host callbacks with the probe result.
+		p.host.SetCallbacks(callbacksFor(p))
+	}
+	p.timeInfoProbeState.Store(2)
 }
 
 func (p *Plugin) automate(index int32, value float32) {
@@ -1056,21 +1116,31 @@ func parseEvents(ptr unsafe.Pointer) []MIDIEvent {
 		if header.ByteSize < int32(unsafe.Sizeof(vst2.MIDIEvent{})) {
 			continue
 		}
-		length := midiMessageLength(event.Data[0])
-		if length <= 0 {
-			continue
+		if decoded, ok := decodeMIDIEvent(header.ByteSize, event.DeltaFrames, event.Data[:]); ok {
+			out = append(out, decoded)
 		}
-		if length > len(event.Data) {
-			length = len(event.Data)
-		}
-		payload := make([]byte, length)
-		copy(payload, event.Data[:length])
-		out = append(out, MIDIEvent{
-			Frame: event.DeltaFrames,
-			Data:  payload,
-		})
 	}
 	return out
+}
+
+// decodeMIDIEvent validates the event header size and copies the variable
+// MIDI 1.0 message length out of the fixed three-byte VST2 data array. It is
+// separated from the unsafe event traversal so malformed event headers can be
+// fuzzed directly.
+func decodeMIDIEvent(byteSize, delta int32, data []byte) (MIDIEvent, bool) {
+	if byteSize < int32(unsafe.Sizeof(vst2.MIDIEvent{})) || len(data) == 0 {
+		return MIDIEvent{}, false
+	}
+	length := midi.MessageLength(data[0])
+	if length <= 0 {
+		return MIDIEvent{}, false
+	}
+	if length > len(data) {
+		length = len(data)
+	}
+	payload := make([]byte, length)
+	copy(payload, data[:length])
+	return MIDIEvent{Frame: delta, Data: payload}, true
 }
 
 func writeCString(ptr unsafe.Pointer, max int, value string) {
@@ -1078,7 +1148,7 @@ func writeCString(ptr unsafe.Pointer, max int, value string) {
 		return
 	}
 	dst := unsafe.Slice((*byte)(ptr), max)
-	copyASCII(dst, value)
+	ascii.CopyPrintable(dst, value)
 }
 
 func readCString(ptr unsafe.Pointer, max int) string {

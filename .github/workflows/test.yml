@@ -44,3 +44,8 @@ jobs:
           CGO_ENABLED: "1"
         run: |
           go test -v ./...
+      - name: Running go test with the race detector
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test -race ./...

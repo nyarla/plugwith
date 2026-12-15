@@ -1,6 +1,12 @@
 package x11
 
-import "testing"
+import (
+	"log"
+	"testing"
+
+	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/xproto"
+)
 
 func TestNormalizeEditorSize(t *testing.T) {
 	for _, tc := range []struct {
@@ -73,5 +79,64 @@ func TestSizeHintValues(t *testing.T) {
 		if got := values[3+i]; got != value {
 			t.Errorf("values[%d] = %d, want %d", 3+i, got, value)
 		}
+	}
+}
+
+func TestOpenEmbedderRejectsMissingParentAndDisplay(t *testing.T) {
+	if embedder, err := OpenEmbedder(0, "test editor", log.Default(), false); err == nil {
+		embedder.Close()
+		t.Fatal("OpenEmbedder accepted a zero parent window")
+	}
+	t.Setenv("DISPLAY", "")
+	if embedder, err := OpenEmbedder(1, "test editor", log.Default(), false); err == nil {
+		embedder.Close()
+		t.Fatal("OpenEmbedder succeeded without DISPLAY")
+	}
+}
+
+func TestVST2EditorResizeUpdatesWindowAndSizeHints(t *testing.T) {
+	conn := requireX11(t)
+	window := createTestWindow(t, conn, 0, true)
+	win := &x11Window{id: window}
+	var err error
+	if win.wmNormal, err = internAtom(conn, "WM_NORMAL_HINTS"); err != nil {
+		t.Fatalf("intern WM_NORMAL_HINTS: %v", err)
+	}
+	if win.wmSizeHints, err = internAtom(conn, "WM_SIZE_HINTS"); err != nil {
+		t.Fatalf("intern WM_SIZE_HINTS: %v", err)
+	}
+	editor := &VST2Editor{logger: log.Default()}
+
+	editor.resize(conn, win, 320, 240)
+	geometry, err := xproto.GetGeometry(conn, xproto.Drawable(window)).Reply()
+	if err != nil {
+		t.Fatalf("GetGeometry: %v", err)
+	}
+	if geometry.Width != 320 || geometry.Height != 240 {
+		t.Fatalf("window size = %dx%d, want 320x240", geometry.Width, geometry.Height)
+	}
+	property, err := xproto.GetProperty(conn, false, window, win.wmNormal, win.wmSizeHints, 0, wmNormalHintsSizeHint).Reply()
+	if err != nil {
+		t.Fatalf("GetProperty size hints: %v", err)
+	}
+	if len(property.Value) < 9*4 {
+		t.Fatalf("size hints length = %d, want at least 36 bytes", len(property.Value))
+	}
+	for index, want := range []uint32{320, 240, 320, 240, 320, 240} {
+		if got := xgb.Get32(property.Value[(3+index)*4:]); got != want {
+			t.Errorf("size hint[%d] = %d, want %d", index, got, want)
+		}
+	}
+
+	// Invalid dimensions are normalized to the default editor size before
+	// the window and its size hints are updated.
+	editor.resize(conn, win, 0, -1)
+	geometry, err = xproto.GetGeometry(conn, xproto.Drawable(window)).Reply()
+	if err != nil {
+		t.Fatalf("GetGeometry after normalization: %v", err)
+	}
+	if geometry.Width != defaultEditorWidth || geometry.Height != defaultEditorHeight {
+		t.Errorf("normalized window size = %dx%d, want %dx%d",
+			geometry.Width, geometry.Height, defaultEditorWidth, defaultEditorHeight)
 	}
 }
