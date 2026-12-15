@@ -87,7 +87,7 @@
 | ラッパーの state | VST2 chunk + パラメータ | 内部 VST3 の component / controller state + パラメータ | 内部 CLAP の state + パラメータ | 内部 state を丸ごと保存・復元する |
 | モジュール保持 | `KeepLoaded`（JACK / ラッパーは保持） | 終了まで保持 | `KeepModuleLoaded` / `KeepLoaded`（JACK / ラッパーは保持） | 共通オプションにする |
 
-今回の更新で X-06、X-31、X-08、X-19、X-20、X-26、CL-07、CL-08、X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09、X-09 / X-10 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
+今回の更新で X-06、X-31、X-08、X-19、X-20、X-26、CL-07、CL-08、X-01、X-27、V2-13、V3-06〜V3-10、CL-11〜CL-13、X-30、CL-05 / CL-10 / V3-04、X-15 / X-16 / V3-12、V3-11 / CL-15 / CL-19、X-12 / X-13 / X-18 / X-28 / X-29、CL-14 / CL-16 / CL-17 / CL-18、X-22、V2-05 / V2-07〜V2-10 / V2-12、V3-01 / V3-02、CL-02 / CL-03 / CL-09、X-09 / X-10 / X-25 は解消した。CLAP の `info` は引き続き descriptor のみだが、`Probe:` 行と `descriptorOnly` で制限を明示する。
 
 ### 1.4 重要な制約
 
@@ -267,8 +267,10 @@
     - Nix の `checkPhase`、アーキテクチャ依存パス、version、cleanSource、CI の path / vet / race / nix build、`.gitignore`、`go.mod`、テストギャップを埋める。
 10. **X-09 / X-10 — 完了**
     - `Hosted` の処理部分を `ProcessHost` として切り出し、JACK のポート登録・クライアント接続・state 入出力・起動情報表示・クライアントループ・コールバック設定、ラッパーの XEmbed・latency / tail・再 activate ロールバック・MIDI 変換・CLAP 停止ハンドシェイクを共通化した。重複ユーティリティは `internal/*` に統合した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-15_x-09-x-10-host-abstraction-utilities.md` を参照する。
-11. **DOC-01〜DOC-09、X-25 / X-32**
-    - README の古い記述、不明カテゴリ、probe の孤児化を整理する。
+11. **X-25 — 完了**
+    - 形式非依存の `Kind` から VST2 カテゴリへの変換で、`KindEffect` だけを Effect にし、不明な `Kind` は Unknown にした。詳細は「4. 解決済み課題」を参照する。
+12. **DOC-01〜DOC-09、X-32**
+    - README の古い記述、probe の孤児化を整理する。
 
 ## 3. チェックリスト
 
@@ -309,7 +311,7 @@
 - [x] **X-31** オーディオスレッドから `mainThreadHosted` のディスパッチを呼ばない、または待ち時間をなくす（新規）。パラメータ・MIDI / tail 能力をキャッシュし、`SetParamValue` は CLAP の固定長音声キューまたは実行器の deferred ring に積む。state / editor / activate だけをメインスレッドへ送る。
 - [ ] **X-32** 親プロセスの SIGINT / SIGTERM で probe 子プロセスを残さない（新規）。
 - [x] **X-33** `lib/vst3.SetState` が失敗時にも保留オートメーションを破棄する。`SetState` の冒頭で `defer ClearPendingParameters()` を実行し、half setter は保留を消さない契約を維持する。
-- [ ] **X-25** 形式非依存の `Kind` から VST2 カテゴリへの変換で、不明を Effect ではなく Unknown にする。
+- [x] **X-25** 形式非依存の `Kind` から VST2 カテゴリへの変換で、`KindEffect` を Effect、不明を Unknown にする。
 - [x] **X-26** CLI / JACK / ラッパーで `HasEditor` を「X11 view を作れる」に統一し、CLAP は `HasGUI`、VST3 は `HasController` / `HasEditorView` を別に持つ。
 
 ### 3.2 VST2
@@ -361,7 +363,7 @@
 - [x] **V2-12** `Resume` 失敗時は process を無音にし、理由を stderr に出力する。
 - [x] **V2-13** `effGetTailSize` / latency を内部プラグインの値へ対応させる。`effGetTailSize` は `Hosted.Tail()`、`AEffect.initialDelay` は `Hosted.Latency()` を使う。
 - [x] **X-21** VST2 dispatch / VST3 export の panic を recover する。
-- [ ] **X-25** 不明カテゴリを Effect にしない。
+- [x] **X-25** 不明カテゴリを Effect にしない。
 - [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **X-28** VST2 ラッパーの環境変数取得を libc 経由に統一する。
 
@@ -375,7 +377,7 @@
 - [x] **V2-08 / V2-09 / V2-10** 内部 VST2 の editor / display / time info を修正した。
 - [x] **V2-13** 内部 VST2 の latency / tail を VST2 / VST3 ホストへ伝える。`Hosted.Latency()` / `Tail()` は `format/vst2.Info` の正規化済みの値を使う。
 - [x] **X-21** VST2 dispatch / VST3 export の panic を recover する。
-- [ ] **X-25** 不明カテゴリを Effect にしない。
+- [x] **X-25** 不明カテゴリを Effect にしない。
 - [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **X-28** 環境変数取得を libc 経由に統一する。
 - [x] **V3-12** VST3 ラッパーのパラメータ ID に index ではなく内部プラグインの安定 ID を使う。Bridge が index と外側 ParamID を対応付け、安定 ID がない場合だけ index へフォールバックする。
@@ -438,7 +440,7 @@
 - [x] **X-19** 内部 VST3 エディタの XEmbed 処理を追加した。
 - [x] **X-20** エディタなしでも VST3 の restart / run loop / controller gesture を処理する。
 - [x] **X-21** VST3 export の panic を recover する。
-- [ ] **X-25** 不明カテゴリを Effect にしない。
+- [x] **X-25** 不明カテゴリを Effect にしない。
 - [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **V3-11** 内部 VST3 の restart flag をラッパー側でも処理する。
 
@@ -458,7 +460,7 @@
 - [x] **X-19** 内部 VST3 エディタの XEmbed 処理を追加した。
 - [x] **X-20** エディタなしでも VST3 の restart / run loop / controller gesture を処理する。
 - [x] **X-21** VST3 export の panic を recover する。
-- [ ] **X-25** 不明カテゴリを Effect にしない。
+- [x] **X-25** 不明カテゴリを Effect にしない。
 - [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **V2-11** 編集キューを用途別に分ける。
 
@@ -530,7 +532,7 @@
 - [x] **X-19** 内部 CLAP エディタの XEmbed 処理を追加した。
 - [x] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
 - [x] **X-21** CLAP export の panic を recover する。現行ツリーに CLAP ラッパーはないため対象外（`lib/clap` のホストコールバックは C 実装で Go export を持たない）。
-- [ ] **X-25** カテゴリ不明を Effect にしない。
+- [x] **X-25** カテゴリ不明を Effect にしない。
 - [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **CL-18** plugin ID の大文字小文字を統一する。`lib/clap.selectPlugin` が `EqualFold` にフォールバックする。
 - [x] **CL-19** parameter rescan / clear / flush を `clapHosted` に反映する。
@@ -554,7 +556,7 @@
 - [x] **X-19** 内部 CLAP エディタの XEmbed 処理を追加した。
 - [x] **X-20** エディタなしでも CLAP の main-thread 要求 / timer を処理する。
 - [x] **X-21** CLAP export の panic を recover する。現行ツリーに CLAP ラッパーはないため対象外。
-- [ ] **X-25** カテゴリ不明を Effect にしない。
+- [x] **X-25** カテゴリ不明を Effect にしない。
 - [x] **X-26** `HasEditor` の意味を統一した。
 - [x] **X-30** GUI コールバックのロック保持を修正する。`clapHosted` は `SizeWindow` をロック解放後に呼ぶ。
 
@@ -1044,6 +1046,13 @@
 - 残スコープ:
   - `format/vst2.PluginPaths` は「エラーを返す」契約のまま残している。CLI は `format.DiscoverPlugins` を使うため、ユーザー向けの scan は継続する。
 
+### X-25 不明な `Kind` が VST2 の Effect になる（Low / Medium・解決済み）
+
+- 問題だった点: `runtime/pluginhost/pluginhost.go` の `vst2Category` は default が `return 1`（VST2 `kPlugCategEffect`）で、`KindEffect` の明示的な分岐がなかった。分類できない VST3 / CLAP 内部プラグインが VST2 ホストに Effect として見え、ホストのカテゴリ別 UI や MIDI ポート判定が誤る可能性があった。
+- 解決した手法: `vst2Category` に `KindEffect` → `PluginCategoryEffect` の分岐を明示し、default を `PluginCategoryUnknown`（0）に変更した。ほかの既知の `Kind` は従来どおり対応する VST2 カテゴリへ変換する。
+- 検証: `runtime/pluginhost/category_test.go` で全既知 `Kind`、`KindUnknown`、空文字、未知の `Kind` 文字列の変換を検証した。未知の値が Effect（1）ではなく Unknown（0）になることを確認した。
+- 残スコープ: カテゴリは VST2 ホストへ `effGetPlugCategory` で公開される値であり、外側ホスト側のカテゴリ別表示・MIDI ポート判定の実機確認は未実施。
+
 ## 5. 課題詳細（解決済みを含む）
 
 ### 5.1 横断
@@ -1101,12 +1110,6 @@
   - パラメータ rescan は `paramTableDirtyReporter`（`TakeParamTableDirty`）で検出し、wrapper のキャッシュをその時だけ再構築する。全 descriptor を毎 tick 比較しない。
   - VST3 ラッパーの controller gesture は、実行器とは別に `Bridge` が持つ 16ms のサービス goroutine から `pw_vst3_flush_control_edits` → `Controller::flushEdits` を呼んで配信する。この経路は内部プラグインが VST2 / VST3 / CLAP のどれでも動く。外側ホストの `IComponentHandler` は wrapper へ再入できるため、実行器上で呼ぶと `b.mu` を待ってデッドロックし得る。C++ 側は bridge id のレジストリで controller を引き、`addRef` してから flush する。`flushEdits` は `View::tick` とサービス goroutine の同時呼び出しを mutex で直列化する。`TestVST3WrapperDeliversControllerGesturesWithoutEditor` がエディタなしの beginEdit / endEdit 配信を実フィクスチャで検証する。
 - 残る制約: サービス tick は 16ms 固定で、プラグインが要求する timer 間隔より細かい保証はない。VST3 の `IRunLoop` の FD / timer は view がある間だけ登録されるため、view のない状態では `PumpRunLoopTimers` に相当する処理はない。gesture の配信は外側ホストの UI スレッドとは限らない専用 goroutine から行われる。
-
-#### X-25 不明な `Kind` が VST2 の Effect になる（Low / Medium）
-
-- 根拠: `runtime/pluginhost/pluginhost.go` の `vst2Category` は default が `return 1`（VST2 `kPlugCategEffect`）。X-11 で削除した `runtime/vst2plugin/util.go` の未使用版は `PluginCategoryUnknown`（0）を返していた。
-- 影響: 分類できない VST3 / CLAP 内部プラグインが VST2 ホストに Effect として見える。ホストのカテゴリ別 UI や MIDI ポート判定が誤る。
-- 対応案: default を `PluginCategoryUnknown`（0）にする。
 
 #### X-26 `HasEditor` の意味が「controller がある」と「X11 view を作れる」で揺れる（Medium・解決済み）
 

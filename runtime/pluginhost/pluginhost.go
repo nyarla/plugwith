@@ -448,27 +448,30 @@ func fnv32(value string) uint32 {
 
 func vst2Category(kind host.Kind) int32 {
 	switch kind {
+	case host.KindEffect:
+		return int32(vst2.PluginCategoryEffect)
 	case host.KindInstrument:
-		return 2 // VST2 kPlugCategSynth
+		return int32(vst2.PluginCategorySynth)
 	case host.KindAnalysis:
-		return 3
+		return int32(vst2.PluginCategoryAnalysis)
 	case host.KindMastering:
-		return 4
+		return int32(vst2.PluginCategoryMastering)
 	case host.KindSpacializer:
-		return 5
+		return int32(vst2.PluginCategorySpacializer)
 	case host.KindRoomFx:
-		return 6
+		return int32(vst2.PluginCategoryRoomFx)
 	case host.KindSurroundFx:
-		return 7
+		return int32(vst2.PluginCategorySurroundFx)
 	case host.KindRestoration:
-		return 8
+		return int32(vst2.PluginCategoryRestoration)
 	case host.KindOfflineProcess:
-		return 9
+		return int32(vst2.PluginCategoryOfflineProcess)
 	case host.KindShell:
-		return 10
+		return int32(vst2.PluginCategoryShell)
 	case host.KindGenerator:
-		return 11
+		return int32(vst2.PluginCategoryGenerator)
 	default:
-		return 1
+		// An unknown kind must not be published as a VST2 effect (X-25).
+		return int32(vst2.PluginCategoryUnknown)
 	}
 }
