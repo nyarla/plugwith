@@ -450,6 +450,74 @@ PoC のクライアントは接続先・ノード ID・UDP・音声設定のみ�
   フィールド名と不正値をメッセージに含める。不正設定・不正引数でパニック
   しない。
 
+## CLAP `gain` フィクスチャと期待出力（NET-005 で確定）
+
+PoC の受け入れテストで比較するプラグインフィクスチャ、固定入力、初期
+パラメータ、ゴールデン出力、比較方法を `network/fixture` と
+`internal/clapfixture` に固定する。
+
+### フィクスチャのビルド
+
+- 使用するフィクスチャは `lib/clap/testdata/gain.c` のデフォルトビルド
+  （追加の `PWCLAP_*` マクロなし）で、プラグイン形式は `clap`、プラグイン ID は
+  `jp.nyarla.plugwith.gain` とする。
+- 共通ビルダー `internal/clapfixture` が `lib/clap/include` と
+  `lib/clap/testdata` をリポジトリルートから解決し、出力先ディレクトリへ
+  `.clap` 共有ライブラリをビルドする。`CC` 環境変数が未設定なら `cc` を使う。
+- コンパイル引数は既存テストと同じ
+  `-std=c11 -shared -fPIC -O0 -Wall -Wextra -Werror -I <repo>/lib/clap/include`
+  にフィクスチャ固有フラグ、ソース、`-lm` を付ける。Linux ネイティブのみを
+  対象とする。
+- `lib/clap`、`format/clap`、`network/fixture` のテストはこの共通ビルダーを
+  使う。`network/fixture.BuildGainCLAP(dir)` は出力先ディレクトリを受け取り、
+  ビルドした `gain.clap` のパスを返す。
+
+### 固定パラメータと入力波形
+
+| 項目 | 固定値 |
+| --- | --- |
+| サンプルレート | 48000 Hz |
+| チャンネル数 | 2 |
+| `framesPerPacket` / 処理ブロックサイズ | 128 フレーム |
+| 処理ブロック数 | 4 |
+| 合計フレーム数 | 512 フレーム |
+| 初期パラメータ | ID `1`（Gain）= `-6` dB、その他はフィクスチャ既定値 |
+| MIDI / transport / process context | 使用しない |
+
+入力波形は `ramp-pair-v1` と呼び、全 512 フレームについて次の式で生成する。
+チャンネル優先の planar 配置 `Samples[ch*Frames+frame]` とする。
+
+```
+ramp(frame) = float32(frame - 256) / float32(256)
+channel 0   = ramp(frame)
+channel 1   = ramp((frame + 128) mod 512)
+```
+
+分母が 2 の冪なので各入力サンプルは float32 で正確に表現され、同じ入力は
+環境によらず再現できる。`network/fixture.InputSamples()` が全フレーム、
+`InputBlock(block)` / `BlockSamples(samples, block)` が 1 パケット分の
+planar サンプルを返す。
+
+### ゴールデン出力と比較
+
+- 固定入力と初期パラメータに対する期待出力を
+  `network/fixture/testdata/gain_golden.json` にゴールデンデータとして保存する。
+  ファイルには形式・プラグイン ID・波形名・音声パラメータ・初期 Gain・許容誤差と、
+  512 フレーム分の期待サンプル（チャンネル優先 planar、float32）を記録する。
+- `network/fixture.LoadGolden()` はゴールデンを読み込み、メタデータが固定契約と
+  一致すること、サンプル数が `2 * 512` であること、全サンプルが有限であることを
+  検証する。`Golden.Block(block)` は 1 パケット分の期待サンプルを返す。
+- `network/fixture.CompareSamples(actual, want)` が受け入れテスト用の比較関数で、
+  サンプル数を完全一致させ、各サンプルが有限であり
+  `|actual - want| <= 1e-6`（絶対誤差、`network/fixture.Tolerance`）を満たすことを
+  要求する。フレーム数・チャンネル数・順序の不一致と NaN / Inf は許容しない。
+- フィクスチャ出力の再現テストでは、`gain.clap` を 48000 Hz、min/max とも
+  128 フレームで activate し、Gain を `-6` dB に設定して 128 フレームずつ
+  4 ブロック処理した結果をゴールデンと比較する。
+- ゴールデンを再生成する場合は
+  `go test ./network/fixture -run TestGainFixtureMatchesGolden -update` を実行し、
+  実フィクスチャ出力と固定メタデータを `testdata/gain_golden.json` へ書き出す。
+
 ## 状態と遷移
 
 ### セッション（PoC で決定）
@@ -539,12 +607,13 @@ WebSocket トランスポート」参照）。UDP 音声パケットのデフォ
 コーデック仕様は NET-003 で確定済みであり、`Config` で差し替え可能なため
 下表には含まれない（「UDP 音声パケット仕様」参照）。4 プロセスの設定型・
 CLI 引数解析・既定値・検証は NET-004 で確定済みであり、下表には含まれない
-（「PoC 設定と CLI 引数」参照）。
+（「PoC 設定と CLI 引数」参照）。CLAP `gain` フィクスチャのビルド・入力波形・
+初期パラメータ・期待出力と比較方法は NET-005 で確定済みであり、下表には
+含まれない（「CLAP `gain` フィクスチャと期待出力」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
 | プラグイン読み込みの実装境界（`runtime/pluginhost.Hosted` を使うか `format/clap` を直接使うか） | plugwith 開発者 | ワーカー実装前 | ワーカーの API と制御コマンドの境界が定まらない |
-| CLAP `gain` フィクスチャの期待出力を固定する方法（入力波形、初期パラメータ、ゴールデン値） | plugwith 開発者 | 受け入れテスト作成前 | 受け入れ条件の「期待変換結果と一致」を判定できない |
 | ハングしたワーカーをタイムアウトで強制終了する処理を PoC に含めるか | plugwith 開発者 | PoC 実装中 | 最小異常系の範囲は決まっているが、ハング時の扱いが実装者ごとにぶれる |
 | UDP パケットの損失・順序入れ替え時の扱い（破棄・無音補完・エラーなど） | plugwith 開発者 | データプレーン実装前 | loopback 以外での挙動が未定義になる |
 | 実 LAN の 2 マシン間確認の実施者と記録方法 | plugwith 開発者 | loopback の自動テスト成功後 | 任意確認の実施可否は PoC の合否に影響しないが、確認結果が残らない |
@@ -563,4 +632,4 @@ CLI 引数解析・既定値・検証は NET-004 で確定済みであり、下�
 | PoC 以降の各フェーズの受け入れ条件 | plugwith 開発者 | 各フェーズ着手前 | 各フェーズの完了判定ができない |
 
 未確定事項の決定者はすべて plugwith 開発者（または実装担当者）とする。
-PoC の未確定事項のうち 5 件は `docs/network/0000-poc.md` と同一の内容である。
+PoC の未確定事項のうち 4 件は `docs/network/0000-poc.md` と同一の内容である。

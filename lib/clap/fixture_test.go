@@ -2,12 +2,12 @@ package clap
 
 import (
 	"flag"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/nyarla/plugwith/internal/clapfixture"
 )
 
 var (
@@ -59,12 +59,7 @@ func TestMain(m *testing.M) {
 		if testing.Short() || runtime.GOOS != "linux" {
 			return m.Run()
 		}
-		cc := os.Getenv("CC")
-		if cc == "" {
-			cc = "cc"
-		}
-		ccPath, err := exec.LookPath(cc)
-		if err != nil {
+		if _, err := clapfixture.Compiler(); err != nil {
 			fixtureSkip = "C compiler not available: " + err.Error()
 			return m.Run()
 		}
@@ -90,18 +85,12 @@ func TestMain(m *testing.M) {
 				"gain-process-error-after":
 				source = "gain"
 			}
-			args := []string{
-				"-std=c11", "-shared", "-fPIC", "-O0",
-				"-Wall", "-Wextra", "-Werror",
-				"-I", "include",
-				"-o", filepath.Join(dir, fixture.name+".clap"),
-			}
-			args = append(args, fixture.flags...)
-			args = append(args, filepath.Join("testdata", source+".c"))
-			args = append(args, "-lm")
-			cmd := exec.Command(ccPath, args...)
-			if output, buildErr := cmd.CombinedOutput(); buildErr != nil {
-				fixtureErr = fmt.Errorf("build %s: %w\n%s", fixture.name, buildErr, output)
+			if _, err := clapfixture.Build(dir, clapfixture.Spec{
+				Name:   fixture.name,
+				Source: source,
+				Flags:  fixture.flags,
+			}); err != nil {
+				fixtureErr = err
 				return m.Run()
 			}
 		}
