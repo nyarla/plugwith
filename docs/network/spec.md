@@ -377,6 +377,79 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 - `media = 2`（MIDI）のヘッダは形式として予約するが、PoC の音声デコードは
   受理しない。
 
+## PoC 設定と CLI 引数（NET-004 で確定）
+
+中央ノード、実行ノードのスーパーバイザ、ワーカー、クライアントの 4 プロセス
+設定型、既定値、検証、CLI 引数解析は `network/config` に実装し、各
+実行ファイルで共有する。PoC の設定方法は JSON 設定ファイルではなく CLI
+フラグのみとする（Go 標準の `flag.FlagSet` を使い、`-flag value` と
+`-flag=value` を受け付ける）。`ParseCentral` / `ParseExec` / `ParseWorker` /
+`ParseClient` が既定値へフラグを適用し、検証を通った設定だけを返す。
+
+- `-h` / `--help` は `flag.ErrHelp` を返す（終了コードは呼び出し側で扱う）。
+- 未知のフラグや数値として不正なフラグ値は `flag.FlagSet` のエラーになる。
+- 位置引数が残る場合は `ErrUnexpectedArgs` を返す。
+- 解析・検証に失敗した場合はゼロ値の設定とエラーを返し、プロセス起動前に
+  失敗させる。
+
+### 設定型と既定値
+
+| 型 | フィールド | 既定値 | 必須・備考 |
+| --- | --- | --- | --- |
+| `AudioConfig` | `SampleRate` / `Channels` / `FramesPerPacket` | `48000` Hz / `2` ch / `128` frames | 全プロセス共通。PoC の固定音声パラメータ |
+| `UDPConfig` | `BindHost` / `PortMin` / `PortMax` | `127.0.0.1` / ワーカー `20000`–`20099`（クライアントは `20100`–`20199`） | 待ち受けホストと包含ポート範囲 |
+| `CentralConfig` | `ListenAddr`, `Audio` | `127.0.0.1:7070`, 上記音声既定値 | `ListenAddr` は WebSocket 待ち受けアドレス |
+| `ExecConfig` | `CentralURL`, `NodeID`, `WorkerPath`, `PluginPaths`, `UDP`, `Audio` | `ws://127.0.0.1:7070/v1/control`, `exec-1`, `plugwith-net-worker`, なし, ワーカー UDP 範囲, 音声既定値 | `PluginPaths` は 1 つ以上必須 |
+| `WorkerConfig` | `PluginPath`, `UDP`, `Audio` | なし, ワーカー UDP 範囲, 音声既定値 | `PluginPath` は必須 |
+| `ClientConfig` | `CentralURL`, `NodeID`, `UDP`, `Audio` | 上記 URL, `client-1`, クライアント UDP 範囲, 音声既定値 | — |
+
+中央ノードの制御 WebSocket パスは `/v1/control` に固定する。ワーカーと
+クライアントの UDP 既定範囲は loopback の自動テストで衝突しないよう分ける。
+`DefaultAudioConfig` / `DefaultWorkerUDPConfig` / `DefaultClientUDPConfig` と
+各プロセスの `Default*Config` が既定値を提供する。`DefaultExecConfig` は
+プラグイン許可パスが空、`DefaultWorkerConfig` はプラグイン指定が空なので、
+そのままでは `ErrMissingField` で無効になる。
+
+### CLI フラグ
+
+| プロセス | フラグ |
+| --- | --- |
+| 中央ノード | `-listen`, `-sample-rate`, `-channels`, `-frames-per-packet` |
+| 実行ノード | `-central-url`, `-node-id`, `-worker`, `-plugin`（複数回指定可）, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声 3 フラグ |
+| ワーカー | `-plugin`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声 3 フラグ |
+| クライアント | `-central-url`, `-node-id`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声 3 フラグ |
+
+音声 3 フラグは `-sample-rate` / `-channels` / `-frames-per-packet`。
+各フラグの既定値は上表のとおり。`-plugin` は実行ノードでは許可プラグイン
+パスの列挙（指定順を保持）、ワーカーでは読み込む 1 プラグインのパスを表す。
+PoC のクライアントは接続先・ノード ID・UDP・音声設定のみを設定型で扱い、
+プラグイン選択は NET-014 の制御操作で扱う。
+
+### 検証とエラー
+
+- 待ち受けアドレスは `host:port` 形式で、ホストが空でなく、数値ポートが
+  `1`–`65535`、ホストが解決可能（`net.ResolveTCPAddr`）であること。IPv6 は
+  `[::1]:7070` のようにブラケット表記する。
+- `CentralURL` は `ws` / `wss`、ホストと明示的な数値ポート `1`–`65535`、
+  パスが `/v1/control` と完全一致し、解決可能で、ユーザー情報・クエリ・
+  フラグメントを持たないこと。
+- `UDPConfig` はバインドホストが空でなく解決可能（IPv6 はブラケットなしの
+  ホスト値）、`PortMin` / `PortMax` が `1`–`65535` で `PortMin <= PortMax`
+  であること。範囲は単一ポート（min == max）も許可する。
+- `AudioConfig` は `network/audio` のデフォルトコーデック制約（正の
+  サンプルレート・チャンネル数・フレーム数、ペイロードが `MaxPayloadSize`
+  `1168` バイト以下）を満たすこと。
+- 必須文字列（`NodeID`, `WorkerPath`, `PluginPaths` の各要素、`PluginPath`）は
+  空白のみを不可とし、パスは NUL、ID は NUL・改行を含まないこと。
+  プラグイン・ワーカーのパスがファイルシステム上に実在するかは設定検証では
+  確認せず、起動時のプロセス起動・プラグイン読み込みでエラーにする。
+- CLI の数値フラグは `uint64` として解釈してから上限（`uint32` / `uint16`）を
+  検証し、桁あふれで巻き戻さない。
+- 検証エラーは `ErrInvalidConfig` / `ErrMissingField` / `ErrInvalidAddress` /
+  `ErrInvalidPortRange` / `ErrInvalidAudio` / `ErrUnexpectedArgs` をラップし、
+  フィールド名と不正値をメッセージに含める。不正設定・不正引数でパニック
+  しない。
+
 ## 状態と遷移
 
 ### セッション（PoC で決定）
@@ -464,12 +537,13 @@ PoC 後の実行環境（Wine prefix、複数中央ノード、IPC 共有グル�
 NET-002 で確定済みであり、同じく下表には含まれない（「制御プレーン
 WebSocket トランスポート」参照）。UDP 音声パケットのデフォルトパラメータと
 コーデック仕様は NET-003 で確定済みであり、`Config` で差し替え可能なため
-下表には含まれない（「UDP 音声パケット仕様」参照）。
+下表には含まれない（「UDP 音声パケット仕様」参照）。4 プロセスの設定型・
+CLI 引数解析・既定値・検証は NET-004 で確定済みであり、下表には含まれない
+（「PoC 設定と CLI 引数」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
 | プラグイン読み込みの実装境界（`runtime/pluginhost.Hosted` を使うか `format/clap` を直接使うか） | plugwith 開発者 | ワーカー実装前 | ワーカーの API と制御コマンドの境界が定まらない |
-| 実行ノード・中央ノード・クライアントへの設定の渡し方（CLI フラグ / JSON 設定ファイル）と既定ポート | plugwith 開発者 | プロセス起動の実装前 | 起動手順と自動テストのセットアップが定まらない |
 | CLAP `gain` フィクスチャの期待出力を固定する方法（入力波形、初期パラメータ、ゴールデン値） | plugwith 開発者 | 受け入れテスト作成前 | 受け入れ条件の「期待変換結果と一致」を判定できない |
 | ハングしたワーカーをタイムアウトで強制終了する処理を PoC に含めるか | plugwith 開発者 | PoC 実装中 | 最小異常系の範囲は決まっているが、ハング時の扱いが実装者ごとにぶれる |
 | UDP パケットの損失・順序入れ替え時の扱い（破棄・無音補完・エラーなど） | plugwith 開発者 | データプレーン実装前 | loopback 以外での挙動が未定義になる |
@@ -489,4 +563,4 @@ WebSocket トランスポート」参照）。UDP 音声パケットのデフォ
 | PoC 以降の各フェーズの受け入れ条件 | plugwith 開発者 | 各フェーズ着手前 | 各フェーズの完了判定ができない |
 
 未確定事項の決定者はすべて plugwith 開発者（または実装担当者）とする。
-PoC の未確定事項のうち 6 件は `docs/network/0000-poc.md` と同一の内容である。
+PoC の未確定事項のうち 5 件は `docs/network/0000-poc.md` と同一の内容である。
