@@ -535,8 +535,10 @@ planar サンプルを返す。
 `networkworker`）に、ローカル制御 IPC のフレーミング・メッセージ型・
 スーパーバイザ側のプロセス管理は `network/worker` に実装する。
 `cmd/plugwith-net-worker` は `cmd/plugwith` と同様に `Main(os.Args[1:])`
-を呼び出して終了コードを返す。NET-006 時点のワーカーはプラグインをまだ
-ロードせず、設定検証・起動完了通知・制御コマンド処理・終了処理のみを行う。
+を呼び出して終了コードを返す。NET-006 では設定検証・起動完了通知・制御
+コマンド処理・終了処理の土台を実装し、NET-007 でローカル IPC の
+`instance.create` / `instance.destroy` とプラグインの読み込み・音声処理を
+追加した。
 
 ### フレーミングとエンベロープ
 
@@ -573,10 +575,13 @@ planar サンプルを返す。
 | `ready` | ワーカー → スーパーバイザの起動完了通知 | `{"pid": <正の PID>}` |
 | `ping` | スーパーバイザ → ワーカーの疎通確認要求 | payload `{}`、成功結果 `{"pid": <正の PID>}` |
 | `shutdown` | スーパーバイザ → ワーカーの終了要求 | payload `{"reason": "..."}`（省略可）、成功結果 `{"state": "stopped"}` |
+| `instance.create` | スーパーバイザ → ワーカーのプラグイン読み込み要求 | payload `{}`、成功結果 `{"name": "...", "inputs": <n>, "outputs": <n>, "sampleRate": <Hz>, "framesPerPacket": <n>, "state": "created"}` |
+| `instance.destroy` | スーパーバイザ → ワーカーのプラグイン破棄要求 | payload `{}`、成功結果 `{"state": "stopped"}` |
 | `error` | ワーカー → スーパーバイザのエラー応答・通知 | `error: {"code", "message"}` |
 
-`ready` はスーパーバイザからの要求としては受理せず、`ping` / `shutdown` は
-ワーカーからのイベント・要求としては受理しない。`error` 応答の `replyTo` は
+`ready` はスーパーバイザからの要求としては受理せず、`ping` / `shutdown` /
+`instance.create` / `instance.destroy` はワーカーからのイベント・要求としては
+受理しない。`error` 応答の `replyTo` は
 要求 ID、不正フレームなど要求 ID を復元できない場合は省略する。ワーカーが
 生成するメッセージ ID は既定で `worker-<連番>`（`networkworker.Options.IDPrefix`
 で接頭辞を変更可能）、スーパーバイザ側の要求 ID は既定で `req-<連番>`
@@ -615,6 +620,69 @@ planar サンプルを返す。
   起動失敗後の回収は `ProcessOptions.AbortTimeout`（未指定は `ShutdownTimeout`）で
   制限する。`StartTimeout` / `RequestTimeout` / `ShutdownTimeout` /
   `AbortTimeout` は既定 5 秒。
+
+## ワーカーでの CLAP プラグイン読み込みと音声処理（NET-007 で確定）
+
+ワーカーは設定されたプラグインを `runtime/network-worker`（パッケージ名
+`networkworker`）の `PluginInstance` で扱う。読み込み・activate・終了は
+ローカル IPC の `instance.create` / `instance.destroy`、ワーカー終了
+（`shutdown` または stdin EOF）に連動する。`ready` 通知の時点ではプラグインを
+まだロードせず、設定検証と制御ループの起動だけを行う。
+
+### 読み込み境界
+
+- ワーカーは `runtime/pluginhost.Hosted` と `pluginhost.Open` を使い、
+  `format/clap` や `lib/clap` を直接呼ばない。形式別の読み込み実装を
+  ワーカー側へ増やさず、既存の `Hosted` 抽象（VST2 / VST3 / CLAP 共通）に
+  読み込み・パラメータ・activate・処理・Close を委譲する。PoC の最初の
+  対象は `runtime/pluginhost.Open` が `.clap` として開く CLAP `gain`
+  フィクスチャである。
+- Open / Describe / Resume（activate）/ Close は `runtime/pluginhost` の
+  プロセス共有固定メインスレッド（`runtime.LockOSThread` した専用 goroutine）
+  で実行される。SetParamValue はメインスレッドで待たず、CLAP では
+  オーディオ安全キューへ積まれて次の `ProcessFloat` 呼び出し時に
+  `CLAP_EVENT_PARAM_VALUE` として適用される。オーディオ処理 `ProcessFloat`
+  は呼び出し元のオーディオスレッドで実行し、メインスレッドへディスパッチして
+  待たない。プラグインのタイマー・`on_main_thread` などの定期処理は
+  `pluginhost` のメインスレッドサービスが行う。
+- `pluginhost.Open` には `WorkerConfig.Audio` のサンプルレートと
+  `framesPerPacket` をブロックサイズ / 最大ブロックサイズとして渡す。
+  `Hosted.Resume` が固定メインスレッド上で activate し、成功後は
+  `framesPerPacket` 以下の float32 ブロックを処理できる。モジュールは
+  `KeepLoaded` せず、`Close` で deactivate・destroy・CLAP entry の deinit と
+  dlclose まで行う。
+
+### インスタンス生成と音声処理
+
+- `instance.create` は設定済みの `WorkerConfig.PluginPath` を読み込み、
+  プラグインの入力・出力チャンネル数が `WorkerConfig.Audio.Channels` と
+  一致することを確認する。不一致はインスタンス作成エラーとする。
+- PoC の初期パラメータとして、パラメータ ID `1`（`gain` フィクスチャの
+  Gain）を探し、`-20`〜`+20` dB の範囲を正規化した値
+  `(-6 - (-20)) / (20 - (-20)) = 0.35` に設定してから activate する。
+  パラメータが存在しない場合もインスタンス作成エラーとする。
+- インスタンス生成に成功すると、ローカル IPC の成功結果としてプラグイン名、
+  入力・出力チャンネル数、サンプルレート、`framesPerPacket`、状態
+  `created` を返す。存在しないパス・不正なプラグイン・init / activate 失敗・
+  チャンネル不一致・Gain パラメータ欠落は `plugin_load_failed` エラー応答に
+  変換し、途中まで開いたプラグインを Close してモジュールを解放する。
+  ワーカーは終了せず制御ループを継続し、後続の `ping` や `shutdown` を
+  処理できる。同じワーカーで既にインスタンスがある状態の
+  `instance.create` は `invalid_message` とする。
+- `PluginInstance.ProcessFloat(frames, inputs, outputs)` は float32 planar
+  （チャンネル優先）の入出力スライスを受け取り、`frames > 0`、入出力とも
+  設定チャンネル数ちょうど、各チャンネルが必要フレーム数以上であることを
+  検証して `Hosted.ProcessFloat` に渡す。MIDI イベントは PoC では渡さない。
+  処理はオーディオスレッド上で行われ、失敗時はエラーを返す。呼び出し側が
+  事前に確保したバッファを再利用でき、処理経路で追加のバッファ割り当てを
+  行わない。
+- `instance.destroy`、`shutdown`、stdin EOF のいずれでもアクティブな
+  インスタンスを `Hosted.Close` で閉じ、モジュールと関連リソースを解放する。
+  `instance.destroy` は破棄後の状態 `stopped` を返し、インスタンスが無い
+  状態での `instance.destroy` は `unknown_instance` を返す。`shutdown` は
+  先にインスタンスを閉じてから成功応答を書いて終了する。Close に失敗した
+  場合は `plugin_load_failed` のエラー応答を返し、`shutdown` では終了コード
+  1 で終了する。
 
 ## 状態と遷移
 
@@ -680,7 +748,7 @@ PoC 後の実行環境（Wine prefix、複数中央ノード、IPC 共有グル�
 
 | 状況 | 期待される振る舞い | 通知先 |
 | --- | --- | --- |
-| プラグインのロード失敗 | インスタンス作成をエラーとして返し、起動済みのワーカーを終了する | 中央ノード経由でクライアント、実行ノードのログ |
+| プラグインのロード失敗 | ワーカーはエラーを返して制御ループを継続し、起動済みのワーカーを終了するのは実行ノード（NET-010）。インスタンス作成はエラーとしてクライアントへ返す | 中央ノード経由でクライアント、実行ノードのログ |
 | ワーカーの起動失敗 | インスタンス作成をエラーとして返し、残ったプロセスを後始末する | 中央ノード経由でクライアント、実行ノードのログ |
 | ワーカーのクラッシュ | 実行ノードが終了を検知し、依存するセッション・ストリームを失敗させる。ワーカーを自動再起動しない | 中央ノード経由でクライアント、実行ノードのログ |
 | セッション終了・クライアント終了 | ストリームを閉じ、インスタンスを破棄し、ワーカーを終了する。ソケットとプロセスを残さない | 実行ノード、中央ノードのログ |
@@ -710,10 +778,12 @@ CLI 引数解析・既定値・検証は NET-004 で確定済みであり、下�
 含まれない（「CLAP `gain` フィクスチャと期待出力」参照）。ワーカーのローカル
 制御 IPC のフレーミング・メッセージ型・ライフサイクルは NET-006 で確定済みで
 あり、下表には含まれない（「ワーカープロセスとローカル制御 IPC」参照）。
+ワーカーのプラグイン読み込み境界（`runtime/pluginhost.Hosted`）と音声処理・
+インスタンスライフサイクルは NET-007 で確定済みであり、下表には含まれない
+（「ワーカーでの CLAP プラグイン読み込みと音声処理」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
-| プラグイン読み込みの実装境界（`runtime/pluginhost.Hosted` を使うか `format/clap` を直接使うか） | plugwith 開発者 | ワーカー実装前 | ワーカーの API と制御コマンドの境界が定まらない |
 | ハングしたワーカーをタイムアウトで強制終了する処理を PoC に含めるか | plugwith 開発者 | PoC 実装中 | 最小異常系の範囲は決まっているが、ハング時の扱いが実装者ごとにぶれる |
 | UDP パケットの損失・順序入れ替え時の扱い（破棄・無音補完・エラーなど） | plugwith 開発者 | データプレーン実装前 | loopback 以外での挙動が未定義になる |
 | 実 LAN の 2 マシン間確認の実施者と記録方法 | plugwith 開発者 | loopback の自動テスト成功後 | 任意確認の実施可否は PoC の合否に影響しないが、確認結果が残らない |
@@ -732,4 +802,4 @@ CLI 引数解析・既定値・検証は NET-004 で確定済みであり、下�
 | PoC 以降の各フェーズの受け入れ条件 | plugwith 開発者 | 各フェーズ着手前 | 各フェーズの完了判定ができない |
 
 未確定事項の決定者はすべて plugwith 開発者（または実装担当者）とする。
-PoC の未確定事項のうち 4 件は `docs/network/0000-poc.md` と同一の内容である。
+PoC の未確定事項のうち 3 件は `docs/network/0000-poc.md` と同一の内容である。

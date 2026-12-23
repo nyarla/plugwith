@@ -18,23 +18,32 @@ const (
 
 	// ShutdownStateStopped is the result state reported for a clean shutdown.
 	ShutdownStateStopped = "stopped"
+
+	// InstanceStateCreated is the state of a newly created plugin instance.
+	InstanceStateCreated = "created"
+	// InstanceStateStopped is the state of a destroyed plugin instance.
+	InstanceStateStopped = "stopped"
 )
 
 // MessageType identifies a local worker IPC message.
 type MessageType string
 
 const (
-	TypeReady    MessageType = "ready"
-	TypePing     MessageType = "ping"
-	TypeShutdown MessageType = "shutdown"
-	TypeError    MessageType = "error"
+	TypeReady           MessageType = "ready"
+	TypePing            MessageType = "ping"
+	TypeShutdown        MessageType = "shutdown"
+	TypeInstanceCreate  MessageType = "instance.create"
+	TypeInstanceDestroy MessageType = "instance.destroy"
+	TypeError           MessageType = "error"
 )
 
 var knownMessageTypes = map[MessageType]struct{}{
-	TypeReady:    {},
-	TypePing:     {},
-	TypeShutdown: {},
-	TypeError:    {},
+	TypeReady:           {},
+	TypePing:            {},
+	TypeShutdown:        {},
+	TypeInstanceCreate:  {},
+	TypeInstanceDestroy: {},
+	TypeError:           {},
 }
 
 // Valid reports whether t is a known local worker IPC message type.
@@ -118,6 +127,70 @@ func (r *ShutdownResult) validate() *proto.Error {
 	}
 	if r.State != ShutdownStateStopped {
 		return invalid("shutdown result state must be %q", ShutdownStateStopped)
+	}
+	return nil
+}
+
+// InstanceCreate is the request payload that loads the configured plugin.
+type InstanceCreate struct{}
+
+func (c *InstanceCreate) validate() *proto.Error {
+	if c == nil {
+		return invalid("instance.create payload is required")
+	}
+	return nil
+}
+
+// InstanceInfo is the successful instance.create result.
+type InstanceInfo struct {
+	Name            string `json:"name"`
+	Inputs          int    `json:"inputs"`
+	Outputs         int    `json:"outputs"`
+	SampleRate      uint32 `json:"sampleRate"`
+	FramesPerPacket uint16 `json:"framesPerPacket"`
+	State           string `json:"state"`
+}
+
+func (i *InstanceInfo) validate() *proto.Error {
+	if i == nil {
+		return invalid("instance.create result is required")
+	}
+	if i.Inputs < 0 || i.Outputs < 0 {
+		return invalid("instance.create result channel counts must not be negative")
+	}
+	if i.SampleRate == 0 {
+		return invalid("instance.create result sampleRate must be positive")
+	}
+	if i.FramesPerPacket == 0 {
+		return invalid("instance.create result framesPerPacket must be positive")
+	}
+	if i.State != InstanceStateCreated {
+		return invalid("instance.create result state must be %q", InstanceStateCreated)
+	}
+	return nil
+}
+
+// InstanceDestroy is the request payload that destroys the active instance.
+type InstanceDestroy struct{}
+
+func (d *InstanceDestroy) validate() *proto.Error {
+	if d == nil {
+		return invalid("instance.destroy payload is required")
+	}
+	return nil
+}
+
+// InstanceDestroyed is the successful instance.destroy result.
+type InstanceDestroyed struct {
+	State string `json:"state"`
+}
+
+func (d *InstanceDestroyed) validate() *proto.Error {
+	if d == nil {
+		return invalid("instance.destroy result is required")
+	}
+	if d.State != InstanceStateStopped {
+		return invalid("instance.destroy result state must be %q", InstanceStateStopped)
 	}
 	return nil
 }
@@ -349,6 +422,10 @@ func decodePayload(typ MessageType, raw json.RawMessage) (any, *proto.Error) {
 		dst = &Ping{}
 	case TypeShutdown:
 		dst = &Shutdown{}
+	case TypeInstanceCreate:
+		dst = &InstanceCreate{}
+	case TypeInstanceDestroy:
+		dst = &InstanceDestroy{}
 	default:
 		return nil, invalid("message type %q does not accept a payload", typ)
 	}
@@ -368,6 +445,10 @@ func decodeResult(typ MessageType, raw json.RawMessage) (any, *proto.Error) {
 		dst = &PingResult{}
 	case TypeShutdown:
 		dst = &ShutdownResult{}
+	case TypeInstanceCreate:
+		dst = &InstanceInfo{}
+	case TypeInstanceDestroy:
+		dst = &InstanceDestroyed{}
 	default:
 		return nil, invalid("message type %q does not support a success result", typ)
 	}
@@ -534,6 +615,24 @@ func validatePayload(typ MessageType, payload any) *proto.Error {
 		default:
 			return invalid("shutdown payload has unexpected type %T", payload)
 		}
+	case TypeInstanceCreate:
+		switch p := payload.(type) {
+		case *InstanceCreate:
+			return p.validate()
+		case InstanceCreate:
+			return p.validate()
+		default:
+			return invalid("instance.create payload has unexpected type %T", payload)
+		}
+	case TypeInstanceDestroy:
+		switch p := payload.(type) {
+		case *InstanceDestroy:
+			return p.validate()
+		case InstanceDestroy:
+			return p.validate()
+		default:
+			return invalid("instance.destroy payload has unexpected type %T", payload)
+		}
 	default:
 		return invalid("message type %q does not accept a payload", typ)
 	}
@@ -558,6 +657,24 @@ func validateResult(typ MessageType, result any) *proto.Error {
 			return r.validate()
 		default:
 			return invalid("shutdown result has unexpected type %T", result)
+		}
+	case TypeInstanceCreate:
+		switch r := result.(type) {
+		case *InstanceInfo:
+			return r.validate()
+		case InstanceInfo:
+			return r.validate()
+		default:
+			return invalid("instance.create result has unexpected type %T", result)
+		}
+	case TypeInstanceDestroy:
+		switch r := result.(type) {
+		case *InstanceDestroyed:
+			return r.validate()
+		case InstanceDestroyed:
+			return r.validate()
+		default:
+			return invalid("instance.destroy result has unexpected type %T", result)
 		}
 	default:
 		return invalid("message type %q does not support a success result", typ)
