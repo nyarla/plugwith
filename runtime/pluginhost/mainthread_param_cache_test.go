@@ -12,13 +12,14 @@ import (
 type cacheTestHosted struct {
 	nullHosted
 
-	mu        sync.Mutex
-	infos     []ParamInfo
-	values    []float32
-	changes   []ParamChange
-	numCalls  int
-	infoCalls int
-	valCalls  int
+	mu           sync.Mutex
+	infos        []ParamInfo
+	values       []float32
+	changes      []ParamChange
+	numCalls     int
+	infoCalls    int
+	valCalls     int
+	mutateOnIdle bool
 }
 
 func newCacheTestHosted() *cacheTestHosted {
@@ -97,6 +98,9 @@ func (h *cacheTestHosted) SetState([]byte) error {
 func (h *cacheTestHosted) EditorIdle() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !h.mutateOnIdle {
+		return
+	}
 	for index := range h.values {
 		h.values[index] = 0.9
 	}
@@ -228,7 +232,12 @@ func TestMainThreadHostedRefreshesCachedParameterValues(t *testing.T) {
 		t.Errorf("ParamValue after SetState = %v, want 0.1", got)
 	}
 
-	// Editor idle picks up changes made through the inner editor.
+	// Editor idle picks up changes made through the inner editor. Enable the
+	// mutation only for this explicit call so the periodic main-thread service
+	// does not overwrite values in the other cache tests.
+	inner.mu.Lock()
+	inner.mutateOnIdle = true
+	inner.mu.Unlock()
 	if err := host.Resume(); err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
