@@ -563,24 +563,30 @@ func (a *clapHosted) Resume() error {
 
 func (a *clapHosted) Suspend() {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.inst == nil || !a.active {
-		a.mu.Unlock()
 		return
 	}
-	// Give the outer host's audio thread the first chance to deliver
-	// stop_processing. CLAP requires that call on the audio thread, and the
-	// audio callback can only observe the request while a.mu is released.
-	wait := a.requestAudioStopLocked()
-	a.mu.Unlock()
-	if wait {
-		a.waitAudioStop(clapAudioStopTimeout)
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.stopProcessingLocked()
+	a.stopAudioLocked()
 	a.inst.Deactivate()
 	a.refreshAfterDeactivateLocked()
 	a.active = false
+}
+
+// stopAudioLocked gives the outer host's audio thread the first chance to
+// deliver stop_processing before a main-thread deactivation. CLAP requires
+// that call on the audio thread, and a process callback can only observe the
+// request while a.mu is released. When no callback arrives before the
+// timeout, stop_processing runs on a dedicated audio-thread-marked OS thread.
+// The caller must hold a.mu; it is still held on return.
+func (a *clapHosted) stopAudioLocked() {
+	wait := a.requestAudioStopLocked()
+	if wait {
+		a.mu.Unlock()
+		a.waitAudioStop(clapAudioStopTimeout)
+		a.mu.Lock()
+	}
+	a.stopProcessingLocked()
 	a.suspended = false
 	a.stop.Cancel()
 }
@@ -637,7 +643,7 @@ func (a *clapHosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 	if !a.active {
 		return
 	}
-	a.stopProcessingLocked()
+	a.stopAudioLocked()
 	a.inst.Deactivate()
 	a.refreshAfterDeactivateLocked()
 	a.active = false
