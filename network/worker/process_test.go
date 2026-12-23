@@ -481,3 +481,41 @@ func TestRawIPCInvalidMessagesAndShutdown(t *testing.T) {
 		t.Fatal("worker did not exit after shutdown")
 	}
 }
+
+func TestProcessCustomStderrCaptureBytes(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "long-stderr.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'prefix-0123456789-tail' >&2\nexit 3\n"), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	_, err := StartProcess(context.Background(), ProcessOptions{
+		Executable:         script,
+		Config:             processTestConfig(t),
+		StderrCaptureBytes: 8,
+	})
+	if err == nil || !errors.Is(err, ErrProcessExited) {
+		t.Fatalf("StartProcess error = %v, want ErrProcessExited", err)
+	}
+	if !strings.Contains(err.Error(), "89-tail") || strings.Contains(err.Error(), "prefix") {
+		t.Fatalf("error did not keep only the configured stderr tail: %v", err)
+	}
+}
+
+func TestProcessRequestIDPrefix(t *testing.T) {
+	bin := builtWorkerBinary(t)
+	p, err := StartProcess(context.Background(), ProcessOptions{
+		Executable:      bin,
+		Config:          processTestConfig(t),
+		RequestIDPrefix: "custom-",
+	})
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	defer p.Close()
+	msg, err := p.Request(context.Background(), TypePing, &Ping{})
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	if !strings.HasPrefix(msg.ReplyTo, "custom-") {
+		t.Fatalf("ReplyTo = %q, want custom- prefix", msg.ReplyTo)
+	}
+}

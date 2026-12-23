@@ -115,8 +115,8 @@ func createPlugin(audioMaster uintptr) unsafe.Pointer {
 		master:     audioMaster,
 		logger:     logger,
 		debug:      debug,
-		sampleRate: 44100,
-		blockSize:  512,
+		sampleRate: pluginhost.DefaultSampleRate,
+		blockSize:  pluginhost.DefaultBlockSize,
 		rect:       C.calloc(1, C.size_t(unsafe.Sizeof(vst2.EditorRectangle{}))),
 	}
 	if p.rect == nil {

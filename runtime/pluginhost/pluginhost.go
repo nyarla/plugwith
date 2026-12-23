@@ -248,13 +248,24 @@ type Callbacks struct {
 	ForwardHost func(op vst2.HostOpcode, index int32, value int64, ptr unsafe.Pointer, opt float32) (int64, bool)
 }
 
+// Default values used by OpenOptions when a field is zero.
+const (
+	DefaultSampleRate     = 44100
+	DefaultBlockSize      = 512
+	DefaultMaxBlockFrames = 8192
+)
+
 // OpenOptions controls how an inner plugin is opened.
 type OpenOptions struct {
 	SampleRate float64
 	BlockSize  int
-	Debug      func(string)
-	Logger     *log.Logger
-	Callbacks  Callbacks
+	// MaxBlockFrames is the largest block size the inner CLAP or VST3 plugin
+	// is activated for. Larger process blocks are split by the adapter.
+	// Zero uses DefaultMaxBlockFrames. It does not affect inner VST2 plugins.
+	MaxBlockFrames int
+	Debug          func(string)
+	Logger         *log.Logger
+	Callbacks      Callbacks
 	// KeepLoaded asks the inner format to leave its shared library or module
 	// mapped after Close. The meaning is the same for VST2, VST3 and CLAP
 	// (X-22). VST2 skips dlclose, CLAP skips clap_entry.deinit and dlclose,
@@ -262,6 +273,19 @@ type OpenOptions struct {
 	// mapped because ModuleExit and dlclose can crash plugins with live
 	// helper threads; KeepLoaded is therefore already true for VST3.
 	KeepLoaded bool
+}
+
+func (o OpenOptions) withDefaults() OpenOptions {
+	if o.SampleRate <= 0 {
+		o.SampleRate = DefaultSampleRate
+	}
+	if o.BlockSize <= 0 {
+		o.BlockSize = DefaultBlockSize
+	}
+	if o.MaxBlockFrames <= 0 {
+		o.MaxBlockFrames = DefaultMaxBlockFrames
+	}
+	return o
 }
 
 // Config selects the plugin hosted by the wrapper. It is shared with the

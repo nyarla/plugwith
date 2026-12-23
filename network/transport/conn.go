@@ -20,6 +20,9 @@ const (
 	// DefaultPath is the control-plane WebSocket endpoint path.
 	DefaultPath = "/v1/control"
 
+	// DefaultIDPrefix is the default prefix for generated message IDs.
+	DefaultIDPrefix = "msg-"
+
 	// DefaultMaxMessageBytes is the default maximum size of one control
 	// message frame.
 	DefaultMaxMessageBytes int64 = 8 << 20
@@ -90,7 +93,7 @@ func newConn(ws *websocket.Conn, cfg connConfig) *Conn {
 		cfg.writeTimeout = DefaultWriteTimeout
 	}
 	if cfg.idPrefix == "" {
-		cfg.idPrefix = "msg-"
+		cfg.idPrefix = DefaultIDPrefix
 	}
 	ws.SetReadLimit(cfg.maxMessageBytes)
 

@@ -12,7 +12,7 @@ import (
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
-const clapMaxBlock = 8192
+const clapMaxBlock = DefaultMaxBlockFrames
 
 // clapAudioStopTimeout bounds how long Suspend waits for the outer host's
 // audio thread to run stop_processing. The plugin gets that long to observe
@@ -31,6 +31,7 @@ type clapHosted struct {
 	mu          sync.Mutex
 	sampleRate  float64
 	blockSize   int
+	maxBlock    int
 	active      bool
 	width       int
 	height      int
@@ -94,14 +95,15 @@ func openCLAPHosted(path, pluginID string, opts OpenOptions) (Hosted, error) {
 
 // newCLAPHosted opens the plugin. It must run on a pinned OS thread.
 func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error) {
+	opts = opts.withDefaults()
 	logger := opts.Logger
 	if logger == nil {
 		logger = log.Default()
 	}
 	openOpts := clap.OpenOptions{
 		PluginID:         pluginID,
-		SampleRate:       44100,
-		MaxFrames:        clapMaxBlock,
+		SampleRate:       opts.SampleRate,
+		MaxFrames:        uint32(opts.MaxBlockFrames),
 		KeepModuleLoaded: opts.KeepLoaded,
 	}
 	if opts.Debug != nil {
@@ -117,8 +119,9 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 		logger:     logger,
 		debug:      opts.Debug != nil,
 		embed:      newEditorEmbedder("CLAP editor", logger, opts.Debug != nil),
-		sampleRate: 44100,
-		blockSize:  512,
+		sampleRate: opts.SampleRate,
+		blockSize:  opts.BlockSize,
+		maxBlock:   opts.MaxBlockFrames,
 		width:      320,
 		height:     240,
 	}
@@ -676,8 +679,12 @@ func (a *clapHosted) refreshAfterDeactivateLocked() {
 
 func (a *clapHosted) activateLocked() error {
 	maxFrames := a.blockSize
-	if maxFrames < clapMaxBlock {
-		maxFrames = clapMaxBlock
+	maxBlock := a.maxBlock
+	if maxBlock <= 0 {
+		maxBlock = clapMaxBlock
+	}
+	if maxFrames < maxBlock {
+		maxFrames = maxBlock
 	}
 	if err := a.inst.Activate(a.sampleRate, 1, uint32(maxFrames)); err != nil {
 		return err

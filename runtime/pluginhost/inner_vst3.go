@@ -12,7 +12,7 @@ import (
 	"github.com/nyarla/plugwith/lib/vst2"
 )
 
-const vst3MaxBlock = 8192
+const vst3MaxBlock = DefaultMaxBlockFrames
 
 // allVST3RestartFlags is every restartComponent flag the adapter knows. Bits
 // outside the mask are logged so a new SDK flag is not silently dropped.
@@ -40,6 +40,7 @@ type vst3Hosted struct {
 	mu         sync.Mutex
 	sampleRate float64
 	blockSize  int
+	maxBlock   int
 	active     bool
 	doubleMode bool
 	frames     int
@@ -93,6 +94,7 @@ func openVST3Hosted(path, pluginID string, opts OpenOptions) (Hosted, error) {
 
 // newVST3Hosted opens the plugin. It must run on a pinned OS thread.
 func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error) {
+	opts = opts.withDefaults()
 	logger := opts.Logger
 	if logger == nil {
 		logger = log.Default()
@@ -120,8 +122,9 @@ func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error)
 		logger:     logger,
 		debug:      opts.Debug != nil,
 		embed:      newEditorEmbedder("VST3 editor", logger, opts.Debug != nil),
-		sampleRate: 44100,
-		blockSize:  512,
+		sampleRate: opts.SampleRate,
+		blockSize:  opts.BlockSize,
+		maxBlock:   opts.MaxBlockFrames,
 		doubleMode: !inst.SupportsFloat() && inst.SupportsDouble(),
 	}
 	a.width, a.height = 320, 240
@@ -605,11 +608,15 @@ func (a *vst3Hosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 
 func (a *vst3Hosted) activateLocked() error {
 	maxFrames := a.blockSize
-	if maxFrames < vst3MaxBlock {
-		maxFrames = vst3MaxBlock
+	maxBlock := a.maxBlock
+	if maxBlock <= 0 {
+		maxBlock = vst3MaxBlock
+	}
+	if maxFrames < maxBlock {
+		maxFrames = maxBlock
 	}
 	if maxFrames <= 0 {
-		maxFrames = vst3MaxBlock
+		maxFrames = maxBlock
 	}
 	a.frames = maxFrames
 	if err := a.inst.Activate(a.sampleRate, maxFrames, a.doubleMode); err != nil {

@@ -11,6 +11,9 @@ type audioFlags struct {
 	sampleRate      uint64
 	channels        uint64
 	framesPerPacket uint64
+	maxPacketSize   uint64
+	version         uint64
+	magic           string
 }
 
 func registerAudioFlags(fs *flag.FlagSet, defaults AudioConfig) *audioFlags {
@@ -22,6 +25,13 @@ func registerAudioFlags(fs *flag.FlagSet, defaults AudioConfig) *audioFlags {
 	fs.Uint64Var(&f.sampleRate, "sample-rate", f.sampleRate, "audio sample rate in Hz")
 	fs.Uint64Var(&f.channels, "channels", f.channels, "audio channel count")
 	fs.Uint64Var(&f.framesPerPacket, "frames-per-packet", f.framesPerPacket, "audio frames per UDP packet")
+	var defaultMaxPacketSize uint64
+	if defaults.MaxPacketSize > 0 {
+		defaultMaxPacketSize = uint64(defaults.MaxPacketSize)
+	}
+	fs.Uint64Var(&f.maxPacketSize, "max-packet-size", defaultMaxPacketSize, "maximum UDP audio packet size in bytes (0 uses the codec default)")
+	fs.Uint64Var(&f.version, "packet-version", uint64(defaults.Version), "UDP audio packet format version (0 uses the codec default)")
+	fs.StringVar(&f.magic, "magic", defaults.Magic, "UDP audio packet magic (empty uses the codec default)")
 	return f
 }
 
@@ -35,11 +45,24 @@ func (f *audioFlags) config() (AudioConfig, error) {
 	if f.framesPerPacket > maxUint16 {
 		return AudioConfig{}, fmt.Errorf("%w: frames-per-packet %d exceeds %d", ErrInvalidAudio, f.framesPerPacket, maxUint16)
 	}
+	if f.maxPacketSize > uint64(maxInt()) {
+		return AudioConfig{}, fmt.Errorf("%w: max-packet-size %d exceeds %d", ErrInvalidAudio, f.maxPacketSize, maxInt())
+	}
+	if f.version > 0xff {
+		return AudioConfig{}, fmt.Errorf("%w: packet-version %d exceeds 255", ErrInvalidAudio, f.version)
+	}
 	return AudioConfig{
 		SampleRate:      uint32(f.sampleRate),
 		Channels:        uint16(f.channels),
 		FramesPerPacket: uint16(f.framesPerPacket),
+		MaxPacketSize:   int(f.maxPacketSize),
+		Version:         uint8(f.version),
+		Magic:           f.magic,
 	}, nil
+}
+
+func maxInt() int {
+	return int(^uint(0) >> 1)
 }
 
 type udpFlags struct {
@@ -171,6 +194,8 @@ func ParseWorker(args []string, output io.Writer) (WorkerConfig, error) {
 	cfg := DefaultWorkerConfig()
 	fs := newFlagSet("plugwith-net-worker", output)
 	fs.StringVar(&cfg.PluginPath, "plugin", cfg.PluginPath, "plugin path to load")
+	var maxFrameBytes uint64
+	fs.Uint64Var(&maxFrameBytes, "max-frame-bytes", 0, "maximum local IPC frame bytes (0 uses the default)")
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
@@ -179,6 +204,10 @@ func ParseWorker(args []string, output io.Writer) (WorkerConfig, error) {
 	if err := checkPositionalArgs(fs); err != nil {
 		return WorkerConfig{}, err
 	}
+	if maxFrameBytes > uint64(maxInt()) {
+		return WorkerConfig{}, fmt.Errorf("%w: max-frame-bytes %d exceeds %d", ErrInvalidConfig, maxFrameBytes, maxInt())
+	}
+	cfg.MaxFrameBytes = int(maxFrameBytes)
 	udpCfg, err := udp.config()
 	if err != nil {
 		return WorkerConfig{}, err

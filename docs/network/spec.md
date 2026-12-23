@@ -229,7 +229,10 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 ### 接続とフレーム
 
 - エンドポイントは `ws://<host>:<port>/v1/control`（PoC は平文 `ws://`）。
-  サーバは `/v1/control` 以外のパスを 404 で拒否する。
+  サーバは `/v1/control` 以外のパスを 404 で拒否する。`ServerOptions.Path`
+  で受理パスを差し替えられ、空のときは `DefaultPath`（`/v1/control`）を使う。
+- 生成するメッセージ ID の既定接頭辞は `DefaultIDPrefix`（`msg-`）。
+  `ClientOptions.IDPrefix` / `ServerOptions.IDPrefix` で差し替えられる。
 - 制御メッセージは JSON の text frame のみを送受信する。binary frame は
   無効メッセージとして扱う。
 - 1 メッセージの受信上限は既定 8 MiB（`DefaultMaxMessageBytes`）。
@@ -396,15 +399,17 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 
 | 型 | フィールド | 既定値 | 必須・備考 |
 | --- | --- | --- | --- |
-| `AudioConfig` | `SampleRate` / `Channels` / `FramesPerPacket` | `48000` Hz / `2` ch / `128` frames | 全プロセス共通。PoC の固定音声パラメータ |
+| `AudioConfig` | `SampleRate` / `Channels` / `FramesPerPacket`、任意で `MaxPacketSize` / `Version` / `Magic` | `48000` Hz / `2` ch / `128` frames、任意項目のゼロ値は `network/audio` の既定値（`1200` bytes / `1` / `PWDP`） | 全プロセス共通。`Config` の差し替え値を CLI から渡せる |
 | `UDPConfig` | `BindHost` / `PortMin` / `PortMax` | `127.0.0.1` / ワーカー `20000`–`20099`（クライアントは `20100`–`20199`） | 待ち受けホストと包含ポート範囲 |
 | `CentralConfig` | `ListenAddr`, `Audio` | `127.0.0.1:7070`, 上記音声既定値 | `ListenAddr` は WebSocket 待ち受けアドレス |
 | `ExecConfig` | `CentralURL`, `NodeID`, `WorkerPath`, `PluginPaths`, `UDP`, `Audio` | `ws://127.0.0.1:7070/v1/control`, `exec-1`, `plugwith-net-worker`, なし, ワーカー UDP 範囲, 音声既定値 | `PluginPaths` は 1 つ以上必須 |
-| `WorkerConfig` | `PluginPath`, `UDP`, `Audio` | なし, ワーカー UDP 範囲, 音声既定値 | `PluginPath` は必須 |
+| `WorkerConfig` | `PluginPath`, `UDP`, `Audio`, `MaxFrameBytes` | なし, ワーカー UDP 範囲, 音声既定値, `0`（ワーカー既定の 64 KiB） | `PluginPath` は必須。`MaxFrameBytes` は正の値をローカル IPC 上限として使う |
 | `ClientConfig` | `CentralURL`, `NodeID`, `UDP`, `Audio` | 上記 URL, `client-1`, クライアント UDP 範囲, 音声既定値 | — |
 
-中央ノードの制御 WebSocket パスは `/v1/control` に固定する。ワーカーと
-クライアントの UDP 既定範囲は loopback の自動テストで衝突しないよう分ける。
+中央ノードの設定が受け付ける制御 WebSocket パスは既定の `/v1/control` に
+固定する（トランスポート自体は `ServerOptions.Path` で差し替え可能）。
+ワーカーとクライアントの UDP 既定範囲は loopback の自動テストで衝突しない
+よう分ける。
 `DefaultAudioConfig` / `DefaultWorkerUDPConfig` / `DefaultClientUDPConfig` と
 各プロセスの `Default*Config` が既定値を提供する。`DefaultExecConfig` は
 プラグイン許可パスが空、`DefaultWorkerConfig` はプラグイン指定が空なので、
@@ -414,12 +419,15 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 
 | プロセス | フラグ |
 | --- | --- |
-| 中央ノード | `-listen`, `-sample-rate`, `-channels`, `-frames-per-packet` |
-| 実行ノード | `-central-url`, `-node-id`, `-worker`, `-plugin`（複数回指定可）, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声 3 フラグ |
-| ワーカー | `-plugin`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声 3 フラグ |
-| クライアント | `-central-url`, `-node-id`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声 3 フラグ |
+| 中央ノード | `-listen`, 音声フラグ |
+| 実行ノード | `-central-url`, `-node-id`, `-worker`, `-plugin`（複数回指定可）, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
+| ワーカー | `-plugin`, `-max-frame-bytes`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
+| クライアント | `-central-url`, `-node-id`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
 
-音声 3 フラグは `-sample-rate` / `-channels` / `-frames-per-packet`。
+音声フラグは `-sample-rate` / `-channels` / `-frames-per-packet` と、
+任意の `-max-packet-size` / `-packet-version` / `-magic`。任意の 3 フラグは
+`0` または空文字で `network/audio` の既定値を使う。`-max-frame-bytes` は
+ワーカーのローカル IPC フレーム上限（`0` で `DefaultMaxFrameBytes`）を指定する。
 各フラグの既定値は上表のとおり。`-plugin` は実行ノードでは許可プラグイン
 パスの列挙（指定順を保持）、ワーカーでは読み込む 1 プラグインのパスを表す。
 PoC のクライアントは接続先・ノード ID・UDP・音声設定のみを設定型で扱い、
@@ -438,7 +446,8 @@ PoC のクライアントは接続先・ノード ID・UDP・音声設定のみ�
   であること。範囲は単一ポート（min == max）も許可する。
 - `AudioConfig` は `network/audio` のデフォルトコーデック制約（正の
   サンプルレート・チャンネル数・フレーム数、ペイロードが `MaxPayloadSize`
-  `1168` バイト以下）を満たすこと。
+  以下）を満たすこと。任意の `MaxPacketSize` / `Version` / `Magic` を
+  指定した場合は、その値で検証した `network/audio.Config` の制約に従う。
 - 必須文字列（`NodeID`, `WorkerPath`, `PluginPaths` の各要素、`PluginPath`）は
   空白のみを不可とし、パスは NUL、ID は NUL・改行を含まないこと。
   プラグイン・ワーカーのパスがファイルシステム上に実在するかは設定検証では
@@ -535,10 +544,14 @@ planar サンプルを返す。
   UTF-8 JSON の 1 行 1 フレームをやり取りする（LF 終端、LF 直前の CR は受理して
   取り除く）。stderr はログ・起動エラー用で IPC には使わない。
 - 1 フレームの上限は既定 64 KiB（`worker.DefaultMaxFrameBytes`、末尾 LF を
-  除いたバイト数。CRLF の CR は含む）。上限超過フレームは行末まで読み捨てて
-  `invalid_message` エラーを返し、次のフレーム処理を継続する。書き込み側も
-  上限超過、または生の CR / LF を含むフレームを拒否する。上限を設定する場合は
-  エラー応答フレームを書き出せる大きさにする必要がある（既定値では十分）。
+  除いたバイト数。CRLF の CR は含む）。上限は `WorkerConfig.MaxFrameBytes` /
+  `runtime/network-worker.Options.MaxFrameBytes` / ワーカー CLI の
+  `-max-frame-bytes` / スーパーバイザの `ProcessOptions.MaxFrameBytes` で
+  差し替えられ、スーパーバイザは解決した同じ値をワーカーへ渡す。上限超過
+  フレームは行末まで読み捨てて `invalid_message` エラーを返し、次のフレーム
+  処理を継続する。書き込み側も上限超過、または生の CR / LF を含むフレームを
+  拒否する。上限を設定する場合はエラー応答フレームを書き出せる大きさにする
+  必要がある（既定値では十分）。
 - エンベロープは `network/proto` と同様のフィールド名を使う:
   `v`（必須、整数 `1` のみ）、`type`（必須）、`id`（必須、空でない送信側一意
   ID）、`replyTo`（応答時）、`ok`（応答時）、`payload`（要求・イベント時）、
@@ -565,14 +578,17 @@ planar サンプルを返す。
 `ready` はスーパーバイザからの要求としては受理せず、`ping` / `shutdown` は
 ワーカーからのイベント・要求としては受理しない。`error` 応答の `replyTo` は
 要求 ID、不正フレームなど要求 ID を復元できない場合は省略する。ワーカーが
-生成するメッセージ ID は `worker-<連番>`、スーパーバイザ側の要求 ID は
-`req-<連番>` とする。
+生成するメッセージ ID は既定で `worker-<連番>`（`networkworker.Options.IDPrefix`
+で接頭辞を変更可能）、スーパーバイザ側の要求 ID は既定で `req-<連番>`
+（`worker.ProcessOptions.RequestIDPrefix` で接頭辞を変更可能）とする。
+ワーカーが `ready` / `ping` で報告する PID は既定で `os.Getpid()` とし、
+`networkworker.Options.PID` で差し替えられる。
 
 ### ワーカー起動・終了
 
 - ワーカーは `network/config` の `ParseWorker` で CLI フラグ（`-plugin`、
-  `-udp-host`、`-udp-port-min`、`-udp-port-max`、音声 3 フラグ）を解析・検証し、
-  起動直後に `ready` 通知を stdout へ書き出してから制御ループに入る。
+  `-max-frame-bytes`、`-udp-host`、`-udp-port-min`、`-udp-port-max`、音声フラグ）を
+  解析・検証し、起動直後に `ready` 通知を stdout へ書き出してから制御ループに入る。
   `-h` / `--help` は終了コード `0`、設定・引数エラーは stderr にエラーを出して
   終了コード `2`、実行時エラーは終了コード `1` で終了する。
 - `ping` は成功応答を返す。`shutdown` は成功応答を書いてフラッシュした後に
@@ -590,12 +606,15 @@ planar サンプルを返す。
   `context.DeadlineExceeded` を包含）。`ok: false` 応答は `*proto.Error` と
   して返す。
 - プロセスの早期終了・シグナル終了など想定外の終了は `ErrProcessExited` を
-  返し、エラーメッセージに終了状態と stderr の末尾 64 KiB を含める。待機中の
-  要求も同じ終了エラーで解除し（正常終了時も `ErrProcessExited`）、ハング
-  させない。
+  返し、エラーメッセージに終了状態と stderr の末尾（既定 64 KiB、
+  `ProcessOptions.StderrCaptureBytes` で変更可能）を含める。待機中の要求も
+  同じ終了エラーで解除し（正常終了時も `ErrProcessExited`）、ハングさせない。
 - `Process.Close` は stdin を閉じて EOF による正常終了を待ち、既定 5 秒で
   終了しない場合は kill して回収する。`Shutdown` は `shutdown` 要求の成功応答と
   プロセス終了を待ち、タイムアウト時は kill して残留プロセスを残さない。
+  起動失敗後の回収は `ProcessOptions.AbortTimeout`（未指定は `ShutdownTimeout`）で
+  制限する。`StartTimeout` / `RequestTimeout` / `ShutdownTimeout` /
+  `AbortTimeout` は既定 5 秒。
 
 ## 状態と遷移
 

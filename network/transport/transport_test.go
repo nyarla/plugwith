@@ -1217,3 +1217,47 @@ func TestServerStopClosesConnections(t *testing.T) {
 		t.Fatalf("client Err = %v, want ErrDisconnected", err)
 	}
 }
+
+func TestServerCustomPathAndDefaultIDPrefix(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := transport.NewServer(transport.ServerOptions{
+		Path: "/custom/control",
+		Handler: func(_ context.Context, req *proto.Message) (any, *proto.Error) {
+			return &proto.HeartbeatAck{ActiveStreams: 7}, nil
+		},
+	})
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ctx, ln) }()
+	base := "ws://" + ln.Addr().String()
+	if _, err := transport.Dial(ctx, base+transport.DefaultPath, transport.ClientOptions{}); err == nil {
+		t.Fatal("Dial(default path) succeeded on custom-path server")
+	}
+	client, err := transport.Dial(ctx, base+"/custom/control", transport.ClientOptions{})
+	if err != nil {
+		t.Fatalf("Dial(custom path): %v", err)
+	}
+	msg, err := client.Request(ctx, proto.TypeHeartbeat, "", &proto.Heartbeat{})
+	if err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	if msg.ID == "" || !strings.HasPrefix(msg.ID, transport.DefaultIDPrefix) {
+		t.Fatalf("response ID = %q, want %q prefix", msg.ID, transport.DefaultIDPrefix)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("client.Close: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-serveErr:
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not stop")
+	}
+}

@@ -52,6 +52,7 @@ type vst2Hosted struct {
 }
 
 func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
+	opts = opts.withDefaults()
 	logger := opts.Logger
 	if logger == nil {
 		logger = log.Default()
