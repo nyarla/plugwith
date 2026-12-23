@@ -51,7 +51,7 @@ func TestMessageRoundTrip(t *testing.T) {
 	shutdownReq := mustRequest(t, "s-1", TypeShutdown, &Shutdown{Reason: "done"})
 	createReq := mustRequest(t, "c-1", TypeInstanceCreate, &InstanceCreate{})
 	destroyReq := mustRequest(t, "d-1", TypeInstanceDestroy, &InstanceDestroy{})
-	ready := mustRequest(t, "r-1", TypeReady, &Ready{PID: 1234})
+	ready := mustRequest(t, "r-1", TypeReady, &Ready{PID: 1234, UDPEndpoint: &UDPEndpoint{Host: "127.0.0.1", Port: 20001}})
 
 	cases := []struct {
 		name string
@@ -68,6 +68,12 @@ func TestMessageRoundTrip(t *testing.T) {
 			Name: "Gain", Inputs: 2, Outputs: 2, SampleRate: 48000, FramesPerPacket: 128, State: InstanceStateCreated,
 		})},
 		{name: "instance destroy response", msg: mustSuccess(t, destroyReq, "d-2", &InstanceDestroyed{State: InstanceStateStopped})},
+		{name: "stream open request", msg: mustRequest(t, "so-1", TypeStreamOpen, &StreamOpen{StreamID: 7, Media: "audio", Channels: 2, SampleRate: 48000, FramesPerPacket: 128})},
+		{name: "stream start request", msg: mustRequest(t, "ss-1", TypeStreamStart, &StreamStart{StreamID: 7})},
+		{name: "stream close request", msg: mustRequest(t, "sc-1", TypeStreamClose, &StreamClose{StreamID: 7, Reason: "done"})},
+		{name: "stream open response", msg: mustSuccess(t, mustRequest(t, "so-1", TypeStreamOpen, &StreamOpen{StreamID: 7}), "so-2", &StreamOpenResult{StreamID: 7, State: StreamStateCreated, UDPEndpoint: &UDPEndpoint{Host: "127.0.0.1", Port: 20000}})},
+		{name: "stream start response", msg: mustSuccess(t, mustRequest(t, "ss-1", TypeStreamStart, &StreamStart{StreamID: 7}), "ss-2", &StreamStartResult{StreamID: 7, State: StreamStateStarted})},
+		{name: "stream close response", msg: mustSuccess(t, mustRequest(t, "sc-1", TypeStreamClose, &StreamClose{StreamID: 7}), "sc-2", &StreamCloseResult{StreamID: 7, State: StreamStateStopped})},
 		{name: "error response", msg: mustErrorMessage(t, "e-1", "p-1", proto.ErrorCodeInvalidMessage)},
 		{name: "error notification", msg: mustErrorMessage(t, "e-2", "", proto.ErrorCodeInvalidMessage)},
 	}
@@ -91,7 +97,8 @@ func TestMessageRoundTrip(t *testing.T) {
 			}
 			switch tc.msg.Type {
 			case TypeReady:
-				if got, ok := decoded.Payload.(*Ready); !ok || got.PID != 1234 {
+				if got, ok := decoded.Payload.(*Ready); !ok || got.PID != 1234 ||
+					got.UDPEndpoint == nil || got.UDPEndpoint.Host != "127.0.0.1" || got.UDPEndpoint.Port != 20001 {
 					t.Fatalf("decoded ready = %#v", decoded.Payload)
 				}
 			case TypePing:
@@ -130,6 +137,32 @@ func TestMessageRoundTrip(t *testing.T) {
 				} else if got, ok := decoded.Result.(*InstanceDestroyed); !ok || got.State != InstanceStateStopped {
 					t.Fatalf("decoded instance.destroy result = %#v", decoded.Result)
 				}
+			case TypeStreamOpen:
+				if tc.msg.OK == nil {
+					got, ok := decoded.Payload.(*StreamOpen)
+					if !ok || got.StreamID != 7 || got.Media != "audio" || got.Channels != 2 || got.SampleRate != 48000 || got.FramesPerPacket != 128 {
+						t.Fatalf("decoded stream.open payload = %#v", decoded.Payload)
+					}
+				} else if got, ok := decoded.Result.(*StreamOpenResult); !ok || got.StreamID != 7 ||
+					got.State != StreamStateCreated || got.UDPEndpoint == nil || got.UDPEndpoint.Port != 20000 {
+					t.Fatalf("decoded stream.open result = %#v", decoded.Result)
+				}
+			case TypeStreamStart:
+				if tc.msg.OK == nil {
+					if got, ok := decoded.Payload.(*StreamStart); !ok || got.StreamID != 7 {
+						t.Fatalf("decoded stream.start payload = %#v", decoded.Payload)
+					}
+				} else if got, ok := decoded.Result.(*StreamStartResult); !ok || got.StreamID != 7 || got.State != StreamStateStarted {
+					t.Fatalf("decoded stream.start result = %#v", decoded.Result)
+				}
+			case TypeStreamClose:
+				if tc.msg.OK == nil {
+					if got, ok := decoded.Payload.(*StreamClose); !ok || got.StreamID != 7 || got.Reason != "done" {
+						t.Fatalf("decoded stream.close payload = %#v", decoded.Payload)
+					}
+				} else if got, ok := decoded.Result.(*StreamCloseResult); !ok || got.StreamID != 7 || got.State != StreamStateStopped {
+					t.Fatalf("decoded stream.close result = %#v", decoded.Result)
+				}
 			case TypeError:
 				if decoded.Error == nil || decoded.Error.Code != proto.ErrorCodeInvalidMessage {
 					t.Fatalf("decoded error = %#v", decoded.Error)
@@ -164,10 +197,21 @@ func TestDecodeValidation(t *testing.T) {
 		{name: "request replyTo", raw: `{"v":1,"type":"ping","id":"1","replyTo":"0","payload":{}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "request result", raw: `{"v":1,"type":"ping","id":"1","result":{"pid":1}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "request error", raw: `{"v":1,"type":"ping","id":"1","error":{"code":"invalid_message","message":"x"}}`, code: proto.ErrorCodeInvalidMessage},
-		{name: "ready missing pid", raw: `{"v":1,"type":"ready","id":"1","payload":{}}`, code: proto.ErrorCodeInvalidMessage},
-		{name: "ready zero pid", raw: `{"v":1,"type":"ready","id":"1","payload":{"pid":0}}`, code: proto.ErrorCodeInvalidMessage},
-		{name: "ready negative pid", raw: `{"v":1,"type":"ready","id":"1","payload":{"pid":-1}}`, code: proto.ErrorCodeInvalidMessage},
-		{name: "ready string pid", raw: `{"v":1,"type":"ready","id":"1","payload":{"pid":"1"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "ready missing pid", raw: `{"v":1,"type":"ready","id":"1","payload":{"udpEndpoint":{"host":"127.0.0.1","port":20000}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "ready zero pid", raw: `{"v":1,"type":"ready","id":"1","payload":{"pid":0,"udpEndpoint":{"host":"127.0.0.1","port":20000}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "ready negative pid", raw: `{"v":1,"type":"ready","id":"1","payload":{"pid":-1,"udpEndpoint":{"host":"127.0.0.1","port":20000}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "ready string pid", raw: `{"v":1,"type":"ready","id":"1","payload":{"pid":"1","udpEndpoint":{"host":"127.0.0.1","port":20000}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "ready missing endpoint", raw: `{"v":1,"type":"ready","id":"1","payload":{"pid":1}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "ready zero endpoint port", raw: `{"v":1,"type":"ready","id":"1","payload":{"pid":1,"udpEndpoint":{"host":"127.0.0.1","port":0}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "ready blank endpoint host", raw: `{"v":1,"type":"ready","id":"1","payload":{"pid":1,"udpEndpoint":{"host":" ","port":20000}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open missing stream id", raw: `{"v":1,"type":"stream.open","id":"1","payload":{}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open bad media", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"media":"midi"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream start zero stream id", raw: `{"v":1,"type":"stream.start","id":"1","payload":{"streamId":0}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream close missing stream id", raw: `{"v":1,"type":"stream.close","id":"1","payload":{}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open result wrong state", raw: `{"v":1,"type":"stream.open","id":"2","replyTo":"1","ok":true,"result":{"streamId":1,"state":"started","udpEndpoint":{"host":"127.0.0.1","port":20000}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open result missing endpoint", raw: `{"v":1,"type":"stream.open","id":"2","replyTo":"1","ok":true,"result":{"streamId":1,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream start result wrong state", raw: `{"v":1,"type":"stream.start","id":"2","replyTo":"1","ok":true,"result":{"streamId":1,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream close result wrong state", raw: `{"v":1,"type":"stream.close","id":"2","replyTo":"1","ok":true,"result":{"streamId":1,"state":"started"}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "response missing replyTo", raw: `{"v":1,"type":"ping","id":"2","ok":true,"result":{"pid":1}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "response blank replyTo", raw: `{"v":1,"type":"ping","id":"2","replyTo":" ","ok":true,"result":{"pid":1}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "response payload", raw: `{"v":1,"type":"ping","id":"2","replyTo":"1","ok":true,"payload":{},"result":{"pid":1}}`, code: proto.ErrorCodeInvalidMessage},
@@ -218,7 +262,7 @@ func TestDecodeValidation(t *testing.T) {
 }
 
 func TestDecodeIgnoresUnknownFields(t *testing.T) {
-	raw := `{"v":1,"type":"ready","id":"r1","payload":{"pid":42,"future":true},"extra":{"x":1}}`
+	raw := `{"v":1,"type":"ready","id":"r1","payload":{"pid":42,"udpEndpoint":{"host":"127.0.0.1","port":20000},"future":true},"extra":{"x":1}}`
 	msg, err := Decode([]byte(raw))
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
@@ -260,6 +304,15 @@ func TestConstructorsAndValidationErrors(t *testing.T) {
 	}
 	if _, err := NewRequest("1", TypeInstanceDestroy, &Ping{}); err == nil {
 		t.Fatal("NewRequest with wrong instance.destroy payload succeeded")
+	}
+	if _, err := NewRequest("1", TypeStreamOpen, &Ping{}); err == nil {
+		t.Fatal("NewRequest with wrong stream.open payload succeeded")
+	}
+	if _, err := NewRequest("1", TypeStreamStart, &Ping{}); err == nil {
+		t.Fatal("NewRequest with wrong stream.start payload succeeded")
+	}
+	if _, err := NewRequest("1", TypeStreamClose, &Ping{}); err == nil {
+		t.Fatal("NewRequest with wrong stream.close payload succeeded")
 	}
 	if _, err := NewSuccessResponse(nil, "2", &PingResult{PID: 1}); err == nil {
 		t.Fatal("NewSuccessResponse(nil) succeeded")

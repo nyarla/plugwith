@@ -23,6 +23,13 @@ const (
 	InstanceStateCreated = "created"
 	// InstanceStateStopped is the state of a destroyed plugin instance.
 	InstanceStateStopped = "stopped"
+
+	// StreamStateCreated is the state of an opened but unstarted stream.
+	StreamStateCreated = "created"
+	// StreamStateStarted is the state of a started stream.
+	StreamStateStarted = "started"
+	// StreamStateStopped is the state of a closed stream.
+	StreamStateStopped = "stopped"
 )
 
 // MessageType identifies a local worker IPC message.
@@ -34,6 +41,9 @@ const (
 	TypeShutdown        MessageType = "shutdown"
 	TypeInstanceCreate  MessageType = "instance.create"
 	TypeInstanceDestroy MessageType = "instance.destroy"
+	TypeStreamOpen      MessageType = "stream.open"
+	TypeStreamStart     MessageType = "stream.start"
+	TypeStreamClose     MessageType = "stream.close"
 	TypeError           MessageType = "error"
 )
 
@@ -43,6 +53,9 @@ var knownMessageTypes = map[MessageType]struct{}{
 	TypeShutdown:        {},
 	TypeInstanceCreate:  {},
 	TypeInstanceDestroy: {},
+	TypeStreamOpen:      {},
+	TypeStreamStart:     {},
+	TypeStreamClose:     {},
 	TypeError:           {},
 }
 
@@ -64,9 +77,29 @@ type Message struct {
 	Error   *proto.Error `json:"error,omitempty"`
 }
 
+// UDPEndpoint is the worker UDP socket address reported over local IPC.
+type UDPEndpoint struct {
+	Host string `json:"host"`
+	Port uint16 `json:"port"`
+}
+
+func (e *UDPEndpoint) validate() *proto.Error {
+	if e == nil {
+		return invalid("udp endpoint is required")
+	}
+	if strings.TrimSpace(e.Host) == "" {
+		return invalid("udp endpoint host is required")
+	}
+	if e.Port == 0 {
+		return invalid("udp endpoint port must be between 1 and 65535")
+	}
+	return nil
+}
+
 // Ready is the startup notification payload sent by a worker.
 type Ready struct {
-	PID int `json:"pid"`
+	PID         int          `json:"pid"`
+	UDPEndpoint *UDPEndpoint `json:"udpEndpoint"`
 }
 
 func (r *Ready) validate() *proto.Error {
@@ -75,6 +108,9 @@ func (r *Ready) validate() *proto.Error {
 	}
 	if r.PID <= 0 {
 		return invalid("ready.pid must be positive")
+	}
+	if perr := r.UDPEndpoint.validate(); perr != nil {
+		return invalid("ready.udpEndpoint: %s", perr.Message)
 	}
 	return nil
 }
@@ -143,12 +179,13 @@ func (c *InstanceCreate) validate() *proto.Error {
 
 // InstanceInfo is the successful instance.create result.
 type InstanceInfo struct {
-	Name            string `json:"name"`
-	Inputs          int    `json:"inputs"`
-	Outputs         int    `json:"outputs"`
-	SampleRate      uint32 `json:"sampleRate"`
-	FramesPerPacket uint16 `json:"framesPerPacket"`
-	State           string `json:"state"`
+	Name            string       `json:"name"`
+	Inputs          int          `json:"inputs"`
+	Outputs         int          `json:"outputs"`
+	SampleRate      uint32       `json:"sampleRate"`
+	FramesPerPacket uint16       `json:"framesPerPacket"`
+	State           string       `json:"state"`
+	UDPEndpoint     *UDPEndpoint `json:"udpEndpoint,omitempty"`
 }
 
 func (i *InstanceInfo) validate() *proto.Error {
@@ -166,6 +203,11 @@ func (i *InstanceInfo) validate() *proto.Error {
 	}
 	if i.State != InstanceStateCreated {
 		return invalid("instance.create result state must be %q", InstanceStateCreated)
+	}
+	if i.UDPEndpoint != nil {
+		if perr := i.UDPEndpoint.validate(); perr != nil {
+			return invalid("instance.create result udpEndpoint: %s", perr.Message)
+		}
 	}
 	return nil
 }
@@ -191,6 +233,121 @@ func (d *InstanceDestroyed) validate() *proto.Error {
 	}
 	if d.State != InstanceStateStopped {
 		return invalid("instance.destroy result state must be %q", InstanceStateStopped)
+	}
+	return nil
+}
+
+// StreamOpen is the request payload that prepares the audio stream buffer.
+type StreamOpen struct {
+	StreamID        uint64 `json:"streamId"`
+	Media           string `json:"media,omitempty"`
+	Channels        uint16 `json:"channels,omitempty"`
+	SampleRate      uint32 `json:"sampleRate,omitempty"`
+	FramesPerPacket uint16 `json:"framesPerPacket,omitempty"`
+}
+
+func (s *StreamOpen) validate() *proto.Error {
+	if s == nil {
+		return invalid("stream.open payload is required")
+	}
+	if s.StreamID == 0 {
+		return invalid("stream.open.streamId must be non-zero")
+	}
+	if s.Media != "" && s.Media != "audio" {
+		return invalid("stream.open.media must be audio")
+	}
+	return nil
+}
+
+// StreamOpenResult is the successful stream.open result.
+type StreamOpenResult struct {
+	StreamID    uint64       `json:"streamId"`
+	State       string       `json:"state"`
+	UDPEndpoint *UDPEndpoint `json:"udpEndpoint"`
+}
+
+func (s *StreamOpenResult) validate() *proto.Error {
+	if s == nil {
+		return invalid("stream.open result is required")
+	}
+	if s.StreamID == 0 {
+		return invalid("stream.open result streamId must be non-zero")
+	}
+	if s.State != StreamStateCreated {
+		return invalid("stream.open result state must be %q", StreamStateCreated)
+	}
+	if perr := s.UDPEndpoint.validate(); perr != nil {
+		return invalid("stream.open result udpEndpoint: %s", perr.Message)
+	}
+	return nil
+}
+
+// StreamStart is the request payload that starts stream processing.
+type StreamStart struct {
+	StreamID uint64 `json:"streamId"`
+}
+
+func (s *StreamStart) validate() *proto.Error {
+	if s == nil {
+		return invalid("stream.start payload is required")
+	}
+	if s.StreamID == 0 {
+		return invalid("stream.start.streamId must be non-zero")
+	}
+	return nil
+}
+
+// StreamStartResult is the successful stream.start result.
+type StreamStartResult struct {
+	StreamID uint64 `json:"streamId"`
+	State    string `json:"state"`
+}
+
+func (s *StreamStartResult) validate() *proto.Error {
+	if s == nil {
+		return invalid("stream.start result is required")
+	}
+	if s.StreamID == 0 {
+		return invalid("stream.start result streamId must be non-zero")
+	}
+	if s.State != StreamStateStarted {
+		return invalid("stream.start result state must be %q", StreamStateStarted)
+	}
+	return nil
+}
+
+// StreamClose is the request payload that stops the stream and releases its
+// UDP socket and buffers.
+type StreamClose struct {
+	StreamID uint64 `json:"streamId"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+func (s *StreamClose) validate() *proto.Error {
+	if s == nil {
+		return invalid("stream.close payload is required")
+	}
+	if s.StreamID == 0 {
+		return invalid("stream.close.streamId must be non-zero")
+	}
+	return nil
+}
+
+// StreamCloseResult is the successful stream.close result.
+type StreamCloseResult struct {
+	StreamID uint64 `json:"streamId"`
+	State    string `json:"state"`
+}
+
+func (s *StreamCloseResult) validate() *proto.Error {
+	if s == nil {
+		return invalid("stream.close result is required")
+	}
+	if s.StreamID == 0 {
+		return invalid("stream.close result streamId must be non-zero")
+	}
+	if s.State != StreamStateStopped {
+		return invalid("stream.close result state must be %q", StreamStateStopped)
 	}
 	return nil
 }
@@ -426,6 +583,12 @@ func decodePayload(typ MessageType, raw json.RawMessage) (any, *proto.Error) {
 		dst = &InstanceCreate{}
 	case TypeInstanceDestroy:
 		dst = &InstanceDestroy{}
+	case TypeStreamOpen:
+		dst = &StreamOpen{}
+	case TypeStreamStart:
+		dst = &StreamStart{}
+	case TypeStreamClose:
+		dst = &StreamClose{}
 	default:
 		return nil, invalid("message type %q does not accept a payload", typ)
 	}
@@ -449,6 +612,12 @@ func decodeResult(typ MessageType, raw json.RawMessage) (any, *proto.Error) {
 		dst = &InstanceInfo{}
 	case TypeInstanceDestroy:
 		dst = &InstanceDestroyed{}
+	case TypeStreamOpen:
+		dst = &StreamOpenResult{}
+	case TypeStreamStart:
+		dst = &StreamStartResult{}
+	case TypeStreamClose:
+		dst = &StreamCloseResult{}
 	default:
 		return nil, invalid("message type %q does not support a success result", typ)
 	}
@@ -633,6 +802,33 @@ func validatePayload(typ MessageType, payload any) *proto.Error {
 		default:
 			return invalid("instance.destroy payload has unexpected type %T", payload)
 		}
+	case TypeStreamOpen:
+		switch p := payload.(type) {
+		case *StreamOpen:
+			return p.validate()
+		case StreamOpen:
+			return p.validate()
+		default:
+			return invalid("stream.open payload has unexpected type %T", payload)
+		}
+	case TypeStreamStart:
+		switch p := payload.(type) {
+		case *StreamStart:
+			return p.validate()
+		case StreamStart:
+			return p.validate()
+		default:
+			return invalid("stream.start payload has unexpected type %T", payload)
+		}
+	case TypeStreamClose:
+		switch p := payload.(type) {
+		case *StreamClose:
+			return p.validate()
+		case StreamClose:
+			return p.validate()
+		default:
+			return invalid("stream.close payload has unexpected type %T", payload)
+		}
 	default:
 		return invalid("message type %q does not accept a payload", typ)
 	}
@@ -675,6 +871,33 @@ func validateResult(typ MessageType, result any) *proto.Error {
 			return r.validate()
 		default:
 			return invalid("instance.destroy result has unexpected type %T", result)
+		}
+	case TypeStreamOpen:
+		switch r := result.(type) {
+		case *StreamOpenResult:
+			return r.validate()
+		case StreamOpenResult:
+			return r.validate()
+		default:
+			return invalid("stream.open result has unexpected type %T", result)
+		}
+	case TypeStreamStart:
+		switch r := result.(type) {
+		case *StreamStartResult:
+			return r.validate()
+		case StreamStartResult:
+			return r.validate()
+		default:
+			return invalid("stream.start result has unexpected type %T", result)
+		}
+	case TypeStreamClose:
+		switch r := result.(type) {
+		case *StreamCloseResult:
+			return r.validate()
+		case StreamCloseResult:
+			return r.validate()
+		default:
+			return invalid("stream.close result has unexpected type %T", result)
 		}
 	default:
 		return invalid("message type %q does not support a success result", typ)

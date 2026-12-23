@@ -75,7 +75,7 @@ func TestWorkerRunLifecycle(t *testing.T) {
 	input.WriteString("{not json\n")
 	input.WriteString(`{"v":1,"type":"future.command","id":"unknown-1","payload":{}}` + "\n")
 	input.WriteString(`{"v":1,"type":"ping","id":"bad-payload","payload":[]}` + "\n")
-	input.Write(frameLine(t, mustRequest(t, "ready-in", worker.TypeReady, &worker.Ready{PID: 1})))
+	input.Write(frameLine(t, mustRequest(t, "ready-in", worker.TypeReady, &worker.Ready{PID: 1, UDPEndpoint: &worker.UDPEndpoint{Host: "127.0.0.1", Port: 20000}})))
 	input.Write(frameLine(t, mustSuccess(t, mustRequest(t, "old", worker.TypePing, &worker.Ping{}), "resp-in", &worker.PingResult{PID: 1})))
 	input.Write(frameLine(t, mustRequest(t, "shutdown-1", worker.TypeShutdown, &worker.Shutdown{Reason: "test done"})))
 	// Bytes after shutdown must not be processed because shutdown exits the loop.

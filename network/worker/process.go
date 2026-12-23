@@ -372,6 +372,14 @@ func (p *Process) handleMessage(msg *Message) {
 	p.recordProtocolError(fmt.Errorf("unexpected worker event type %s", msg.Type))
 }
 
+func cloneUDPEndpoint(e *UDPEndpoint) *UDPEndpoint {
+	if e == nil {
+		return nil
+	}
+	copied := *e
+	return &copied
+}
+
 func (p *Process) deliverReady(r *Ready) {
 	p.mu.Lock()
 	if p.ready != nil {
@@ -380,6 +388,7 @@ func (p *Process) deliverReady(r *Ready) {
 		return
 	}
 	copied := *r
+	copied.UDPEndpoint = cloneUDPEndpoint(r.UDPEndpoint)
 	p.ready = &copied
 	p.mu.Unlock()
 	p.signalReady(nil)
@@ -490,7 +499,18 @@ func (p *Process) Ready() *Ready {
 		return nil
 	}
 	copied := *p.ready
+	copied.UDPEndpoint = cloneUDPEndpoint(p.ready.UDPEndpoint)
 	return &copied
+}
+
+// UDPEndpoint returns a copy of the worker UDP endpoint reported in ready,
+// or nil before ready or when no endpoint is available.
+func (p *Process) UDPEndpoint() *UDPEndpoint {
+	ready := p.Ready()
+	if ready == nil {
+		return nil
+	}
+	return ready.UDPEndpoint
 }
 
 // AsyncError returns the first unsolicited error notification received from
@@ -627,6 +647,50 @@ func (p *Process) DestroyInstance(ctx context.Context) (*InstanceDestroyed, erro
 	result, ok := msg.Result.(*InstanceDestroyed)
 	if !ok || result == nil {
 		return nil, fmt.Errorf("%w: unexpected instance.destroy result %T", ErrProtocol, msg.Result)
+	}
+	return result, nil
+}
+
+// StreamOpen asks the worker to prepare its UDP stream receive buffers and
+// returns the worker's current UDP endpoint.
+func (p *Process) StreamOpen(ctx context.Context, payload *StreamOpen) (*StreamOpenResult, error) {
+	if payload == nil {
+		payload = &StreamOpen{}
+	}
+	msg, err := p.Request(ctx, TypeStreamOpen, payload)
+	if err != nil {
+		return nil, err
+	}
+	result, ok := msg.Result.(*StreamOpenResult)
+	if !ok || result == nil {
+		return nil, fmt.Errorf("%w: unexpected stream.open result %T", ErrProtocol, msg.Result)
+	}
+	return result, nil
+}
+
+// StreamStart asks the worker to start processing its opened UDP stream.
+func (p *Process) StreamStart(ctx context.Context, streamID uint64) (*StreamStartResult, error) {
+	msg, err := p.Request(ctx, TypeStreamStart, &StreamStart{StreamID: streamID})
+	if err != nil {
+		return nil, err
+	}
+	result, ok := msg.Result.(*StreamStartResult)
+	if !ok || result == nil {
+		return nil, fmt.Errorf("%w: unexpected stream.start result %T", ErrProtocol, msg.Result)
+	}
+	return result, nil
+}
+
+// StreamClose asks the worker to stop its opened UDP stream and release its
+// socket and receive buffers.
+func (p *Process) StreamClose(ctx context.Context, streamID uint64) (*StreamCloseResult, error) {
+	msg, err := p.Request(ctx, TypeStreamClose, &StreamClose{StreamID: streamID})
+	if err != nil {
+		return nil, err
+	}
+	result, ok := msg.Result.(*StreamCloseResult)
+	if !ok || result == nil {
+		return nil, fmt.Errorf("%w: unexpected stream.close result %T", ErrProtocol, msg.Result)
 	}
 	return result, nil
 }
