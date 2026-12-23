@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -664,5 +665,111 @@ func TestParseHelp(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "flag provided but not defined") {
 		t.Fatalf("unknown flag output %q", buf.String())
+	}
+}
+
+func TestAudioConfigOptionalCodecFields(t *testing.T) {
+	cfg := DefaultAudioConfig()
+	cfg.MaxPacketSize = 2048
+	cfg.Version = 2
+	cfg.Magic = "TEST"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() = %v", err)
+	}
+
+	missingMagic := DefaultAudioConfig()
+	missingMagic.Magic = "BAD"
+	if err := missingMagic.Validate(); !errors.Is(err, ErrInvalidAudio) {
+		t.Fatalf("bad magic Validate() = %v, want ErrInvalidAudio", err)
+	}
+	negative := DefaultAudioConfig()
+	negative.MaxPacketSize = -1
+	if err := negative.Validate(); !errors.Is(err, ErrInvalidAudio) {
+		t.Fatalf("negative max packet size Validate() = %v, want ErrInvalidAudio", err)
+	}
+	tooSmall := DefaultAudioConfig()
+	tooSmall.MaxPacketSize = 16
+	if err := tooSmall.Validate(); !errors.Is(err, ErrInvalidAudio) {
+		t.Fatalf("small max packet size Validate() = %v, want ErrInvalidAudio", err)
+	}
+}
+
+func TestParseOptionalAudioAndWorkerFrameFlags(t *testing.T) {
+	worker, err := ParseWorker([]string{
+		"-plugin", "/plugins/gain.clap",
+		"-max-packet-size", "2048",
+		"-packet-version", "2",
+		"-magic", "TEST",
+		"-max-frame-bytes", "4096",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParseWorker(custom) = %v", err)
+	}
+	if worker.Audio.MaxPacketSize != 2048 || worker.Audio.Version != 2 || worker.Audio.Magic != "TEST" {
+		t.Fatalf("worker audio = %+v", worker.Audio)
+	}
+	if worker.MaxFrameBytes != 4096 {
+		t.Fatalf("worker MaxFrameBytes = %d, want 4096", worker.MaxFrameBytes)
+	}
+
+	for _, parse := range []struct {
+		name string
+		fn   func([]string, io.Writer) error
+	}{
+		{
+			name: "central",
+			fn: func(args []string, out io.Writer) error {
+				cfg, err := ParseCentral(args, out)
+				if err == nil {
+					if cfg.Audio.MaxPacketSize != 2048 || cfg.Audio.Version != 2 || cfg.Audio.Magic != "TEST" {
+						return fmt.Errorf("central audio = %+v", cfg.Audio)
+					}
+				}
+				return err
+			},
+		},
+		{
+			name: "client",
+			fn: func(args []string, out io.Writer) error {
+				cfg, err := ParseClient(args, out)
+				if err == nil {
+					if cfg.Audio.MaxPacketSize != 2048 || cfg.Audio.Version != 2 || cfg.Audio.Magic != "TEST" {
+						return fmt.Errorf("client audio = %+v", cfg.Audio)
+					}
+				}
+				return err
+			},
+		},
+	} {
+		t.Run("parse "+parse.name+" audio", func(t *testing.T) {
+			if err := parse.fn([]string{"-max-packet-size", "2048", "-packet-version", "2", "-magic", "TEST"}, io.Discard); err != nil {
+				t.Fatalf("Parse%s: %v", parse.name, err)
+			}
+		})
+	}
+
+	tests := []struct {
+		name string
+		args []string
+		want error
+	}{
+		{name: "bad magic", args: []string{"-plugin", "/a", "-magic", "BAD"}, want: ErrInvalidAudio},
+		{name: "version overflow", args: []string{"-plugin", "/a", "-packet-version", "256"}, want: ErrInvalidAudio},
+		{name: "packet size overflow", args: []string{"-plugin", "/a", "-max-packet-size", "18446744073709551615"}, want: ErrInvalidAudio},
+		{name: "frame bytes overflow", args: []string{"-plugin", "/a", "-max-frame-bytes", "18446744073709551615"}, want: ErrInvalidConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := ParseWorker(tt.args, io.Discard); !errors.Is(err, tt.want) {
+				t.Fatalf("ParseWorker error = %v, want %v", err, tt.want)
+			}
+		})
+	}
+
+	bad := DefaultWorkerConfig()
+	bad.PluginPath = "/a"
+	bad.MaxFrameBytes = -1
+	if err := bad.Validate(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("negative MaxFrameBytes Validate() = %v, want ErrInvalidConfig", err)
 	}
 }

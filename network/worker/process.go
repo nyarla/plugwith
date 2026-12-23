@@ -29,7 +29,12 @@ const (
 	// DefaultShutdownTimeout is the default time to wait for worker exit.
 	DefaultShutdownTimeout = 5 * time.Second
 
-	defaultStderrCaptureBytes = 64 << 10
+	// DefaultStderrCaptureBytes is the default maximum number of trailing
+	// stderr bytes kept for error messages.
+	DefaultStderrCaptureBytes = 64 << 10
+
+	// DefaultRequestIDPrefix is the default prefix for supervisor request IDs.
+	DefaultRequestIDPrefix = "req-"
 )
 
 var (
@@ -55,7 +60,11 @@ type ProcessOptions struct {
 	// Stderr receives worker stderr when non-nil. It is always captured for
 	// error messages as well.
 	Stderr io.Writer
-	// MaxFrameBytes bounds one local IPC frame. Zero uses DefaultMaxFrameBytes.
+	// StderrCaptureBytes bounds the trailing stderr kept for error messages.
+	// Zero uses DefaultStderrCaptureBytes.
+	StderrCaptureBytes int
+	// MaxFrameBytes bounds one local IPC frame. Zero uses
+	// DefaultMaxFrameBytes or Config.MaxFrameBytes when that is set.
 	MaxFrameBytes int
 	// StartTimeout bounds waiting for the ready notification. Zero uses
 	// DefaultStartTimeout.
@@ -63,9 +72,15 @@ type ProcessOptions struct {
 	// RequestTimeout bounds requests without a caller deadline. Zero uses
 	// DefaultRequestTimeout.
 	RequestTimeout time.Duration
-	// ShutdownTimeout bounds graceful shutdown and stdin-close cleanup. Zero
-	// uses DefaultShutdownTimeout.
+	// ShutdownTimeout bounds graceful shutdown, stdin-close cleanup and
+	// cleanup after a failed start. Zero uses DefaultShutdownTimeout.
 	ShutdownTimeout time.Duration
+	// AbortTimeout bounds cleanup after a failed start. Zero uses
+	// ShutdownTimeout.
+	AbortTimeout time.Duration
+	// RequestIDPrefix is prepended to generated supervisor request IDs. Empty
+	// uses DefaultRequestIDPrefix.
+	RequestIDPrefix string
 }
 
 type readyResult struct {
@@ -129,7 +144,17 @@ func StartProcess(ctx context.Context, opts ProcessOptions) (*Process, error) {
 		return nil, fmt.Errorf("%w: executable is required", ErrInvalidOptions)
 	}
 	if opts.MaxFrameBytes <= 0 {
-		opts.MaxFrameBytes = DefaultMaxFrameBytes
+		if opts.Config.MaxFrameBytes > 0 {
+			opts.MaxFrameBytes = opts.Config.MaxFrameBytes
+		} else {
+			opts.MaxFrameBytes = DefaultMaxFrameBytes
+		}
+	}
+	// Pass the resolved limit to the worker so both sides enforce the same
+	// frame size, including when only ProcessOptions.MaxFrameBytes is set.
+	opts.Config.MaxFrameBytes = opts.MaxFrameBytes
+	if opts.StderrCaptureBytes <= 0 {
+		opts.StderrCaptureBytes = DefaultStderrCaptureBytes
 	}
 	if opts.StartTimeout <= 0 {
 		opts.StartTimeout = DefaultStartTimeout
@@ -139,6 +164,12 @@ func StartProcess(ctx context.Context, opts ProcessOptions) (*Process, error) {
 	}
 	if opts.ShutdownTimeout <= 0 {
 		opts.ShutdownTimeout = DefaultShutdownTimeout
+	}
+	if opts.AbortTimeout <= 0 {
+		opts.AbortTimeout = opts.ShutdownTimeout
+	}
+	if opts.RequestIDPrefix == "" {
+		opts.RequestIDPrefix = DefaultRequestIDPrefix
 	}
 
 	stdinChild, stdinParent, err := os.Pipe()
@@ -155,7 +186,7 @@ func StartProcess(ctx context.Context, opts ProcessOptions) (*Process, error) {
 	cmd := exec.Command(opts.Executable, workerArgs(opts.Config)...)
 	cmd.Stdin = stdinChild
 	cmd.Stdout = stdoutChild
-	capture := newSyncBuffer(defaultStderrCaptureBytes)
+	capture := newSyncBuffer(opts.StderrCaptureBytes)
 	if opts.Stderr != nil {
 		cmd.Stderr = io.MultiWriter(opts.Stderr, capture)
 	} else {
@@ -206,7 +237,7 @@ func StartProcess(ctx context.Context, opts ProcessOptions) (*Process, error) {
 }
 
 func workerArgs(cfg config.WorkerConfig) []string {
-	return []string{
+	args := []string{
 		"-plugin", cfg.PluginPath,
 		"-udp-host", cfg.UDP.BindHost,
 		"-udp-port-min", strconv.FormatUint(uint64(cfg.UDP.PortMin), 10),
@@ -215,6 +246,19 @@ func workerArgs(cfg config.WorkerConfig) []string {
 		"-channels", strconv.FormatUint(uint64(cfg.Audio.Channels), 10),
 		"-frames-per-packet", strconv.FormatUint(uint64(cfg.Audio.FramesPerPacket), 10),
 	}
+	if cfg.MaxFrameBytes > 0 {
+		args = append(args, "-max-frame-bytes", strconv.FormatUint(uint64(cfg.MaxFrameBytes), 10))
+	}
+	if cfg.Audio.MaxPacketSize > 0 {
+		args = append(args, "-max-packet-size", strconv.FormatUint(uint64(cfg.Audio.MaxPacketSize), 10))
+	}
+	if cfg.Audio.Version != 0 {
+		args = append(args, "-packet-version", strconv.FormatUint(uint64(cfg.Audio.Version), 10))
+	}
+	if cfg.Audio.Magic != "" {
+		args = append(args, "-magic", cfg.Audio.Magic)
+	}
+	return args
 }
 
 func (p *Process) waitReady(ctx context.Context) error {
@@ -253,7 +297,14 @@ func (p *Process) takeReady() (bool, error) {
 func (p *Process) abortStart() {
 	_ = p.Kill()
 	_ = p.stdin.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	timeout := p.opts.AbortTimeout
+	if timeout <= 0 {
+		timeout = p.opts.ShutdownTimeout
+	}
+	if timeout <= 0 {
+		timeout = DefaultShutdownTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	select {
 	case <-p.done:
@@ -483,7 +534,7 @@ func (p *Process) Request(ctx context.Context, typ MessageType, payload any) (*M
 	ctx, cancel := withDefaultTimeout(ctx, p.opts.RequestTimeout)
 	defer cancel()
 
-	id := "req-" + strconv.FormatUint(p.nextID.Add(1), 10)
+	id := p.opts.RequestIDPrefix + strconv.FormatUint(p.nextID.Add(1), 10)
 	req, err := NewRequest(id, typ, payload)
 	if err != nil {
 		return nil, err

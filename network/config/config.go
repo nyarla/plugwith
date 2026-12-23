@@ -87,11 +87,18 @@ var (
 	ErrUnexpectedArgs = errors.New("config: unexpected arguments")
 )
 
-// AudioConfig holds the fixed PoC audio stream parameters.
+// AudioConfig holds the PoC audio stream parameters. Zero-valued optional
+// codec fields use the defaults from network/audio.
 type AudioConfig struct {
 	SampleRate      uint32
 	Channels        uint16
 	FramesPerPacket uint16
+	// MaxPacketSize overrides audio.Config.MaxPacketSize when positive.
+	MaxPacketSize int
+	// Version overrides audio.Config.Version when non-zero.
+	Version uint8
+	// Magic overrides audio.Config.Magic when non-empty.
+	Magic string
 }
 
 // UDPConfig holds the UDP bind host and inclusive port range for a process.
@@ -119,9 +126,10 @@ type ExecConfig struct {
 
 // WorkerConfig configures a worker process.
 type WorkerConfig struct {
-	PluginPath string
-	UDP        UDPConfig
-	Audio      AudioConfig
+	PluginPath    string
+	UDP           UDPConfig
+	Audio         AudioConfig
+	MaxFrameBytes int
 }
 
 // ClientConfig configures the client process.
@@ -209,6 +217,18 @@ func (a AudioConfig) Validate() error {
 	cfg.SampleRate = a.SampleRate
 	cfg.Channels = a.Channels
 	cfg.FramesPerPacket = a.FramesPerPacket
+	if a.MaxPacketSize < 0 {
+		return fmt.Errorf("%w: max-packet-size must not be negative", ErrInvalidAudio)
+	}
+	if a.MaxPacketSize > 0 {
+		cfg.MaxPacketSize = a.MaxPacketSize
+	}
+	if a.Version != 0 {
+		cfg.Version = a.Version
+	}
+	if a.Magic != "" {
+		cfg.Magic = a.Magic
+	}
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidAudio, err)
 	}
@@ -279,6 +299,9 @@ func (e ExecConfig) Validate() error {
 func (w WorkerConfig) Validate() error {
 	if err := validateRequiredPath("plugin", w.PluginPath); err != nil {
 		return err
+	}
+	if w.MaxFrameBytes < 0 {
+		return fmt.Errorf("%w: max-frame-bytes must not be negative", ErrInvalidConfig)
 	}
 	if err := w.UDP.Validate(); err != nil {
 		return err

@@ -120,8 +120,8 @@ func newBridge() uint64 {
 		logger:      logger,
 		debug:       debugEnabled(),
 		cfg:         loadConfig(logger),
-		sampleRate:  44100,
-		blockSize:   512,
+		sampleRate:  pluginhost.DefaultSampleRate,
+		blockSize:   pluginhost.DefaultBlockSize,
 		width:       320,
 		height:      240,
 		serviceStop: make(chan struct{}),
@@ -2180,7 +2180,12 @@ func globalDescription() pluginhost.Description {
 	templateState.once.Do(func() {
 		logger := newLogger()
 		cfg := loadConfig(logger)
-		opts := pluginhost.OpenOptions{SampleRate: 44100, BlockSize: 512, Logger: logger, KeepLoaded: true}
+		opts := pluginhost.OpenOptions{
+			SampleRate: pluginhost.DefaultSampleRate,
+			BlockSize:  pluginhost.DefaultBlockSize,
+			Logger:     logger,
+			KeepLoaded: true,
+		}
 		if debugEnabled() {
 			opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
 		}

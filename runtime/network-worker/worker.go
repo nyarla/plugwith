@@ -19,22 +19,31 @@ import (
 	"github.com/nyarla/plugwith/network/worker"
 )
 
+// DefaultIDPrefix is the default prefix for worker-originated message IDs.
+const DefaultIDPrefix = "worker-"
+
 // Options configures the worker runtime.
 type Options struct {
 	// MaxFrameBytes bounds one local IPC frame. Zero uses
-	// worker.DefaultMaxFrameBytes.
+	// cfg.MaxFrameBytes when set, then worker.DefaultMaxFrameBytes.
 	MaxFrameBytes int
+	// IDPrefix is prepended to worker-originated message IDs. Empty uses
+	// DefaultIDPrefix.
+	IDPrefix string
+	// PID is reported in ready and ping results. Non-positive uses os.Getpid().
+	PID int
 }
 
 type runtimeState struct {
-	writer *worker.FrameWriter
-	nextID uint64
-	pid    int
+	writer   *worker.FrameWriter
+	idPrefix string
+	nextID   uint64
+	pid      int
 }
 
 func (r *runtimeState) newID() string {
 	r.nextID++
-	return "worker-" + strconv.FormatUint(r.nextID, 10)
+	return r.idPrefix + strconv.FormatUint(r.nextID, 10)
 }
 
 func (r *runtimeState) writeMessage(m *worker.Message) error {
@@ -91,12 +100,22 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 	}
 	maxFrame := opts.MaxFrameBytes
 	if maxFrame <= 0 {
+		maxFrame = cfg.MaxFrameBytes
+	}
+	if maxFrame <= 0 {
 		maxFrame = worker.DefaultMaxFrameBytes
+	}
+	idPrefix := opts.IDPrefix
+	if idPrefix == "" {
+		idPrefix = DefaultIDPrefix
+	}
+	pid := opts.PID
+	if pid <= 0 {
+		pid = os.Getpid()
 	}
 	reader := worker.NewFrameReader(in, maxFrame)
 	writer := worker.NewFrameWriter(out, maxFrame)
-	pid := os.Getpid()
-	state := &runtimeState{writer: writer, pid: pid}
+	state := &runtimeState{writer: writer, idPrefix: idPrefix, pid: pid}
 
 	ready, err := worker.NewNotification(state.newID(), worker.TypeReady, &worker.Ready{PID: pid})
 	if err != nil {
@@ -217,7 +236,7 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "plugwith-net-worker: %v\n", err)
 		return 2
 	}
-	if err := Run(cfg, stdin, stdout, Options{}); err != nil {
+	if err := Run(cfg, stdin, stdout, Options{MaxFrameBytes: cfg.MaxFrameBytes}); err != nil {
 		fmt.Fprintf(stderr, "plugwith-net-worker: %v\n", err)
 		return 1
 	}

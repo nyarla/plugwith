@@ -29,6 +29,8 @@ type ClientOptions struct {
 
 // ServerOptions configures a Server and its accepted connections.
 type ServerOptions struct {
+	// Path is the accepted WebSocket endpoint path. Empty uses DefaultPath.
+	Path string
 	// Handler handles requests initiated by clients.
 	Handler RequestHandler
 	// EventBuffer is the capacity of each Conn.Events. When full, the receive
@@ -90,7 +92,11 @@ func NewServer(opts ServerOptions) *Server {
 
 // ServeHTTP accepts a WebSocket connection on DefaultPath.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != DefaultPath {
+	path := s.opts.Path
+	if path == "" {
+		path = DefaultPath
+	}
+	if r.URL.Path != path {
 		http.NotFound(w, r)
 		return
 	}

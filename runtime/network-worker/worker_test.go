@@ -258,3 +258,47 @@ func TestPeekMessageID(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerRunCustomIdentity(t *testing.T) {
+	cfg := testWorkerConfig(t)
+	var input bytes.Buffer
+	input.Write(frameLine(t, mustRequest(t, "ping-1", worker.TypePing, &worker.Ping{})))
+	input.Write(frameLine(t, mustRequest(t, "shutdown-1", worker.TypeShutdown, &worker.Shutdown{})))
+	var out bytes.Buffer
+	if err := Run(cfg, &input, &out, Options{IDPrefix: "custom-", PID: 4242}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	msgs := readAllMessages(t, out.Bytes())
+	if len(msgs) != 3 {
+		t.Fatalf("got %d messages, want 3: %#v", len(msgs), msgs)
+	}
+	if msgs[0].Type != worker.TypeReady || !strings.HasPrefix(msgs[0].ID, "custom-") {
+		t.Fatalf("ready = %#v", msgs[0])
+	}
+	if ready, ok := msgs[0].Payload.(*worker.Ready); !ok || ready.PID != 4242 {
+		t.Fatalf("ready payload = %#v", msgs[0].Payload)
+	}
+	if result, ok := msgs[1].Result.(*worker.PingResult); !ok || result.PID != 4242 {
+		t.Fatalf("ping result = %#v", msgs[1].Result)
+	}
+}
+
+func TestRunCLIMaxFrameBytes(t *testing.T) {
+	cfg := testWorkerConfig(t)
+	var input bytes.Buffer
+	input.WriteString(strings.Repeat("x", 512))
+	input.WriteByte('\n')
+	input.Write(frameLine(t, mustRequest(t, "shutdown-1", worker.TypeShutdown, &worker.Shutdown{})))
+	var stdout, stderr bytes.Buffer
+	code := runCLI([]string{"-plugin", cfg.PluginPath, "-max-frame-bytes", "256"}, &input, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("runCLI code = %d, stderr = %s", code, stderr.String())
+	}
+	msgs := readAllMessages(t, stdout.Bytes())
+	if len(msgs) != 3 || msgs[1].Type != worker.TypeError || msgs[1].Error == nil || msgs[1].Error.Code != proto.ErrorCodeInvalidMessage {
+		t.Fatalf("messages = %#v", msgs)
+	}
+	if msgs[2].Type != worker.TypeShutdown || msgs[2].ReplyTo != "shutdown-1" {
+		t.Fatalf("shutdown response = %#v", msgs[2])
+	}
+}

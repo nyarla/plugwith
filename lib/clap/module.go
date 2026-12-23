@@ -32,6 +32,12 @@ type Options struct {
 	// Debug receives a line for the high-level operations of this package.
 	// Lower-level shim diagnostics are written to stderr by the C host log.
 	Debug func(string)
+	// SampleRate, MinFrames and MaxFrames override the defaults used when
+	// Module.Probe opens temporary instances. Zero values use the standard
+	// defaults (44100 Hz, 1 and 8192 frames).
+	SampleRate float64
+	MinFrames  uint32
+	MaxFrames  uint32
 	// KeepModuleLoaded leaves the shared library mapped and initialized after
 	// Module.Close. The policy is sticky per absolute path: once any Module
 	// requests it for a path, later Modules and Instances for the same path
@@ -443,8 +449,9 @@ func (m *Module) Probe() ([]Info, error) {
 	var failures []error
 	for _, plugin := range plugins {
 		inst, err := m.Open(plugin.ID, OpenOptions{
-			SampleRate:       44100,
-			MaxFrames:        8192,
+			SampleRate:       opts.SampleRate,
+			MinFrames:        opts.MinFrames,
+			MaxFrames:        opts.MaxFrames,
 			Debug:            opts.Debug,
 			KeepModuleLoaded: opts.KeepModuleLoaded,
 		})
