@@ -84,12 +84,28 @@ func TestFixedParameters(t *testing.T) {
 	if MaxPayloadSize != 1168 {
 		t.Fatalf("MaxPayloadSize = %d, want 1168", MaxPayloadSize)
 	}
-	if got, want := DefaultFormat(), (Format{
+	if got, want := DefaultConfig(), (Config{
 		SampleRate:      48000,
 		Channels:        2,
 		FramesPerPacket: 128,
+		MaxPacketSize:   1200,
+		Version:         PacketVersion,
+		Magic:           Magic,
 	}); got != want {
-		t.Fatalf("DefaultFormat() = %+v, want %+v", got, want)
+		t.Fatalf("DefaultConfig() = %+v, want %+v", got, want)
+	}
+	cfg := DefaultConfig()
+	if cfg.PayloadSize() != PayloadSize {
+		t.Fatalf("PayloadSize() = %d, want %d", cfg.PayloadSize(), PayloadSize)
+	}
+	if cfg.PacketSize() != PacketSize {
+		t.Fatalf("PacketSize() = %d, want %d", cfg.PacketSize(), PacketSize)
+	}
+	if cfg.MaxPayloadSize() != MaxPayloadSize {
+		t.Fatalf("MaxPayloadSize() = %d, want %d", cfg.MaxPayloadSize(), MaxPayloadSize)
+	}
+	if got := DefaultCodec().Config(); got != cfg {
+		t.Fatalf("DefaultCodec().Config() = %+v, want %+v", got, cfg)
 	}
 }
 
@@ -138,8 +154,7 @@ func TestGoldenAudioPacket(t *testing.T) {
 	if len(golden) != PacketSize {
 		t.Fatalf("golden packet length = %d, want %d", len(golden), PacketSize)
 	}
-	format := DefaultFormat()
-	packet, err := DecodeAudio(golden, format, goldenStreamID)
+	packet, err := DecodeAudio(golden, goldenStreamID)
 	if err != nil {
 		t.Fatalf("DecodeAudio: %v", err)
 	}
@@ -172,7 +187,7 @@ func TestGoldenAudioPacket(t *testing.T) {
 		}
 	}
 
-	encoded, err := EncodeAudio(packet, format)
+	encoded, err := EncodeAudio(packet)
 	if err != nil {
 		t.Fatalf("EncodeAudio: %v", err)
 	}
@@ -191,14 +206,14 @@ func TestFlagsRoundTrip(t *testing.T) {
 		Frames:    FramesPerPacket,
 		Samples:   samples,
 	}
-	encoded, err := EncodeAudio(packet, DefaultFormat())
+	encoded, err := EncodeAudio(packet)
 	if err != nil {
 		t.Fatalf("EncodeAudio: %v", err)
 	}
 	if got := binary.LittleEndian.Uint16(encoded[6:8]); got != uint16(FlagDiscontinuity|FlagSilence) {
 		t.Fatalf("flags bytes = %#x, want %#x", got, uint16(FlagDiscontinuity|FlagSilence))
 	}
-	decoded, err := DecodeAudio(encoded, DefaultFormat(), 7)
+	decoded, err := DecodeAudio(encoded, 7)
 	if err != nil {
 		t.Fatalf("DecodeAudio: %v", err)
 	}
@@ -232,11 +247,11 @@ func TestFloatBitPatternsRoundTrip(t *testing.T) {
 		Frames:   FramesPerPacket,
 		Samples:  samples,
 	}
-	encoded, err := EncodeAudio(packet, DefaultFormat())
+	encoded, err := EncodeAudio(packet)
 	if err != nil {
 		t.Fatalf("EncodeAudio: %v", err)
 	}
-	decoded, err := DecodeAudio(encoded, DefaultFormat(), packet.StreamID)
+	decoded, err := DecodeAudio(encoded, packet.StreamID)
 	if err != nil {
 		t.Fatalf("DecodeAudio: %v", err)
 	}
@@ -249,13 +264,14 @@ func TestFloatBitPatternsRoundTrip(t *testing.T) {
 }
 
 func TestHeaderValidation(t *testing.T) {
+	codec := DefaultCodec()
 	valid := Header{
 		Media:      MediaAudio,
 		StreamID:   1,
 		Frames:     1,
 		PayloadLen: 1,
 	}
-	if err := valid.Validate(); err != nil {
+	if err := codec.ValidateHeader(valid); err != nil {
 		t.Fatalf("valid header rejected: %v", err)
 	}
 
@@ -275,7 +291,7 @@ func TestHeaderValidation(t *testing.T) {
 
 	maxPayload := valid
 	maxPayload.PayloadLen = MaxPayloadSize
-	if err := maxPayload.Validate(); err != nil {
+	if err := codec.ValidateHeader(maxPayload); err != nil {
 		t.Fatalf("max payload header rejected: %v", err)
 	}
 
@@ -294,53 +310,91 @@ func TestHeaderValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := valid
 			tc.mutate(&h)
-			if err := h.Validate(); !errors.Is(err, ErrInvalidPacket) {
-				t.Fatalf("Validate error = %v, want ErrInvalidPacket", err)
+			if err := codec.ValidateHeader(h); !errors.Is(err, ErrInvalidPacket) {
+				t.Fatalf("ValidateHeader error = %v, want ErrInvalidPacket", err)
 			}
-			if _, err := EncodeHeader(h); !errors.Is(err, ErrInvalidPacket) {
+			if _, err := codec.EncodeHeader(h); !errors.Is(err, ErrInvalidPacket) {
 				t.Fatalf("EncodeHeader error = %v, want ErrInvalidPacket", err)
 			}
 		})
 	}
 }
 
-func TestFormatValidation(t *testing.T) {
-	if err := DefaultFormat().Validate(); err != nil {
-		t.Fatalf("DefaultFormat invalid: %v", err)
+func TestConfigValidation(t *testing.T) {
+	if err := DefaultConfig().Validate(); err != nil {
+		t.Fatalf("DefaultConfig invalid: %v", err)
 	}
-	maxFormat := Format{SampleRate: 48000, Channels: 2, FramesPerPacket: 146}
-	if err := maxFormat.Validate(); err != nil {
-		t.Fatalf("max packet format rejected: %v", err)
+	if _, err := NewCodec(DefaultConfig()); err != nil {
+		t.Fatalf("NewCodec(DefaultConfig): %v", err)
 	}
-	maxSingleChannel := Format{SampleRate: 48000, Channels: 1, FramesPerPacket: 292}
+	maxConfig := DefaultConfig()
+	maxConfig.Channels = 2
+	maxConfig.FramesPerPacket = 146
+	if err := maxConfig.Validate(); err != nil {
+		t.Fatalf("max packet config rejected: %v", err)
+	}
+	maxSingleChannel := DefaultConfig()
+	maxSingleChannel.Channels = 1
+	maxSingleChannel.FramesPerPacket = 292
 	if err := maxSingleChannel.Validate(); err != nil {
-		t.Fatalf("max single-channel format rejected: %v", err)
+		t.Fatalf("max single-channel config rejected: %v", err)
+	}
+	larger := DefaultConfig()
+	larger.Channels = 2
+	larger.FramesPerPacket = 200
+	larger.MaxPacketSize = 2000
+	if err := larger.Validate(); err != nil {
+		t.Fatalf("larger configured packet rejected: %v", err)
+	}
+	invalid := func(mutate func(*Config)) Config {
+		cfg := DefaultConfig()
+		mutate(&cfg)
+		return cfg
 	}
 	cases := []struct {
 		name   string
-		format Format
+		config Config
 	}{
-		{name: "zero sample rate", format: Format{SampleRate: 0, Channels: 2, FramesPerPacket: 128}},
-		{name: "zero channels", format: Format{SampleRate: 48000, Channels: 0, FramesPerPacket: 128}},
-		{name: "zero frames", format: Format{SampleRate: 48000, Channels: 2, FramesPerPacket: 0}},
-		{name: "payload too large", format: Format{SampleRate: 48000, Channels: 2, FramesPerPacket: 147}},
-		{name: "max channels and frames", format: Format{SampleRate: 48000, Channels: 65535, FramesPerPacket: 65535}},
+		{name: "zero sample rate", config: invalid(func(c *Config) { c.SampleRate = 0 })},
+		{name: "zero channels", config: invalid(func(c *Config) { c.Channels = 0 })},
+		{name: "zero frames", config: invalid(func(c *Config) { c.FramesPerPacket = 0 })},
+		{name: "zero version", config: invalid(func(c *Config) { c.Version = 0 })},
+		{name: "magic too short", config: invalid(func(c *Config) { c.Magic = "ABC" })},
+		{name: "magic too long", config: invalid(func(c *Config) { c.Magic = "ABCDE" })},
+		{name: "max packet equals header", config: invalid(func(c *Config) { c.MaxPacketSize = HeaderSize })},
+		{name: "max packet below header", config: invalid(func(c *Config) { c.MaxPacketSize = HeaderSize - 1 })},
+		{name: "payload too large", config: invalid(func(c *Config) { c.FramesPerPacket = 147 })},
+		{name: "payload exceeds configured max", config: invalid(func(c *Config) { c.MaxPacketSize = 1055 })},
+		{name: "max channels and frames", config: invalid(func(c *Config) {
+			c.Channels = 65535
+			c.FramesPerPacket = 65535
+		})},
+		{name: "max packet exceeds payload field", config: invalid(func(c *Config) {
+			c.MaxPacketSize = HeaderSize + int(math.MaxUint16) + 1
+		})},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.format.Validate(); !errors.Is(err, ErrInvalidConfig) {
+			if err := tc.config.Validate(); !errors.Is(err, ErrInvalidConfig) {
 				t.Fatalf("Validate error = %v, want ErrInvalidConfig", err)
+			}
+			codec, err := NewCodec(tc.config)
+			if !errors.Is(err, ErrInvalidConfig) || codec != nil {
+				t.Fatalf("NewCodec = (%v, %v), want (nil, ErrInvalidConfig)", codec, err)
 			}
 		})
 	}
 }
 
 func TestMaxPacketSizeBoundary(t *testing.T) {
-	format := Format{SampleRate: 48000, Channels: 2, FramesPerPacket: 146}
-	if err := format.Validate(); err != nil {
-		t.Fatalf("format: %v", err)
+	config := DefaultConfig()
+	config.Channels = 2
+	config.FramesPerPacket = 146
+	codec, err := NewCodec(config)
+	if err != nil {
+		t.Fatalf("NewCodec: %v", err)
 	}
-	samples := make([]float32, int(format.Channels)*int(format.FramesPerPacket))
+	samples := make([]float32, int(config.Channels)*int(config.FramesPerPacket))
 	for i := range samples {
 		samples[i] = float32(i)
 	}
@@ -348,17 +402,17 @@ func TestMaxPacketSizeBoundary(t *testing.T) {
 		StreamID:  3,
 		Sequence:  4,
 		SamplePos: 5,
-		Frames:    format.FramesPerPacket,
+		Frames:    config.FramesPerPacket,
 		Samples:   samples,
 	}
-	encoded, err := EncodeAudio(packet, format)
+	encoded, err := codec.EncodeAudio(packet)
 	if err != nil {
 		t.Fatalf("EncodeAudio: %v", err)
 	}
 	if len(encoded) != MaxPacketSize {
 		t.Fatalf("encoded length = %d, want %d", len(encoded), MaxPacketSize)
 	}
-	decoded, err := DecodeAudio(encoded, format, packet.StreamID)
+	decoded, err := codec.DecodeAudio(encoded, packet.StreamID)
 	if err != nil {
 		t.Fatalf("DecodeAudio: %v", err)
 	}
@@ -369,6 +423,104 @@ func TestMaxPacketSizeBoundary(t *testing.T) {
 		if decoded.Samples[i] != samples[i] {
 			t.Fatalf("sample %d = %v, want %v", i, decoded.Samples[i], samples[i])
 		}
+	}
+}
+
+func TestCodecCustomConfig(t *testing.T) {
+	config := Config{
+		SampleRate:      44100,
+		Channels:        1,
+		FramesPerPacket: 4,
+		MaxPacketSize:   48,
+		Version:         7,
+		Magic:           "TEST",
+	}
+	codec, err := NewCodec(config)
+	if err != nil {
+		t.Fatalf("NewCodec: %v", err)
+	}
+	if got := codec.Config(); got != config {
+		t.Fatalf("Config() = %+v, want %+v", got, config)
+	}
+	if config.PayloadSize() != 16 || config.PacketSize() != 48 || config.MaxPayloadSize() != 16 {
+		t.Fatalf("derived sizes = payload %d, packet %d, max payload %d", config.PayloadSize(), config.PacketSize(), config.MaxPayloadSize())
+	}
+
+	samples := []float32{1.25, -2.5, 3.75, -4}
+	packet := AudioPacket{
+		Flags:     FlagDiscontinuity,
+		StreamID:  99,
+		Sequence:  12,
+		SamplePos: 42,
+		Frames:    4,
+		Samples:   samples,
+	}
+	encoded, err := codec.EncodeAudio(packet)
+	if err != nil {
+		t.Fatalf("EncodeAudio: %v", err)
+	}
+	if len(encoded) != 48 {
+		t.Fatalf("encoded length = %d, want 48", len(encoded))
+	}
+	if string(encoded[:4]) != "TEST" {
+		t.Fatalf("magic = %q, want TEST", encoded[:4])
+	}
+	if encoded[4] != 7 {
+		t.Fatalf("version = %d, want 7", encoded[4])
+	}
+	if got := binary.LittleEndian.Uint16(encoded[20:22]); got != 4 {
+		t.Fatalf("frames = %d, want 4", got)
+	}
+	if got := binary.LittleEndian.Uint16(encoded[22:24]); got != 16 {
+		t.Fatalf("payload length = %d, want 16", got)
+	}
+
+	decoded, err := codec.DecodeAudio(encoded, packet.StreamID)
+	if err != nil {
+		t.Fatalf("DecodeAudio: %v", err)
+	}
+	if decoded.Flags != packet.Flags || decoded.StreamID != packet.StreamID ||
+		decoded.Sequence != packet.Sequence || decoded.SamplePos != packet.SamplePos ||
+		decoded.Frames != packet.Frames {
+		t.Fatalf("decoded packet = %+v, want header from %+v", decoded, packet)
+	}
+	for i, want := range samples {
+		if decoded.Samples[i] != want {
+			t.Fatalf("sample %d = %v, want %v", i, decoded.Samples[i], want)
+		}
+	}
+
+	if _, err := DefaultCodec().DecodeAudio(encoded, packet.StreamID); !errors.Is(err, ErrInvalidPacket) {
+		t.Fatalf("default codec error = %v, want ErrInvalidPacket for custom magic", err)
+	}
+	sameMagic := config
+	sameMagic.Version = PacketVersion
+	defaultVersion, err := NewCodec(sameMagic)
+	if err != nil {
+		t.Fatalf("NewCodec(sameMagic): %v", err)
+	}
+	if _, err := defaultVersion.DecodeAudio(encoded, packet.StreamID); !errors.Is(err, ErrUnsupportedVersion) {
+		t.Fatalf("default version error = %v, want ErrUnsupportedVersion", err)
+	}
+
+	if err := codec.ValidateHeader(Header{
+		Media:      MediaAudio,
+		StreamID:   1,
+		Frames:     4,
+		PayloadLen: 16,
+	}); err != nil {
+		t.Fatalf("ValidateHeader(custom max): %v", err)
+	}
+	if err := codec.ValidateHeader(Header{
+		Media:      MediaAudio,
+		StreamID:   1,
+		Frames:     4,
+		PayloadLen: 17,
+	}); !errors.Is(err, ErrInvalidPacket) {
+		t.Fatalf("ValidateHeader(over custom max) error = %v, want ErrInvalidPacket", err)
+	}
+	if _, err := codec.EncodeAudio(AudioPacket{StreamID: 1, Frames: 5, Samples: samples}); !errors.Is(err, ErrInvalidPacket) {
+		t.Fatalf("EncodeAudio(wrong frames) error = %v, want ErrInvalidPacket", err)
 	}
 }
 
@@ -384,15 +536,8 @@ func TestEncodeAudioErrors(t *testing.T) {
 	cases := []struct {
 		name   string
 		packet func() AudioPacket
-		format Format
 		want   error
 	}{
-		{
-			name:   "invalid format",
-			packet: validAudioPacket,
-			format: Format{},
-			want:   ErrInvalidConfig,
-		},
 		{
 			name: "zero stream",
 			packet: func() AudioPacket {
@@ -400,8 +545,7 @@ func TestEncodeAudioErrors(t *testing.T) {
 				p.StreamID = 0
 				return p
 			},
-			format: DefaultFormat(),
-			want:   ErrInvalidPacket,
+			want: ErrInvalidPacket,
 		},
 		{
 			name: "unknown flags",
@@ -410,8 +554,7 @@ func TestEncodeAudioErrors(t *testing.T) {
 				p.Flags = 4
 				return p
 			},
-			format: DefaultFormat(),
-			want:   ErrInvalidPacket,
+			want: ErrInvalidPacket,
 		},
 		{
 			name: "zero frames",
@@ -420,8 +563,7 @@ func TestEncodeAudioErrors(t *testing.T) {
 				p.Frames = 0
 				return p
 			},
-			format: DefaultFormat(),
-			want:   ErrInvalidPacket,
+			want: ErrInvalidPacket,
 		},
 		{
 			name: "short frames",
@@ -430,8 +572,7 @@ func TestEncodeAudioErrors(t *testing.T) {
 				p.Frames = FramesPerPacket - 1
 				return p
 			},
-			format: DefaultFormat(),
-			want:   ErrInvalidPacket,
+			want: ErrInvalidPacket,
 		},
 		{
 			name: "long frames",
@@ -440,8 +581,7 @@ func TestEncodeAudioErrors(t *testing.T) {
 				p.Frames = FramesPerPacket + 1
 				return p
 			},
-			format: DefaultFormat(),
-			want:   ErrInvalidPacket,
+			want: ErrInvalidPacket,
 		},
 		{
 			name: "short samples",
@@ -450,8 +590,7 @@ func TestEncodeAudioErrors(t *testing.T) {
 				p.Samples = p.Samples[:len(p.Samples)-1]
 				return p
 			},
-			format: DefaultFormat(),
-			want:   ErrInvalidPacket,
+			want: ErrInvalidPacket,
 		},
 		{
 			name: "long samples",
@@ -460,14 +599,13 @@ func TestEncodeAudioErrors(t *testing.T) {
 				p.Samples = append(p.Samples, 0)
 				return p
 			},
-			format: DefaultFormat(),
-			want:   ErrInvalidPacket,
+			want: ErrInvalidPacket,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			packet := tc.packet()
-			encoded, err := EncodeAudio(packet, tc.format)
+			encoded, err := EncodeAudio(packet)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("EncodeAudio error = %v, want %v", err, tc.want)
 			}
@@ -475,7 +613,7 @@ func TestEncodeAudioErrors(t *testing.T) {
 				t.Fatalf("EncodeAudio returned %d bytes on error", len(encoded))
 			}
 			prefix := []byte("pre")
-			appended, err := AppendAudio(prefix, packet, tc.format)
+			appended, err := AppendAudio(prefix, packet)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("AppendAudio error = %v, want %v", err, tc.want)
 			}
@@ -486,15 +624,60 @@ func TestEncodeAudioErrors(t *testing.T) {
 	}
 }
 
+func TestCodecInvalidState(t *testing.T) {
+	golden := mustHex(t, goldenPacketHex)
+	var nilCodec *Codec
+	if got := nilCodec.Config(); got != (Config{}) {
+		t.Fatalf("nil Config() = %+v, want zero", got)
+	}
+	if err := nilCodec.ValidateHeader(Header{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil ValidateHeader error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := nilCodec.EncodeHeader(Header{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil EncodeHeader error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := nilCodec.DecodeHeader(golden); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil DecodeHeader error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := nilCodec.EncodeAudio(AudioPacket{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil EncodeAudio error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := nilCodec.DecodeAudio(golden, goldenStreamID); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil DecodeAudio error = %v, want ErrInvalidConfig", err)
+	}
+
+	zero := &Codec{}
+	if _, err := zero.EncodeHeader(Header{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("zero EncodeHeader error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := zero.DecodeHeader(golden); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("zero DecodeHeader error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := zero.EncodeAudio(AudioPacket{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("zero EncodeAudio error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := zero.DecodeAudio(golden, goldenStreamID); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("zero DecodeAudio error = %v, want ErrInvalidConfig", err)
+	}
+
+	packet, err := DefaultCodec().DecodeAudio(golden, 0)
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("zero stream DecodeAudio error = %v, want ErrInvalidConfig", err)
+	}
+	if packet.StreamID != 0 || packet.Frames != 0 || packet.Samples != nil {
+		t.Fatalf("DecodeAudio returned partial packet on error: %+v", packet)
+	}
+}
+
 func TestAppendAudioReusesBuffer(t *testing.T) {
 	golden := mustHex(t, goldenPacketHex)
-	packet, err := DecodeAudio(golden, DefaultFormat(), goldenStreamID)
+	packet, err := DecodeAudio(golden, goldenStreamID)
 	if err != nil {
 		t.Fatalf("DecodeAudio: %v", err)
 	}
 	dst := make([]byte, 3, 3+PacketSize+8)
 	copy(dst, "pre")
-	got, err := AppendAudio(dst, packet, DefaultFormat())
+	got, err := AppendAudio(dst, packet)
 	if err != nil {
 		t.Fatalf("AppendAudio: %v", err)
 	}
@@ -513,7 +696,7 @@ func TestAppendAudioReusesBuffer(t *testing.T) {
 
 	small := make([]byte, 3, 3)
 	copy(small, "new")
-	grown, err := AppendAudio(small, packet, DefaultFormat())
+	grown, err := AppendAudio(small, packet)
 	if err != nil {
 		t.Fatalf("AppendAudio(grow): %v", err)
 	}
@@ -531,7 +714,7 @@ func TestAppendAudioReusesBuffer(t *testing.T) {
 func TestDecodeAudioIntoReusesBuffer(t *testing.T) {
 	golden := mustHex(t, goldenPacketHex)
 	dst := make([]float32, 4, int(Channels)*int(FramesPerPacket))
-	packet, err := DecodeAudioInto(dst, golden, DefaultFormat(), goldenStreamID)
+	packet, err := DecodeAudioInto(dst, golden, goldenStreamID)
 	if err != nil {
 		t.Fatalf("DecodeAudioInto: %v", err)
 	}
@@ -543,7 +726,7 @@ func TestDecodeAudioIntoReusesBuffer(t *testing.T) {
 	}
 
 	before := append([]float32(nil), dst...)
-	if _, err := DecodeAudioInto(dst, golden[:len(golden)-1], DefaultFormat(), goldenStreamID); !errors.Is(err, ErrInvalidPacket) {
+	if _, err := DecodeAudioInto(dst, golden[:len(golden)-1], goldenStreamID); !errors.Is(err, ErrInvalidPacket) {
 		t.Fatalf("DecodeAudioInto truncated error = %v, want ErrInvalidPacket", err)
 	}
 	for i := range before {
@@ -557,7 +740,7 @@ func TestDecodeAudioIntoReusesBuffer(t *testing.T) {
 
 	small := make([]float32, 2, 4)
 	beforeSmall := append([]float32(nil), small...)
-	allocated, err := DecodeAudioInto(small, golden, DefaultFormat(), goldenStreamID)
+	allocated, err := DecodeAudioInto(small, golden, goldenStreamID)
 	if err != nil {
 		t.Fatalf("DecodeAudioInto(allocate): %v", err)
 	}
@@ -571,33 +754,6 @@ func TestDecodeAudioIntoReusesBuffer(t *testing.T) {
 		if small[i] != beforeSmall[i] {
 			t.Fatalf("small dst[%d] changed on allocation: got %v, want %v", i, small[i], beforeSmall[i])
 		}
-	}
-}
-
-func TestDecodeAudioInvalidConfig(t *testing.T) {
-	golden := mustHex(t, goldenPacketHex)
-	cases := []struct {
-		name     string
-		format   Format
-		streamID uint64
-	}{
-		{name: "zero format", format: Format{}, streamID: goldenStreamID},
-		{name: "zero sample rate", format: Format{SampleRate: 0, Channels: 2, FramesPerPacket: 128}, streamID: goldenStreamID},
-		{name: "zero channels", format: Format{SampleRate: 48000, Channels: 0, FramesPerPacket: 128}, streamID: goldenStreamID},
-		{name: "zero frames per packet", format: Format{SampleRate: 48000, Channels: 2, FramesPerPacket: 0}, streamID: goldenStreamID},
-		{name: "payload too large", format: Format{SampleRate: 48000, Channels: 2, FramesPerPacket: 147}, streamID: goldenStreamID},
-		{name: "zero expected stream", format: DefaultFormat(), streamID: 0},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			packet, err := DecodeAudio(golden, tc.format, tc.streamID)
-			if !errors.Is(err, ErrInvalidConfig) {
-				t.Fatalf("DecodeAudio error = %v, want ErrInvalidConfig", err)
-			}
-			if packet.StreamID != 0 || packet.Frames != 0 || packet.Samples != nil {
-				t.Fatalf("DecodeAudio returned partial packet on error: %+v", packet)
-			}
-		})
 	}
 }
 
@@ -648,11 +804,12 @@ func TestDecodeAudioInvalidPackets(t *testing.T) {
 		{name: "header only", data: golden[:HeaderSize], want: ErrInvalidPacket},
 		{name: "trailing byte", data: append(clone(), 0), want: ErrInvalidPacket},
 		{name: "trailing payload", data: append(clone(), make([]byte, 17)...), want: ErrInvalidPacket},
+		{name: "oversized valid prefix", data: append(clone(), make([]byte, MaxPacketSize-len(golden)+1)...), want: ErrInvalidPacket},
 		{name: "oversized invalid buffer", data: make([]byte, MaxPacketSize+1), want: ErrInvalidPacket},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			packet, err := DecodeAudio(tc.data, DefaultFormat(), goldenStreamID)
+			packet, err := DecodeAudio(tc.data, goldenStreamID)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("DecodeAudio error = %v, want %v", err, tc.want)
 			}
@@ -678,7 +835,7 @@ func FuzzDecodeAudio(f *testing.F) {
 	f.Add(hugeLength)
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		packet, err := DecodeAudio(data, DefaultFormat(), goldenStreamID)
+		packet, err := DecodeAudio(data, goldenStreamID)
 		if err != nil {
 			if packet.StreamID != 0 || packet.Frames != 0 || packet.Samples != nil {
 				t.Fatalf("DecodeAudio returned partial packet on error: %+v", packet)
@@ -688,7 +845,7 @@ func FuzzDecodeAudio(f *testing.F) {
 		if len(packet.Samples) != int(Channels)*int(FramesPerPacket) {
 			t.Fatalf("Samples length = %d, want %d", len(packet.Samples), int(Channels)*int(FramesPerPacket))
 		}
-		encoded, err := EncodeAudio(packet, DefaultFormat())
+		encoded, err := EncodeAudio(packet)
 		if err != nil {
 			t.Fatalf("EncodeAudio(decoded): %v", err)
 		}

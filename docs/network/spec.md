@@ -284,12 +284,13 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 ## UDP 音声パケット仕様（NET-003 で確定）
 
 PoC のデータプレーンでクライアントとワーカーが共有する UDP 音声パケットは
-`network/audio` に実装する。制御プレーンで合意したストリーム設定に従い、
-PoC では次の固定パラメータを使う。
+`network/audio` に実装する。デフォルト値は次のとおりで、`network/audio.Config`
+と `Codec` により後から差し替えられる。`DefaultConfig()`、`DefaultCodec()`、
+パッケージ関数はこのデフォルト値を使う。
 
-### 固定パラメータ
+### デフォルトパラメータ
 
-| 項目 | 値 |
+| 項目 | デフォルト値 |
 | --- | --- |
 | サンプルレート | 48000 Hz |
 | チャンネル数 | 2 |
@@ -302,12 +303,18 @@ PoC では次の固定パラメータを使う。
 | パケット形式バージョン | 1 |
 | マジック | ASCII `PWDP` |
 
+- `Config` の項目は `SampleRate`、`Channels`、`FramesPerPacket`、
+  `MaxPacketSize`、`Version`、`Magic`。`NewCodec(config)` は設定を検証して
+  `Codec` を返し、`Codec.Config()` で設定のコピーを取得できる。
+- 32 バイトのヘッダ配置と float32 planar（リトルエンディアン）のサンプル
+  形式はワイヤ形式として固定であり、`Config` では変更しない。
+- 派生サイズは `Config.PayloadSize()` / `PacketSize()` / `MaxPayloadSize()`
+  で取得できる。`MaxPacketSize` は `HeaderSize` より大きく
+  `HeaderSize + 65535` 以下であること、
+  `FramesPerPacket * Channels * 4 <= MaxPayloadSize()` であることを要求する。
 - サンプルレートとチャンネル数は UDP ヘッダに含めない。制御プレーンで
-  合意したストリーム設定（`stream.open`）を両端が使う。コーデックは
-  `Format`（サンプルレート、チャンネル数、`framesPerPacket`）を検証し、
-  正の値で、かつ 1 パケットが 1200 バイト以下になることを要求する。
-  PoC は `DefaultFormat()` の固定値を使う。
-- 1 パケットの `frames` は設定された `framesPerPacket` と一致しなければ
+  合意したストリーム設定を `Config` に反映する。PoC はデフォルト値を使う。
+- 1 パケットの `frames` は設定された `FramesPerPacket` と一致しなければ
   ならない。音声サンプルはチャンネル優先の planar で
   `ch * frames + frame` の順に並べる。
 
@@ -318,14 +325,14 @@ PoC では次の固定パラメータを使う。
 
 | オフセット | サイズ | フィールド | 内容 |
 | --- | --- | --- | --- |
-| 0 | 4 | `magic` | バイト列 `"PWDP"` |
-| 4 | 1 | `version` | パケット形式バージョン（`1` のみ受理） |
+| 0 | 4 | `magic` | `Config.Magic`（デフォルトは `"PWDP"`） |
+| 4 | 1 | `version` | `Config.Version`（デフォルトは `1`、0 は設定不正） |
 | 5 | 1 | `media` | `1` = audio、`2` = midi（PoC では予約。音声コーデックは `1` のみ受理） |
 | 6 | 2 | `flags` | bit0 = discontinuity、bit1 = silence。他のビットは 0 のみ受理 |
 | 8 | 8 | `streamId` | 制御プレーンが割り当てたストリーム ID（0 は不正） |
 | 16 | 4 | `sequence` | ストリームごとのパケット連番。uint32 でラップする |
-| 20 | 2 | `frames` | このパケットが覆うフレーム数。設定の `framesPerPacket` と一致 |
-| 22 | 2 | `payloadLen` | ペイロードのバイト数。`1168` 以下 |
+| 20 | 2 | `frames` | このパケットが覆うフレーム数。設定の `FramesPerPacket` と一致 |
+| 22 | 2 | `payloadLen` | ペイロードのバイト数。設定の `MaxPayloadSize()` 以下（デフォルトは `1168`） |
 | 24 | 8 | `samplePos` | ペイロード先頭フレームのソース時刻（サンプル位置） |
 
 音声ペイロードは次の planar float32（各サンプル 4 バイト、リトルエンディアン）
@@ -342,19 +349,29 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 
 ### 検証とエラー
 
-- `network/audio` は `EncodeHeader` / `DecodeHeader`、`EncodeAudio` /
-  `AppendAudio`、`DecodeAudio` / `DecodeAudioInto`、`Format.Validate` を
-  提供する。`DecodeAudio` は受信側が扱う期待 `streamID` を受け取る。
+- `network/audio` は `Config` / `NewCodec` / `DefaultConfig` /
+  `DefaultCodec`、`Codec.ValidateHeader` / `EncodeHeader` / `DecodeHeader` /
+  `EncodeAudio` / `AppendAudio` / `DecodeAudio` / `DecodeAudioInto` を
+  提供する。パッケージ関数（`EncodeHeader` など）は `DefaultCodec()` を
+  使う。`DecodeAudio` は受信側が扱う期待 `streamID` を受け取る。
 - 切り詰めヘッダ、マジック不一致、未知の `media`、未知の `flags`、
   0 の `streamId` / `frames`、`frames` の設定不一致、`payloadLen` の不一致、
-  ペイロードの切り詰め、余分な末尾バイト、1200 バイト超のパケットは
-  `ErrInvalidPacket` として拒否する。
-- `version` が `1` 以外なら `ErrUnsupportedVersion`、期待 `streamID` と
-  異なるパケットは `ErrUnknownStream` を返す。不正な `Format` や期待
-  `streamID` が 0 のデコード設定は `ErrInvalidConfig` を返す。
-- 検証はサンプル領域の確保より前に完了する。受理するペイロードは最大
-  1168 バイトなので、デコード時のサンプル割り当ては最大 292 要素に
-  収まる。`DecodeAudioInto` は十分な容量の呼び出し側スライスを再利用する。
+  ペイロードの切り詰め、余分な末尾バイト、`MaxPacketSize` / payload 上限超の
+  パケットは `ErrInvalidPacket` として拒否する。
+- パケットの `version` が設定された `Config.Version` と異なる場合は
+  `ErrUnsupportedVersion`、期待 `streamID` と異なるパケットは
+  `ErrUnknownStream` を返す。
+- 不正な `Config`（0 のサンプルレート・チャンネル数・`framesPerPacket`・
+  `Version`、4 バイトでない `Magic`、`HeaderSize` 以下の `MaxPacketSize`、
+  `HeaderSize + 65535` を超える `MaxPacketSize`、`MaxPayloadSize()` を
+  超えるペイロード）や期待 `streamID` が 0 のデコードは
+  `ErrInvalidConfig` を返す。`NewCodec` は不正な設定を拒否し、nil や
+  zero-value の `Codec` のメソッドも `ErrInvalidConfig` を返す。
+- 検証はサンプル領域の確保より前に完了する。受理するペイロードは
+  `MaxPayloadSize()` 以下かつ `payloadLen` フィールドの上限 65535 バイト
+  以下なので、デコード時のサンプル割り当ては最大 16383 要素に収まる
+  （デフォルト設定では最大 292 要素）。`DecodeAudioInto` は十分な容量の
+  呼び出し側スライスを再利用する。
 - 不正パケットではパニックせず、未初期化の `AudioPacket` とエラーを返す。
   エンコード失敗時は `AppendAudio` の出力先を変更しない。
 - `media = 2`（MIDI）のヘッダは形式として予約するが、PoC の音声デコードは
@@ -445,9 +462,9 @@ PoC 後の実行環境（Wine prefix、複数中央ノード、IPC 共有グル�
 であり、下表の未確定事項には含まれない（「制御プレーン PoC メッセージ仕様」
 参照）。制御プレーンの WebSocket ライブラリと接続・トランスポート仕様は
 NET-002 で確定済みであり、同じく下表には含まれない（「制御プレーン
-WebSocket トランスポート」参照）。UDP 音声パケットの固定パラメータと
-コーデック仕様は NET-003 で確定済みであり、下表には含まれない（「UDP 音声
-パケット仕様」参照）。
+WebSocket トランスポート」参照）。UDP 音声パケットのデフォルトパラメータと
+コーデック仕様は NET-003 で確定済みであり、`Config` で差し替え可能なため
+下表には含まれない（「UDP 音声パケット仕様」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |

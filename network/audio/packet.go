@@ -5,41 +5,43 @@ package audio
 import (
 	"errors"
 	"fmt"
+	"math"
 )
 
 const (
-	// PacketVersion is the supported UDP audio packet format version.
+	// PacketVersion is the default UDP audio packet format version.
 	PacketVersion uint8 = 1
 
-	// Magic identifies a plugwith data-plane packet.
+	// Magic is the default plugwith data-plane packet magic.
 	Magic = "PWDP"
 
-	// HeaderSize is the fixed packet header size in bytes.
+	// HeaderSize is the fixed packet header size in bytes. The 32-byte header
+	// layout is part of the wire format.
 	HeaderSize = 32
 
-	// SampleRate is the fixed PoC stream sample rate.
+	// SampleRate is the default stream sample rate.
 	SampleRate uint32 = 48000
 
-	// Channels is the fixed PoC stream channel count.
+	// Channels is the default stream channel count.
 	Channels uint16 = 2
 
-	// FramesPerPacket is the fixed PoC number of frames in one audio packet.
+	// FramesPerPacket is the default number of frames in one audio packet.
 	FramesPerPacket uint16 = 128
 
 	// SampleBytes is the size of one little-endian float32 audio sample.
 	SampleBytes = 4
 
-	// PayloadSize is the fixed PoC audio payload size in bytes.
+	// PayloadSize is the default audio payload size in bytes.
 	PayloadSize = int(FramesPerPacket) * int(Channels) * SampleBytes
 
-	// PacketSize is the fixed PoC UDP audio packet size in bytes.
+	// PacketSize is the default UDP audio packet size in bytes.
 	PacketSize = HeaderSize + PayloadSize
 
-	// MaxPacketSize is the maximum UDP payload accepted for one data packet.
-	// It stays below the IPv6 minimum MTU after IP and UDP headers.
+	// MaxPacketSize is the default maximum UDP payload accepted for one data
+	// packet. It stays below the IPv6 minimum MTU after IP and UDP headers.
 	MaxPacketSize = 1200
 
-	// MaxPayloadSize is the maximum payload carried by one data packet.
+	// MaxPayloadSize is the default maximum payload carried by one data packet.
 	MaxPayloadSize = MaxPacketSize - HeaderSize
 )
 
@@ -81,38 +83,74 @@ const (
 	knownFlags = FlagDiscontinuity | FlagSilence
 )
 
-// Format is the stream configuration needed by the audio packet codec.
-// SampleRate is not encoded on the wire; it is negotiated in stream.open.
-type Format struct {
+// Config configures a Codec. The zero value is invalid; start from
+// DefaultConfig and replace the parameters that differ. The 32-byte header
+// layout and float32 planar sample encoding remain fixed wire format.
+type Config struct {
 	SampleRate      uint32
 	Channels        uint16
 	FramesPerPacket uint16
+	MaxPacketSize   int
+	Version         uint8
+	Magic           string
 }
 
-// DefaultFormat returns the fixed PoC stream format.
-func DefaultFormat() Format {
-	return Format{
+// DefaultConfig returns the default PoC configuration.
+func DefaultConfig() Config {
+	return Config{
 		SampleRate:      SampleRate,
 		Channels:        Channels,
 		FramesPerPacket: FramesPerPacket,
+		MaxPacketSize:   MaxPacketSize,
+		Version:         PacketVersion,
+		Magic:           Magic,
 	}
 }
 
-// Validate checks that f is a positive stream format whose fixed-size packet
-// fits in MaxPacketSize.
-func (f Format) Validate() error {
-	if f.SampleRate == 0 {
+// PayloadSize returns the fixed audio payload size implied by the configured
+// channels and frames per packet.
+func (c Config) PayloadSize() int {
+	return int(c.FramesPerPacket) * int(c.Channels) * SampleBytes
+}
+
+// PacketSize returns the full packet size implied by the configured channels
+// and frames per packet.
+func (c Config) PacketSize() int {
+	return HeaderSize + c.PayloadSize()
+}
+
+// MaxPayloadSize returns the maximum payload allowed by MaxPacketSize.
+func (c Config) MaxPayloadSize() int {
+	return c.MaxPacketSize - HeaderSize
+}
+
+// Validate checks that the configured parameters describe a valid codec.
+func (c Config) Validate() error {
+	if c.SampleRate == 0 {
 		return fmt.Errorf("%w: sample rate must be positive", ErrInvalidConfig)
 	}
-	if f.Channels == 0 {
+	if c.Channels == 0 {
 		return fmt.Errorf("%w: channels must be positive", ErrInvalidConfig)
 	}
-	if f.FramesPerPacket == 0 {
+	if c.FramesPerPacket == 0 {
 		return fmt.Errorf("%w: frames per packet must be positive", ErrInvalidConfig)
 	}
-	payload := uint64(f.FramesPerPacket) * uint64(f.Channels) * SampleBytes
-	if payload > MaxPayloadSize {
-		return fmt.Errorf("%w: payload %d exceeds %d bytes", ErrInvalidConfig, payload, MaxPayloadSize)
+	if c.Version == 0 {
+		return fmt.Errorf("%w: version must be positive", ErrInvalidConfig)
+	}
+	if len(c.Magic) != 4 {
+		return fmt.Errorf("%w: magic must be 4 bytes", ErrInvalidConfig)
+	}
+	if c.MaxPacketSize <= HeaderSize {
+		return fmt.Errorf("%w: max packet size %d must exceed header size %d", ErrInvalidConfig, c.MaxPacketSize, HeaderSize)
+	}
+	if uint64(c.MaxPacketSize) > uint64(HeaderSize)+math.MaxUint16 {
+		return fmt.Errorf("%w: max packet size %d exceeds payload length field capacity", ErrInvalidConfig, c.MaxPacketSize)
+	}
+	maxPayload := c.MaxPacketSize - HeaderSize
+	payload := uint64(c.FramesPerPacket) * uint64(c.Channels) * SampleBytes
+	if payload > uint64(maxPayload) {
+		return fmt.Errorf("%w: payload %d exceeds %d bytes", ErrInvalidConfig, payload, maxPayload)
 	}
 	return nil
 }
@@ -126,26 +164,6 @@ type Header struct {
 	Frames     uint16
 	PayloadLen uint16
 	SamplePos  uint64
-}
-
-// Validate checks header fields independent of the audio stream format.
-func (h Header) Validate() error {
-	if !h.Media.valid() {
-		return invalidf("media %d is not audio or midi", h.Media)
-	}
-	if h.Flags&^knownFlags != 0 {
-		return invalidf("unknown flags 0x%04x", uint16(h.Flags))
-	}
-	if h.StreamID == 0 {
-		return invalidf("stream id must be non-zero")
-	}
-	if h.Frames == 0 {
-		return invalidf("frames must be positive")
-	}
-	if int(h.PayloadLen) > MaxPayloadSize {
-		return invalidf("payload length %d exceeds %d bytes", h.PayloadLen, MaxPayloadSize)
-	}
-	return nil
 }
 
 // AudioPacket is one decoded or to-be-encoded audio packet.
