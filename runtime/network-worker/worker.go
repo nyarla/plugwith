@@ -35,10 +35,13 @@ type Options struct {
 }
 
 type runtimeState struct {
+	cfg      config.WorkerConfig
 	writer   *worker.FrameWriter
 	idPrefix string
 	nextID   uint64
 	pid      int
+
+	instance *PluginInstance
 }
 
 func (r *runtimeState) newID() string {
@@ -59,6 +62,46 @@ func invalid(format string, args ...any) *proto.Error {
 		Code:    proto.ErrorCodeInvalidMessage,
 		Message: fmt.Sprintf(format, args...),
 	}
+}
+
+func pluginError(code proto.ErrorCode, format string, args ...any) *proto.Error {
+	return &proto.Error{
+		Code:    code,
+		Message: fmt.Sprintf(format, args...),
+	}
+}
+
+func (r *runtimeState) createInstance() (*worker.InstanceInfo, *proto.Error) {
+	if r.instance != nil {
+		return nil, invalid("plugin instance already exists")
+	}
+	instance, err := NewPluginInstance(r.cfg)
+	if err != nil {
+		return nil, pluginError(proto.ErrorCodePluginLoadFailed, "load plugin: %v", err)
+	}
+	r.instance = instance
+	return instance.Info(), nil
+}
+
+func (r *runtimeState) destroyInstance() *proto.Error {
+	if r.instance == nil {
+		return pluginError(proto.ErrorCodeUnknownInstance, "worker has no active plugin instance")
+	}
+	instance := r.instance
+	r.instance = nil
+	if err := instance.Close(); err != nil {
+		return pluginError(proto.ErrorCodePluginLoadFailed, "close plugin: %v", err)
+	}
+	return nil
+}
+
+func (r *runtimeState) closeInstance() error {
+	if r.instance == nil {
+		return nil
+	}
+	instance := r.instance
+	r.instance = nil
+	return instance.Close()
 }
 
 func newErrorFrame(id, replyTo string, perr *proto.Error) (*worker.Message, error) {
@@ -86,8 +129,9 @@ func (r *runtimeState) writeError(replyTo string, perr *proto.Error) error {
 }
 
 // Run runs the worker local-control loop using in/out as the supervisor IPC
-// streams. In NET-006 the worker only performs startup/control lifecycle and
-// does not load a plugin yet.
+// streams. The configured plugin is loaded and closed by local instance.create
+// and instance.destroy requests; shutdown and EOF also close an active
+// instance before the worker exits.
 func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -115,7 +159,8 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 	}
 	reader := worker.NewFrameReader(in, maxFrame)
 	writer := worker.NewFrameWriter(out, maxFrame)
-	state := &runtimeState{writer: writer, idPrefix: idPrefix, pid: pid}
+	state := &runtimeState{cfg: cfg, writer: writer, idPrefix: idPrefix, pid: pid}
+	defer func() { _ = state.closeInstance() }()
 
 	ready, err := worker.NewNotification(state.newID(), worker.TypeReady, &worker.Ready{PID: pid})
 	if err != nil {
@@ -175,7 +220,43 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 			if err := state.writeMessage(resp); err != nil {
 				return err
 			}
+		case worker.TypeInstanceCreate:
+			info, perr := state.createInstance()
+			if perr != nil {
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			resp, err := worker.NewSuccessResponse(msg, state.newID(), info)
+			if err != nil {
+				return err
+			}
+			if err := state.writeMessage(resp); err != nil {
+				return err
+			}
+		case worker.TypeInstanceDestroy:
+			if perr := state.destroyInstance(); perr != nil {
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			resp, err := worker.NewSuccessResponse(msg, state.newID(), &worker.InstanceDestroyed{State: worker.InstanceStateStopped})
+			if err != nil {
+				return err
+			}
+			if err := state.writeMessage(resp); err != nil {
+				return err
+			}
 		case worker.TypeShutdown:
+			if err := state.closeInstance(); err != nil {
+				perr := pluginError(proto.ErrorCodePluginLoadFailed, "close plugin: %v", err)
+				if writeErr := state.writeError(msg.ID, perr); writeErr != nil {
+					return writeErr
+				}
+				return err
+			}
 			resp, err := worker.NewSuccessResponse(msg, state.newID(), &worker.ShutdownResult{State: worker.ShutdownStateStopped})
 			if err != nil {
 				return err

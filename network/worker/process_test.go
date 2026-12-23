@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nyarla/plugwith/internal/clapfixture"
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/proto"
 )
@@ -133,6 +134,97 @@ func TestProcessLifecycle(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "TODO") {
 		t.Fatalf("unexpected stderr: %s", stderr.String())
+	}
+}
+
+func TestProcessInstanceCreateFailureKeepsWorkerAlive(t *testing.T) {
+	bin := builtWorkerBinary(t)
+	p, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: bin,
+		Config:     processTestConfig(t),
+	})
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	defer p.Close()
+	if _, err := p.CreateInstance(context.Background()); err == nil {
+		t.Fatal("CreateInstance with a missing plugin succeeded")
+	} else {
+		perr, ok := AsError(err)
+		if !ok || perr.Code != proto.ErrorCodePluginLoadFailed {
+			t.Fatalf("CreateInstance error = %v, want plugin_load_failed", err)
+		}
+	}
+	if _, err := p.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping after load failure: %v", err)
+	}
+	if _, err := p.DestroyInstance(context.Background()); err == nil {
+		t.Fatal("DestroyInstance without an active instance succeeded")
+	} else {
+		perr, ok := AsError(err)
+		if !ok || perr.Code != proto.ErrorCodeUnknownInstance {
+			t.Fatalf("DestroyInstance error = %v, want unknown_instance", err)
+		}
+	}
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+func TestProcessInstanceLifecycle(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping native CLAP fixture in short mode")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skipf("native CLAP fixture is not available on %s", runtime.GOOS)
+	}
+	if _, err := clapfixture.Compiler(); err != nil {
+		t.Skipf("C compiler not available: %v", err)
+	}
+	pluginPath, err := clapfixture.Build(t.TempDir(), clapfixture.Spec{Name: "gain", Source: "gain"})
+	if err != nil {
+		t.Fatalf("build gain fixture: %v", err)
+	}
+	cfg := config.DefaultWorkerConfig()
+	cfg.PluginPath = pluginPath
+	p, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: builtWorkerBinary(t),
+		Config:     cfg,
+	})
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	defer p.Close()
+	info, err := p.CreateInstance(context.Background())
+	if err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	if info.Name != "Gain" || info.Inputs != 2 || info.Outputs != 2 ||
+		info.SampleRate != 48000 || info.FramesPerPacket != 128 || info.State != InstanceStateCreated {
+		t.Fatalf("InstanceInfo = %+v", info)
+	}
+	if _, err := p.CreateInstance(context.Background()); err == nil {
+		t.Fatal("duplicate CreateInstance succeeded")
+	} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeInvalidMessage {
+		t.Fatalf("duplicate CreateInstance error = %v, want invalid_message", err)
+	}
+	destroyed, err := p.DestroyInstance(context.Background())
+	if err != nil {
+		t.Fatalf("DestroyInstance: %v", err)
+	}
+	if destroyed.State != InstanceStateStopped {
+		t.Fatalf("InstanceDestroyed = %+v", destroyed)
+	}
+	if _, err := p.DestroyInstance(context.Background()); err == nil {
+		t.Fatal("second DestroyInstance succeeded")
+	} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeUnknownInstance {
+		t.Fatalf("second DestroyInstance error = %v, want unknown_instance", err)
+	}
+	if _, err := p.CreateInstance(context.Background()); err != nil {
+		t.Fatalf("CreateInstance after destroy: %v", err)
+	}
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
 	}
 }
 

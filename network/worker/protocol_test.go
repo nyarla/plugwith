@@ -49,6 +49,8 @@ func mustErrorMessage(t *testing.T, id, replyTo string, code proto.ErrorCode) *M
 func TestMessageRoundTrip(t *testing.T) {
 	pingReq := mustRequest(t, "p-1", TypePing, &Ping{})
 	shutdownReq := mustRequest(t, "s-1", TypeShutdown, &Shutdown{Reason: "done"})
+	createReq := mustRequest(t, "c-1", TypeInstanceCreate, &InstanceCreate{})
+	destroyReq := mustRequest(t, "d-1", TypeInstanceDestroy, &InstanceDestroy{})
 	ready := mustRequest(t, "r-1", TypeReady, &Ready{PID: 1234})
 
 	cases := []struct {
@@ -58,8 +60,14 @@ func TestMessageRoundTrip(t *testing.T) {
 		{name: "ready event", msg: ready},
 		{name: "ping request", msg: pingReq},
 		{name: "shutdown request", msg: shutdownReq},
+		{name: "instance create request", msg: createReq},
+		{name: "instance destroy request", msg: destroyReq},
 		{name: "ping response", msg: mustSuccess(t, pingReq, "p-2", &PingResult{PID: 1234})},
 		{name: "shutdown response", msg: mustSuccess(t, shutdownReq, "s-2", &ShutdownResult{State: ShutdownStateStopped})},
+		{name: "instance create response", msg: mustSuccess(t, createReq, "c-2", &InstanceInfo{
+			Name: "Gain", Inputs: 2, Outputs: 2, SampleRate: 48000, FramesPerPacket: 128, State: InstanceStateCreated,
+		})},
+		{name: "instance destroy response", msg: mustSuccess(t, destroyReq, "d-2", &InstanceDestroyed{State: InstanceStateStopped})},
 		{name: "error response", msg: mustErrorMessage(t, "e-1", "p-1", proto.ErrorCodeInvalidMessage)},
 		{name: "error notification", msg: mustErrorMessage(t, "e-2", "", proto.ErrorCodeInvalidMessage)},
 	}
@@ -102,6 +110,25 @@ func TestMessageRoundTrip(t *testing.T) {
 					}
 				} else if got, ok := decoded.Result.(*ShutdownResult); !ok || got.State != ShutdownStateStopped {
 					t.Fatalf("decoded shutdown result = %#v", decoded.Result)
+				}
+			case TypeInstanceCreate:
+				if tc.msg.OK == nil {
+					if _, ok := decoded.Payload.(*InstanceCreate); !ok {
+						t.Fatalf("decoded instance.create payload = %#v", decoded.Payload)
+					}
+				} else if got, ok := decoded.Result.(*InstanceInfo); !ok ||
+					got.Name != "Gain" || got.Inputs != 2 || got.Outputs != 2 ||
+					got.SampleRate != 48000 || got.FramesPerPacket != 128 ||
+					got.State != InstanceStateCreated {
+					t.Fatalf("decoded instance.create result = %#v", decoded.Result)
+				}
+			case TypeInstanceDestroy:
+				if tc.msg.OK == nil {
+					if _, ok := decoded.Payload.(*InstanceDestroy); !ok {
+						t.Fatalf("decoded instance.destroy payload = %#v", decoded.Payload)
+					}
+				} else if got, ok := decoded.Result.(*InstanceDestroyed); !ok || got.State != InstanceStateStopped {
+					t.Fatalf("decoded instance.destroy result = %#v", decoded.Result)
 				}
 			case TypeError:
 				if decoded.Error == nil || decoded.Error.Code != proto.ErrorCodeInvalidMessage {
@@ -151,6 +178,15 @@ func TestDecodeValidation(t *testing.T) {
 		{name: "failure with result", raw: `{"v":1,"type":"ping","id":"2","replyTo":"1","ok":false,"result":{"pid":1},"error":{"code":"invalid_message","message":"x"}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "ping zero pid result", raw: `{"v":1,"type":"ping","id":"2","replyTo":"1","ok":true,"result":{"pid":0}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "shutdown wrong state", raw: `{"v":1,"type":"shutdown","id":"2","replyTo":"1","ok":true,"result":{"state":"running"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance create null payload", raw: `{"v":1,"type":"instance.create","id":"1","payload":null}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance create array payload", raw: `{"v":1,"type":"instance.create","id":"1","payload":[]}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance create missing result", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance create negative channels", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"inputs":-1,"outputs":2,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance create zero sample rate", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"inputs":2,"outputs":2,"sampleRate":0,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance create zero frames", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"inputs":2,"outputs":2,"sampleRate":48000,"framesPerPacket":0,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance create wrong state", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"inputs":2,"outputs":2,"sampleRate":48000,"framesPerPacket":128,"state":"stopped"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance destroy null payload", raw: `{"v":1,"type":"instance.destroy","id":"1","payload":null}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance destroy wrong state", raw: `{"v":1,"type":"instance.destroy","id":"2","replyTo":"1","ok":true,"result":{"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "ready success response", raw: `{"v":1,"type":"ready","id":"2","replyTo":"1","ok":true,"result":{"pid":1}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "error ok true", raw: `{"v":1,"type":"error","id":"2","replyTo":"1","ok":true,"error":{"code":"invalid_message","message":"x"}}`, code: proto.ErrorCodeInvalidMessage},
 		{name: "error missing ok", raw: `{"v":1,"type":"error","id":"2","error":{"code":"invalid_message","message":"x"}}`, code: proto.ErrorCodeInvalidMessage},
@@ -218,6 +254,12 @@ func TestConstructorsAndValidationErrors(t *testing.T) {
 	}
 	if _, err := NewRequest("1", TypePing, Ping{}); err != nil {
 		t.Fatalf("NewRequest with value payload: %v", err)
+	}
+	if _, err := NewRequest("1", TypeInstanceCreate, &Ping{}); err == nil {
+		t.Fatal("NewRequest with wrong instance.create payload succeeded")
+	}
+	if _, err := NewRequest("1", TypeInstanceDestroy, &Ping{}); err == nil {
+		t.Fatal("NewRequest with wrong instance.destroy payload succeeded")
 	}
 	if _, err := NewSuccessResponse(nil, "2", &PingResult{PID: 1}); err == nil {
 		t.Fatal("NewSuccessResponse(nil) succeeded")

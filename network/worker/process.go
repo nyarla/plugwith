@@ -602,6 +602,35 @@ func (p *Process) Ping(ctx context.Context) (*PingResult, error) {
 	return result, nil
 }
 
+// CreateInstance asks the worker to load its configured plugin and returns
+// the created instance information. Initial plugin loading can exceed the
+// default RequestTimeout, so callers with slow plugins may pass a longer
+// context deadline.
+func (p *Process) CreateInstance(ctx context.Context) (*InstanceInfo, error) {
+	msg, err := p.Request(ctx, TypeInstanceCreate, &InstanceCreate{})
+	if err != nil {
+		return nil, err
+	}
+	result, ok := msg.Result.(*InstanceInfo)
+	if !ok || result == nil {
+		return nil, fmt.Errorf("%w: unexpected instance.create result %T", ErrProtocol, msg.Result)
+	}
+	return result, nil
+}
+
+// DestroyInstance asks the worker to close its active plugin instance.
+func (p *Process) DestroyInstance(ctx context.Context) (*InstanceDestroyed, error) {
+	msg, err := p.Request(ctx, TypeInstanceDestroy, &InstanceDestroy{})
+	if err != nil {
+		return nil, err
+	}
+	result, ok := msg.Result.(*InstanceDestroyed)
+	if !ok || result == nil {
+		return nil, fmt.Errorf("%w: unexpected instance.destroy result %T", ErrProtocol, msg.Result)
+	}
+	return result, nil
+}
+
 // Shutdown requests a clean worker shutdown and waits for the process to exit.
 func (p *Process) Shutdown(ctx context.Context) error {
 	if ctx == nil {
