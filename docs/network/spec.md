@@ -126,6 +126,88 @@
 | 中央ノード間制御（PoC 後） | ピア接続、カタログ同期、クロス中央ノードの要求転送 | 中央ノード ↔ 中央ノード | いいえ |
 | 将来の制御・データ（PoC 後） | パラメータ、state、MIDI、複数ストリームの設定とデータ | クライアント / 実行ノード / ワーカー間 | いいえ |
 
+## 制御プレーン PoC メッセージ仕様（NET-001 で確定）
+
+制御プレーンの JSON メッセージ型と検証規則は `network/proto` に実装し、
+中央ノード・実行ノード・クライアントで共有する。
+
+### 共通エンベロープ
+
+エンベロープは次のフィールドを持つ。
+
+| フィールド | 必須 | 内容 |
+| --- | --- | --- |
+| `v` | はい | プロトコルバージョン。整数 `1` のみ受け付ける |
+| `type` | はい | メッセージ種別。既知の種別のみ受け付ける |
+| `id` | はい | 送信ノード内で一意な空でないメッセージ ID |
+| `replyTo` | 応答時 | 応答先の要求 `id` |
+| `sessionId` | セッション操作時 | セッション ID。`session.close`、`instance.*`、`connection.*`、`stream.*`、`event.*` で必須 |
+| `ok` | 応答時 | 応答の成否。要求・イベントでは省略する |
+| `payload` | 要求・イベント時 | 型付きペイロード。JSON オブジェクトでなければならない |
+| `result` | 成功応答時 | 型付き結果。`ok: true` のとき必須の JSON オブジェクト |
+| `error` | 失敗応答時 | `{"code": "...", "message": "..."}`。`ok: false` のとき必須 |
+
+要求・イベントは `ok` / `replyTo` / `result` / `error` を持たない。応答は
+`ok` を持ち、`ok: true` なら `result` のみ、`ok: false` なら `error` のみを
+持つ。応答に `payload` を含めず、要求・イベントに `result` / `error` を
+含めない。`error` 種別は `ok: false` と `error` を持ち、`replyTo` は任意とする。
+`welcome` と `heartbeat.ack` は応答専用の種別であり、要求として送れない。
+`docs/network/draft.md` にある `session.start` / `session.stop` / `stream.ready` は
+PoC のタスク一覧に含まれないため、NET-001 のメッセージ型には含めない。
+
+### メッセージ種別と型
+
+| 種別 | 要求・イベントの Go 型 | 成功応答の結果型 |
+| --- | --- | --- |
+| `hello` | `Hello` | `welcome` の `Welcome` |
+| `welcome` | （応答専用） | `Welcome` |
+| `heartbeat` | `Heartbeat` | `heartbeat.ack` の `HeartbeatAck` |
+| `heartbeat.ack` | （応答専用） | `HeartbeatAck` |
+| `session.create` | `SessionCreate` | `SessionCreated` |
+| `session.close` | `SessionClose` | `SessionClosed` |
+| `instance.create` | `InstanceCreate` | `InstanceInfo` |
+| `instance.destroy` | `InstanceDestroy` | `InstanceDestroyed` |
+| `connection.create` | `ConnectionCreate` | `ConnectionInfo` |
+| `connection.remove` | `ConnectionRemove` | `ConnectionRemoved` |
+| `stream.open` | `StreamOpen` | `StreamOpenResult` |
+| `stream.start` | `StreamStart` | `StreamStartResult` |
+| `stream.close` | `StreamClose` | `StreamCloseResult` |
+| `event.instance_lost` | `EventInstanceLost` | （イベント） |
+| `event.stream_state` | `EventStreamState` | （イベント） |
+| `event.param_changed` | `EventParamChanged` | （イベント） |
+| `error` | （エラー専用） | — |
+
+`hello` の要求は `role`（`client` / `exec`）、任意の能力・UDP エンドポイント・
+カタログを持つ。`welcome` の結果は `nodeId` を必須とする。`session.create` は
+正の `sampleRate` を必須とする。`instance.create` は `plugin`（`format` と
+`id` または `path`）を必須とする。`connection.create` は `source` /
+`destination` のエンドポイント参照を必須とする。`stream.open` は正の
+`streamId`、`media`（`audio` / `midi`）、`sampleRate`、`framesPerPacket` と、
+音声ストリームでは正の `channels` を必須とする。`stream.start` と
+`stream.close` は正の `streamId` を必須とする。イベントは対象の
+`instanceId` / `streamId` と、必要に応じて状態・エラーを持つ。
+
+### 検証とエラー
+
+- 不正な JSON、JSON オブジェクト以外の入力、フィールド型の不一致、必須
+  フィールド欠落、`payload` / `result` の型不一致、応答フィールドの矛盾は
+  `invalid_message` を返す。
+- `v` が `1` 以外の整数なら `unsupported_version` を返す。
+- 未知の `type` は `unsupported_message` を返す。
+- エラーは常に `{"code", "message"}` の構造化された `Error` に変換し、
+  呼び出し側はデコード結果をエラー応答へ変換できる。不正入力でパニック
+  させず、プロセスを落とさない。
+- 未知のフィールドはエンベロープ・ペイロード・結果・エラーの各階層で
+  無視する（将来の追加フィールドとの互換性のため）。未知フィールドは
+  再エンコード時には保持しない。
+- エラーコードは固定の文字列（`invalid_message`、`unsupported_version`、
+  `unsupported_message`、`unknown_session`、`unknown_instance`、
+  `plugin_not_found`、`plugin_load_failed`、`environment_unavailable`、
+  `architecture_mismatch`、`sample_rate_mismatch`、`port_not_found`、
+  `connection_conflict`、`udp_unreachable`、`ipc_group_unavailable`、
+  `ipc_group_conflict`、`timeout`、`node_unavailable`、`peer_unavailable`、
+  `state_too_large`、`permission_denied`）を使う。
+
 ## 状態と遷移
 
 ### セッション（PoC で決定）
@@ -206,6 +288,10 @@ PoC 後の実行環境（Wine prefix、複数中央ノード、IPC 共有グル�
   `docs/network/draft.md` に試案があるが、正式な決定は未確定である。
 
 ## 未確定事項
+
+制御プレーンの共通エンベロープ・メッセージ型・検証規則は NET-001 で確定済み
+であり、下表の未確定事項には含まれない（「制御プレーン PoC メッセージ仕様」
+参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
