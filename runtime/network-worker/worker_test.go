@@ -1,4 +1,4 @@
-package worker
+package networkworker
 
 import (
 	"bytes"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/proto"
+	"github.com/nyarla/plugwith/network/worker"
 )
 
 func testWorkerConfig(t *testing.T) config.WorkerConfig {
@@ -20,19 +21,37 @@ func testWorkerConfig(t *testing.T) config.WorkerConfig {
 	return cfg
 }
 
-func frameLine(t *testing.T, m *Message) []byte {
+func mustRequest(t *testing.T, id string, typ worker.MessageType, payload any) *worker.Message {
 	t.Helper()
-	data, err := Encode(m)
+	m, err := worker.NewRequest(id, typ, payload)
+	if err != nil {
+		t.Fatalf("NewRequest(%q, %s): %v", id, typ, err)
+	}
+	return m
+}
+
+func mustSuccess(t *testing.T, req *worker.Message, id string, result any) *worker.Message {
+	t.Helper()
+	m, err := worker.NewSuccessResponse(req, id, result)
+	if err != nil {
+		t.Fatalf("NewSuccessResponse: %v", err)
+	}
+	return m
+}
+
+func frameLine(t *testing.T, m *worker.Message) []byte {
+	t.Helper()
+	data, err := worker.Encode(m)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
 	return append(data, '\n')
 }
 
-func readAllMessages(t *testing.T, data []byte) []*Message {
+func readAllMessages(t *testing.T, data []byte) []*worker.Message {
 	t.Helper()
-	r := NewFrameReader(bytes.NewReader(data), DefaultMaxFrameBytes)
-	var out []*Message
+	r := worker.NewFrameReader(bytes.NewReader(data), worker.DefaultMaxFrameBytes)
+	var out []*worker.Message
 	for {
 		frame, err := r.ReadFrame()
 		if errors.Is(err, io.EOF) {
@@ -41,7 +60,7 @@ func readAllMessages(t *testing.T, data []byte) []*Message {
 		if err != nil {
 			t.Fatalf("ReadFrame: %v", err)
 		}
-		msg, err := Decode(frame)
+		msg, err := worker.Decode(frame)
 		if err != nil {
 			t.Fatalf("Decode(%q): %v", frame, err)
 		}
@@ -52,13 +71,13 @@ func readAllMessages(t *testing.T, data []byte) []*Message {
 func TestWorkerRunLifecycle(t *testing.T) {
 	cfg := testWorkerConfig(t)
 	var input bytes.Buffer
-	input.Write(frameLine(t, mustRequest(t, "ping-1", TypePing, &Ping{})))
+	input.Write(frameLine(t, mustRequest(t, "ping-1", worker.TypePing, &worker.Ping{})))
 	input.WriteString("{not json\n")
 	input.WriteString(`{"v":1,"type":"future.command","id":"unknown-1","payload":{}}` + "\n")
 	input.WriteString(`{"v":1,"type":"ping","id":"bad-payload","payload":[]}` + "\n")
-	input.Write(frameLine(t, mustRequest(t, "ready-in", TypeReady, &Ready{PID: 1})))
-	input.Write(frameLine(t, mustSuccess(t, mustRequest(t, "old", TypePing, &Ping{}), "resp-in", &PingResult{PID: 1})))
-	input.Write(frameLine(t, mustRequest(t, "shutdown-1", TypeShutdown, &Shutdown{Reason: "test done"})))
+	input.Write(frameLine(t, mustRequest(t, "ready-in", worker.TypeReady, &worker.Ready{PID: 1})))
+	input.Write(frameLine(t, mustSuccess(t, mustRequest(t, "old", worker.TypePing, &worker.Ping{}), "resp-in", &worker.PingResult{PID: 1})))
+	input.Write(frameLine(t, mustRequest(t, "shutdown-1", worker.TypeShutdown, &worker.Shutdown{Reason: "test done"})))
 	// Bytes after shutdown must not be processed because shutdown exits the loop.
 	input.WriteString("{ignored after shutdown}\n")
 
@@ -70,20 +89,20 @@ func TestWorkerRunLifecycle(t *testing.T) {
 	if len(msgs) != 8 {
 		t.Fatalf("got %d messages, want 8: %#v", len(msgs), msgs)
 	}
-	ready, ok := msgs[0].Payload.(*Ready)
-	if msgs[0].Type != TypeReady || !ok || ready.PID != os.Getpid() {
+	ready, ok := msgs[0].Payload.(*worker.Ready)
+	if msgs[0].Type != worker.TypeReady || !ok || ready.PID != os.Getpid() {
 		t.Fatalf("first message = %#v", msgs[0])
 	}
 	pingResp := msgs[1]
-	if pingResp.Type != TypePing || pingResp.ReplyTo != "ping-1" || pingResp.OK == nil || !*pingResp.OK {
+	if pingResp.Type != worker.TypePing || pingResp.ReplyTo != "ping-1" || pingResp.OK == nil || !*pingResp.OK {
 		t.Fatalf("ping response = %#v", pingResp)
 	}
-	if result, ok := pingResp.Result.(*PingResult); !ok || result.PID != os.Getpid() {
+	if result, ok := pingResp.Result.(*worker.PingResult); !ok || result.PID != os.Getpid() {
 		t.Fatalf("ping result = %#v", pingResp.Result)
 	}
 
 	expectedErrors := []struct {
-		msg     *Message
+		msg     *worker.Message
 		code    proto.ErrorCode
 		replyTo string
 	}{
@@ -95,7 +114,7 @@ func TestWorkerRunLifecycle(t *testing.T) {
 	}
 	for i, ae := range expectedErrors {
 		m := ae.msg
-		if m.Type != TypeError || m.OK == nil || *m.OK || m.Error == nil {
+		if m.Type != worker.TypeError || m.OK == nil || *m.OK || m.Error == nil {
 			t.Fatalf("error message %d = %#v", i, m)
 		}
 		if m.Error.Code != ae.code {
@@ -109,11 +128,11 @@ func TestWorkerRunLifecycle(t *testing.T) {
 		}
 	}
 	shutdownResp := msgs[7]
-	if shutdownResp.Type != TypeShutdown || shutdownResp.ReplyTo != "shutdown-1" ||
+	if shutdownResp.Type != worker.TypeShutdown || shutdownResp.ReplyTo != "shutdown-1" ||
 		shutdownResp.OK == nil || !*shutdownResp.OK {
 		t.Fatalf("shutdown response = %#v", shutdownResp)
 	}
-	if result, ok := shutdownResp.Result.(*ShutdownResult); !ok || result.State != ShutdownStateStopped {
+	if result, ok := shutdownResp.Result.(*worker.ShutdownResult); !ok || result.State != worker.ShutdownStateStopped {
 		t.Fatalf("shutdown result = %#v", shutdownResp.Result)
 	}
 }
@@ -124,7 +143,7 @@ func TestWorkerRunEOFReturnsCleanly(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	msgs := readAllMessages(t, out.Bytes())
-	if len(msgs) != 1 || msgs[0].Type != TypeReady {
+	if len(msgs) != 1 || msgs[0].Type != worker.TypeReady {
 		t.Fatalf("messages = %#v", msgs)
 	}
 }
@@ -134,7 +153,7 @@ func TestWorkerRunOversizedFrameRecovers(t *testing.T) {
 	var input bytes.Buffer
 	input.WriteString(strings.Repeat("x", 512))
 	input.WriteByte('\n')
-	input.Write(frameLine(t, mustRequest(t, "shutdown-1", TypeShutdown, &Shutdown{})))
+	input.Write(frameLine(t, mustRequest(t, "shutdown-1", worker.TypeShutdown, &worker.Shutdown{})))
 	var out bytes.Buffer
 	if err := Run(cfg, &input, &out, Options{MaxFrameBytes: 256}); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -143,10 +162,10 @@ func TestWorkerRunOversizedFrameRecovers(t *testing.T) {
 	if len(msgs) != 3 {
 		t.Fatalf("got %d messages, want 3: %#v", len(msgs), msgs)
 	}
-	if msgs[1].Type != TypeError || msgs[1].Error == nil || msgs[1].Error.Code != proto.ErrorCodeInvalidMessage {
+	if msgs[1].Type != worker.TypeError || msgs[1].Error == nil || msgs[1].Error.Code != proto.ErrorCodeInvalidMessage {
 		t.Fatalf("oversized response = %#v", msgs[1])
 	}
-	if msgs[2].Type != TypeShutdown || msgs[2].ReplyTo != "shutdown-1" {
+	if msgs[2].Type != worker.TypeShutdown || msgs[2].ReplyTo != "shutdown-1" {
 		t.Fatalf("shutdown response = %#v", msgs[2])
 	}
 }
@@ -154,11 +173,11 @@ func TestWorkerRunOversizedFrameRecovers(t *testing.T) {
 func TestWorkerRunTruncatedFrame(t *testing.T) {
 	var out bytes.Buffer
 	err := Run(testWorkerConfig(t), strings.NewReader(`{"v":1`), &out, Options{})
-	if !errors.Is(err, ErrTruncatedFrame) {
+	if !errors.Is(err, worker.ErrTruncatedFrame) {
 		t.Fatalf("Run error = %v, want ErrTruncatedFrame", err)
 	}
 	msgs := readAllMessages(t, out.Bytes())
-	if len(msgs) != 2 || msgs[1].Type != TypeError ||
+	if len(msgs) != 2 || msgs[1].Type != worker.TypeError ||
 		msgs[1].Error == nil || msgs[1].Error.Code != proto.ErrorCodeInvalidMessage {
 		t.Fatalf("messages = %#v", msgs)
 	}
@@ -178,22 +197,22 @@ func TestWorkerRunInvalidConfig(t *testing.T) {
 
 func TestRunCLI(t *testing.T) {
 	cfg := testWorkerConfig(t)
-	shutdown := mustRequest(t, "s1", TypeShutdown, &Shutdown{})
+	shutdown := mustRequest(t, "s1", worker.TypeShutdown, &worker.Shutdown{})
 	var input bytes.Buffer
 	input.Write(frameLine(t, shutdown))
 	var stdout, stderr bytes.Buffer
-	code := RunCLI([]string{"-plugin", cfg.PluginPath}, &input, &stdout, &stderr)
+	code := runCLI([]string{"-plugin", cfg.PluginPath}, &input, &stdout, &stderr)
 	if code != 0 {
-		t.Fatalf("RunCLI code = %d, stderr = %s", code, stderr.String())
+		t.Fatalf("runCLI code = %d, stderr = %s", code, stderr.String())
 	}
 	msgs := readAllMessages(t, stdout.Bytes())
-	if len(msgs) != 2 || msgs[0].Type != TypeReady || msgs[1].Type != TypeShutdown {
+	if len(msgs) != 2 || msgs[0].Type != worker.TypeReady || msgs[1].Type != worker.TypeShutdown {
 		t.Fatalf("messages = %#v", msgs)
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunCLI([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
+	code = runCLI([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("help code = %d, stderr = %s", code, stderr.String())
 	}
@@ -203,21 +222,21 @@ func TestRunCLI(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunCLI([]string{"-unknown"}, strings.NewReader(""), &stdout, &stderr)
+	code = runCLI([]string{"-unknown"}, strings.NewReader(""), &stdout, &stderr)
 	if code != 2 {
 		t.Fatalf("bad flag code = %d, stderr = %s", code, stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunCLI(nil, strings.NewReader(""), &stdout, &stderr)
+	code = runCLI(nil, strings.NewReader(""), &stdout, &stderr)
 	if code != 2 || !strings.Contains(stderr.String(), "plugin") {
 		t.Fatalf("missing plugin code = %d, stderr = %s", code, stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = RunCLI([]string{"-plugin", cfg.PluginPath}, strings.NewReader(`{"v":1`), &stdout, &stderr)
+	code = runCLI([]string{"-plugin", cfg.PluginPath}, strings.NewReader(`{"v":1`), &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "truncated") {
 		t.Fatalf("truncated code = %d, stderr = %s", code, stderr.String())
 	}

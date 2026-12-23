@@ -1,5 +1,5 @@
-// Package worker implements the network PoC worker process and the framed
-// local control IPC used between the execution-node supervisor and a worker.
+// Package worker implements the framed local control IPC and supervisor-side
+// process handling shared between the execution-node supervisor and workers.
 package worker
 
 import (

@@ -521,8 +521,12 @@ planar サンプルを返す。
 ## ワーカープロセスとローカル制御 IPC（NET-006 で確定）
 
 ワーカーの実行ファイル `cmd/plugwith-net-worker`（実行名の既定は
-`plugwith-net-worker`）、ローカル制御 IPC、起動・終了ライフサイクルは
-`network/worker` に実装する。NET-006 時点のワーカーはプラグインをまだ
+`plugwith-net-worker`）のプロセスアプリケーション（`Main` / `Run`、
+起動・終了ライフサイクル）は `runtime/network-worker`（Go パッケージ名
+`networkworker`）に、ローカル制御 IPC のフレーミング・メッセージ型・
+スーパーバイザ側のプロセス管理は `network/worker` に実装する。
+`cmd/plugwith-net-worker` は `cmd/plugwith` と同様に `Main(os.Args[1:])`
+を呼び出して終了コードを返す。NET-006 時点のワーカーはプラグインをまだ
 ロードせず、設定検証・起動完了通知・制御コマンド処理・終了処理のみを行う。
 
 ### フレーミングとエンベロープ

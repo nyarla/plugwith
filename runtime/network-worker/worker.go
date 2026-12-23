@@ -1,4 +1,7 @@
-package worker
+// Package networkworker implements the network PoC worker process
+// application. It parses worker configuration, runs the worker local-control
+// loop over the framed IPC streams, and provides the process entry point.
+package networkworker
 
 import (
 	"bytes"
@@ -13,16 +16,18 @@ import (
 
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/proto"
+	"github.com/nyarla/plugwith/network/worker"
 )
 
 // Options configures the worker runtime.
 type Options struct {
-	// MaxFrameBytes bounds one local IPC frame. Zero uses DefaultMaxFrameBytes.
+	// MaxFrameBytes bounds one local IPC frame. Zero uses
+	// worker.DefaultMaxFrameBytes.
 	MaxFrameBytes int
 }
 
 type runtimeState struct {
-	writer *FrameWriter
+	writer *worker.FrameWriter
 	nextID uint64
 	pid    int
 }
@@ -32,16 +37,39 @@ func (r *runtimeState) newID() string {
 	return "worker-" + strconv.FormatUint(r.nextID, 10)
 }
 
-func (r *runtimeState) writeMessage(m *Message) error {
-	data, err := Encode(m)
+func (r *runtimeState) writeMessage(m *worker.Message) error {
+	data, err := worker.Encode(m)
 	if err != nil {
 		return err
 	}
 	return r.writer.WriteFrame(data)
 }
 
+func invalid(format string, args ...any) *proto.Error {
+	return &proto.Error{
+		Code:    proto.ErrorCodeInvalidMessage,
+		Message: fmt.Sprintf(format, args...),
+	}
+}
+
+func newErrorFrame(id, replyTo string, perr *proto.Error) (*worker.Message, error) {
+	ok := false
+	m := &worker.Message{
+		Version: worker.ProtocolVersion,
+		Type:    worker.TypeError,
+		ID:      id,
+		ReplyTo: replyTo,
+		OK:      &ok,
+		Error:   perr,
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 func (r *runtimeState) writeError(replyTo string, perr *proto.Error) error {
-	m, err := newErrorMessage(r.newID(), replyTo, perr)
+	m, err := newErrorFrame(r.newID(), replyTo, perr)
 	if err != nil {
 		return err
 	}
@@ -63,14 +91,14 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 	}
 	maxFrame := opts.MaxFrameBytes
 	if maxFrame <= 0 {
-		maxFrame = DefaultMaxFrameBytes
+		maxFrame = worker.DefaultMaxFrameBytes
 	}
-	reader := NewFrameReader(in, maxFrame)
-	writer := NewFrameWriter(out, maxFrame)
+	reader := worker.NewFrameReader(in, maxFrame)
+	writer := worker.NewFrameWriter(out, maxFrame)
 	pid := os.Getpid()
 	state := &runtimeState{writer: writer, pid: pid}
 
-	ready, err := NewNotification(state.newID(), TypeReady, &Ready{PID: pid})
+	ready, err := worker.NewNotification(state.newID(), worker.TypeReady, &worker.Ready{PID: pid})
 	if err != nil {
 		return err
 	}
@@ -84,13 +112,13 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
-			if errors.Is(err, ErrFrameTooLarge) {
+			if errors.Is(err, worker.ErrFrameTooLarge) {
 				if writeErr := state.writeError("", invalid("local IPC frame exceeds %d bytes", maxFrame)); writeErr != nil {
 					return writeErr
 				}
 				continue
 			}
-			if errors.Is(err, ErrTruncatedFrame) {
+			if errors.Is(err, worker.ErrTruncatedFrame) {
 				perr := invalid("truncated local IPC frame: %v", err)
 				if writeErr := state.writeError("", perr); writeErr != nil {
 					return writeErr
@@ -100,7 +128,7 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 			return err
 		}
 
-		msg, err := Decode(frame)
+		msg, err := worker.Decode(frame)
 		if err != nil {
 			perr, ok := proto.AsError(err)
 			if !ok {
@@ -111,7 +139,7 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 			}
 			continue
 		}
-		if msg.OK != nil || msg.Type == TypeError {
+		if msg.OK != nil || msg.Type == worker.TypeError {
 			perr := invalid("worker only accepts request messages")
 			if writeErr := state.writeError(msg.ID, perr); writeErr != nil {
 				return writeErr
@@ -120,16 +148,16 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 		}
 
 		switch msg.Type {
-		case TypePing:
-			resp, err := NewSuccessResponse(msg, state.newID(), &PingResult{PID: state.pid})
+		case worker.TypePing:
+			resp, err := worker.NewSuccessResponse(msg, state.newID(), &worker.PingResult{PID: state.pid})
 			if err != nil {
 				return err
 			}
 			if err := state.writeMessage(resp); err != nil {
 				return err
 			}
-		case TypeShutdown:
-			resp, err := NewSuccessResponse(msg, state.newID(), &ShutdownResult{State: ShutdownStateStopped})
+		case worker.TypeShutdown:
+			resp, err := worker.NewSuccessResponse(msg, state.newID(), &worker.ShutdownResult{State: worker.ShutdownStateStopped})
 			if err != nil {
 				return err
 			}
@@ -137,13 +165,16 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 				return err
 			}
 			return nil
-		case TypeReady:
+		case worker.TypeReady:
 			perr := invalid("ready is a worker-originated event")
 			if err := state.writeError(msg.ID, perr); err != nil {
 				return err
 			}
 		default:
-			perr := unsupportedMessage(msg.Type)
+			perr := &proto.Error{
+				Code:    proto.ErrorCodeUnsupportedMessage,
+				Message: fmt.Sprintf("unsupported local IPC message type %q", msg.Type),
+			}
 			if err := state.writeError(msg.ID, perr); err != nil {
 				return err
 			}
@@ -168,9 +199,13 @@ func peekMessageID(frame []byte) string {
 	return v.ID
 }
 
-// RunCLI parses worker flags and runs the worker on the given standard streams,
-// returning the process exit code.
-func RunCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// Main parses worker flags and runs the worker process CLI, returning the
+// process exit code.
+func Main(args []string) int {
+	return runCLI(args, os.Stdin, os.Stdout, os.Stderr)
+}
+
+func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if stderr == nil {
 		stderr = io.Discard
 	}

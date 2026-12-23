@@ -113,7 +113,7 @@ PoC は次の確定条件に従う。
 
 ### NET-006: ワーカープロセス骨格とローカル制御 IPC
 
-- **状態**: 完了（2026-12-23）。`cmd/plugwith-net-worker`、`network/worker` と `docs/network/spec.md` に反映済み
+- **状態**: 完了（2026-12-23）。`cmd/plugwith-net-worker`、`runtime/network-worker`、`network/worker` と `docs/network/spec.md` に反映済み
 - **依存**: NET-001, NET-004
 - **目的**: 実行ノードのスーパーバイザから独立して起動・制御・終了できるワーカープロセスの土台を作る。
 - **内容**:

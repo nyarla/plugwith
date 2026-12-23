@@ -4,9 +4,9 @@ package main
 import (
 	"os"
 
-	"github.com/nyarla/plugwith/network/worker"
+	"github.com/nyarla/plugwith/runtime/network-worker"
 )
 
 func main() {
-	os.Exit(worker.RunCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(networkworker.Main(os.Args[1:]))
 }
