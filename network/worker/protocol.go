@@ -1,0 +1,644 @@
+// Package worker implements the network PoC worker process and the framed
+// local control IPC used between the execution-node supervisor and a worker.
+package worker
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/nyarla/plugwith/network/proto"
+)
+
+const (
+	// ProtocolVersion is the local worker IPC protocol version.
+	ProtocolVersion = 1
+
+	// ShutdownStateStopped is the result state reported for a clean shutdown.
+	ShutdownStateStopped = "stopped"
+)
+
+// MessageType identifies a local worker IPC message.
+type MessageType string
+
+const (
+	TypeReady    MessageType = "ready"
+	TypePing     MessageType = "ping"
+	TypeShutdown MessageType = "shutdown"
+	TypeError    MessageType = "error"
+)
+
+var knownMessageTypes = map[MessageType]struct{}{
+	TypeReady:    {},
+	TypePing:     {},
+	TypeShutdown: {},
+	TypeError:    {},
+}
+
+// Valid reports whether t is a known local worker IPC message type.
+func (t MessageType) Valid() bool {
+	_, ok := knownMessageTypes[t]
+	return ok
+}
+
+// Message is one local worker IPC envelope.
+type Message struct {
+	Version int          `json:"v"`
+	Type    MessageType  `json:"type"`
+	ID      string       `json:"id"`
+	ReplyTo string       `json:"replyTo,omitempty"`
+	OK      *bool        `json:"ok,omitempty"`
+	Payload any          `json:"payload,omitempty"`
+	Result  any          `json:"result,omitempty"`
+	Error   *proto.Error `json:"error,omitempty"`
+}
+
+// Ready is the startup notification payload sent by a worker.
+type Ready struct {
+	PID int `json:"pid"`
+}
+
+func (r *Ready) validate() *proto.Error {
+	if r == nil {
+		return invalid("ready payload is required")
+	}
+	if r.PID <= 0 {
+		return invalid("ready.pid must be positive")
+	}
+	return nil
+}
+
+// Ping is the ping request payload.
+type Ping struct{}
+
+func (p *Ping) validate() *proto.Error {
+	if p == nil {
+		return invalid("ping payload is required")
+	}
+	return nil
+}
+
+// PingResult is the successful ping response result.
+type PingResult struct {
+	PID int `json:"pid"`
+}
+
+func (r *PingResult) validate() *proto.Error {
+	if r == nil {
+		return invalid("ping result is required")
+	}
+	if r.PID <= 0 {
+		return invalid("ping result pid must be positive")
+	}
+	return nil
+}
+
+// Shutdown is the shutdown request payload.
+type Shutdown struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+func (s *Shutdown) validate() *proto.Error {
+	if s == nil {
+		return invalid("shutdown payload is required")
+	}
+	return nil
+}
+
+// ShutdownResult is the successful shutdown response result.
+type ShutdownResult struct {
+	State string `json:"state"`
+}
+
+func (r *ShutdownResult) validate() *proto.Error {
+	if r == nil {
+		return invalid("shutdown result is required")
+	}
+	if r.State != ShutdownStateStopped {
+		return invalid("shutdown result state must be %q", ShutdownStateStopped)
+	}
+	return nil
+}
+
+type wireMessage struct {
+	Version *int            `json:"v"`
+	Type    MessageType     `json:"type"`
+	ID      string          `json:"id"`
+	ReplyTo json.RawMessage `json:"replyTo,omitempty"`
+	OK      json.RawMessage `json:"ok,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   json.RawMessage `json:"error,omitempty"`
+}
+
+func invalid(format string, args ...any) *proto.Error {
+	return &proto.Error{
+		Code:    proto.ErrorCodeInvalidMessage,
+		Message: fmt.Sprintf(format, args...),
+	}
+}
+
+func unsupportedVersion(version int) *proto.Error {
+	return &proto.Error{
+		Code:    proto.ErrorCodeUnsupportedVersion,
+		Message: fmt.Sprintf("unsupported local IPC protocol version %d", version),
+	}
+}
+
+func unsupportedMessage(typ MessageType) *proto.Error {
+	return &proto.Error{
+		Code:    proto.ErrorCodeUnsupportedMessage,
+		Message: fmt.Sprintf("unsupported local IPC message type %q", typ),
+	}
+}
+
+// Decode parses one local IPC JSON message and validates its envelope and
+// typed body. Malformed input is returned as a structured *proto.Error.
+func Decode(data []byte) (*Message, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, invalid("invalid JSON: empty input")
+	}
+	if trimmed[0] != '{' {
+		return nil, invalid("message must be a JSON object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var w wireMessage
+	if err := dec.Decode(&w); err != nil {
+		return nil, invalid("invalid JSON: %v", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, invalid("invalid JSON: multiple values")
+		}
+		return nil, invalid("invalid JSON: %v", err)
+	}
+	if w.Version == nil {
+		return nil, invalid("v is required")
+	}
+	if *w.Version != ProtocolVersion {
+		return nil, unsupportedVersion(*w.Version)
+	}
+	if w.Type == "" {
+		return nil, invalid("type is required")
+	}
+	if !w.Type.Valid() {
+		return nil, unsupportedMessage(w.Type)
+	}
+	if strings.TrimSpace(w.ID) == "" {
+		return nil, invalid("id is required")
+	}
+
+	replyTo, hasReplyTo, perr := decodeWireString(w.ReplyTo, "replyTo")
+	if perr != nil {
+		return nil, perr
+	}
+	okValue, hasOK, perr := decodeWireBool(w.OK)
+	if perr != nil {
+		return nil, perr
+	}
+	hasPayload := rawPresent(w.Payload)
+	hasResult := rawPresent(w.Result)
+	hasError := rawPresent(w.Error)
+
+	m := &Message{
+		Version: *w.Version,
+		Type:    w.Type,
+		ID:      w.ID,
+		ReplyTo: replyTo,
+		OK:      okValue,
+	}
+
+	if m.Type == TypeError {
+		if !hasOK {
+			return nil, invalid("type error requires ok")
+		}
+		if *okValue {
+			return nil, invalid("type error must have ok false")
+		}
+		if hasReplyTo && strings.TrimSpace(replyTo) == "" {
+			return nil, invalid("replyTo must not be empty")
+		}
+		if hasPayload || hasResult {
+			return nil, invalid("type error must not include payload or result")
+		}
+		if !hasError {
+			return nil, invalid("error is required for type error")
+		}
+		errValue, err := decodeWireError(w.Error)
+		if err != nil {
+			return nil, err
+		}
+		m.Error = errValue
+		if err := m.Validate(); err != nil {
+			return nil, err
+		}
+		return m, nil
+	}
+
+	if !hasOK {
+		if hasReplyTo || hasResult || hasError {
+			return nil, invalid("replyTo, result, and error require ok")
+		}
+		if !hasPayload {
+			return nil, invalid("payload is required for %s", m.Type)
+		}
+		payload, err := decodePayload(m.Type, w.Payload)
+		if err != nil {
+			return nil, err
+		}
+		m.Payload = payload
+	} else {
+		if !hasReplyTo || strings.TrimSpace(replyTo) == "" {
+			return nil, invalid("replyTo is required for response")
+		}
+		if hasPayload {
+			return nil, invalid("payload must not be set on a response")
+		}
+		if *okValue {
+			if hasError {
+				return nil, invalid("error must not be set when ok is true")
+			}
+			if !hasResult {
+				return nil, invalid("result is required when ok is true")
+			}
+			result, err := decodeResult(m.Type, w.Result)
+			if err != nil {
+				return nil, err
+			}
+			m.Result = result
+		} else {
+			if hasResult {
+				return nil, invalid("result must not be set when ok is false")
+			}
+			if !hasError {
+				return nil, invalid("error is required when ok is false")
+			}
+			errValue, err := decodeWireError(w.Error)
+			if err != nil {
+				return nil, err
+			}
+			m.Error = errValue
+		}
+	}
+
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func rawPresent(raw json.RawMessage) bool {
+	return len(bytes.TrimSpace(raw)) > 0
+}
+
+func decodeWireString(raw json.RawMessage, field string) (string, bool, *proto.Error) {
+	if !rawPresent(raw) {
+		return "", false, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '"' {
+		return "", true, invalid("%s must be a string", field)
+	}
+	var value string
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return "", true, invalid("%s must be a string", field)
+	}
+	return value, true, nil
+}
+
+func decodeWireBool(raw json.RawMessage) (*bool, bool, *proto.Error) {
+	if !rawPresent(raw) {
+		return nil, false, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, true, invalid("ok must be a boolean")
+	}
+	var value bool
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return nil, true, invalid("ok must be a boolean")
+	}
+	return &value, true, nil
+}
+
+func decodeWireError(raw json.RawMessage) (*proto.Error, *proto.Error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' {
+		return nil, invalid("error must be a JSON object")
+	}
+	var value proto.Error
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return nil, invalid("invalid error object: %v", err)
+	}
+	if err := validateError(&value); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+func decodePayload(typ MessageType, raw json.RawMessage) (any, *proto.Error) {
+	var dst any
+	switch typ {
+	case TypeReady:
+		dst = &Ready{}
+	case TypePing:
+		dst = &Ping{}
+	case TypeShutdown:
+		dst = &Shutdown{}
+	default:
+		return nil, invalid("message type %q does not accept a payload", typ)
+	}
+	if err := decodeObject(raw, dst, "payload", typ); err != nil {
+		return nil, err
+	}
+	if err := validatePayload(typ, dst); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
+func decodeResult(typ MessageType, raw json.RawMessage) (any, *proto.Error) {
+	var dst any
+	switch typ {
+	case TypePing:
+		dst = &PingResult{}
+	case TypeShutdown:
+		dst = &ShutdownResult{}
+	default:
+		return nil, invalid("message type %q does not support a success result", typ)
+	}
+	if err := decodeObject(raw, dst, "result", typ); err != nil {
+		return nil, err
+	}
+	if err := validateResult(typ, dst); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
+func decodeObject(raw json.RawMessage, dst any, field string, typ MessageType) *proto.Error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' {
+		return invalid("%s for %s must be a JSON object", field, typ)
+	}
+	if err := json.Unmarshal(trimmed, dst); err != nil {
+		return invalid("invalid %s for %s: %v", field, typ, err)
+	}
+	return nil
+}
+
+func validateError(err *proto.Error) *proto.Error {
+	if err == nil {
+		return invalid("error is required")
+	}
+	if strings.TrimSpace(string(err.Code)) == "" || !err.Code.Valid() {
+		return invalid("unknown error code %q", err.Code)
+	}
+	if strings.TrimSpace(err.Message) == "" {
+		return invalid("error.message is required")
+	}
+	return nil
+}
+
+// Encode validates and marshals one local IPC message as JSON.
+func Encode(m *Message) ([]byte, error) {
+	if m == nil {
+		return nil, invalid("message is nil")
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		return nil, invalid("encode message: %v", err)
+	}
+	return data, nil
+}
+
+// Validate checks the local IPC envelope and typed payload/result.
+func (m *Message) Validate() error {
+	if m == nil {
+		return invalid("message is nil")
+	}
+	if m.Version == 0 {
+		return invalid("v is required")
+	}
+	if m.Version != ProtocolVersion {
+		return unsupportedVersion(m.Version)
+	}
+	if m.Type == "" {
+		return invalid("type is required")
+	}
+	if !m.Type.Valid() {
+		return unsupportedMessage(m.Type)
+	}
+	if strings.TrimSpace(m.ID) == "" {
+		return invalid("id is required")
+	}
+
+	if m.Type == TypeError {
+		if m.OK == nil {
+			return invalid("type error requires ok")
+		}
+		if *m.OK {
+			return invalid("type error must have ok false")
+		}
+		if m.ReplyTo != "" && strings.TrimSpace(m.ReplyTo) == "" {
+			return invalid("replyTo must not be empty")
+		}
+		if m.Payload != nil || m.Result != nil {
+			return invalid("type error must not include payload or result")
+		}
+		if err := validateError(m.Error); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	if m.OK == nil {
+		if m.ReplyTo != "" || m.Result != nil || m.Error != nil {
+			return invalid("replyTo, result, and error require ok")
+		}
+		if m.Payload == nil {
+			return invalid("payload is required for %s", m.Type)
+		}
+		if perr := validatePayload(m.Type, m.Payload); perr != nil {
+			return perr
+		}
+		return nil
+	}
+
+	if strings.TrimSpace(m.ReplyTo) == "" {
+		return invalid("replyTo is required for response")
+	}
+	if *m.OK {
+		if m.Error != nil {
+			return invalid("error must not be set when ok is true")
+		}
+		if m.Payload != nil {
+			return invalid("payload must not be set on a response")
+		}
+		if m.Result == nil {
+			return invalid("result is required when ok is true")
+		}
+		if perr := validateResult(m.Type, m.Result); perr != nil {
+			return perr
+		}
+		return nil
+	}
+	if m.Error == nil {
+		return invalid("error is required when ok is false")
+	}
+	if m.Result != nil {
+		return invalid("result must not be set when ok is false")
+	}
+	if m.Payload != nil {
+		return invalid("payload must not be set on a response")
+	}
+	if perr := validateError(m.Error); perr != nil {
+		return perr
+	}
+	return nil
+}
+
+func validatePayload(typ MessageType, payload any) *proto.Error {
+	switch typ {
+	case TypeReady:
+		switch p := payload.(type) {
+		case *Ready:
+			return p.validate()
+		case Ready:
+			return p.validate()
+		default:
+			return invalid("ready payload has unexpected type %T", payload)
+		}
+	case TypePing:
+		switch p := payload.(type) {
+		case *Ping:
+			return p.validate()
+		case Ping:
+			return p.validate()
+		default:
+			return invalid("ping payload has unexpected type %T", payload)
+		}
+	case TypeShutdown:
+		switch p := payload.(type) {
+		case *Shutdown:
+			return p.validate()
+		case Shutdown:
+			return p.validate()
+		default:
+			return invalid("shutdown payload has unexpected type %T", payload)
+		}
+	default:
+		return invalid("message type %q does not accept a payload", typ)
+	}
+}
+
+func validateResult(typ MessageType, result any) *proto.Error {
+	switch typ {
+	case TypePing:
+		switch r := result.(type) {
+		case *PingResult:
+			return r.validate()
+		case PingResult:
+			return r.validate()
+		default:
+			return invalid("ping result has unexpected type %T", result)
+		}
+	case TypeShutdown:
+		switch r := result.(type) {
+		case *ShutdownResult:
+			return r.validate()
+		case ShutdownResult:
+			return r.validate()
+		default:
+			return invalid("shutdown result has unexpected type %T", result)
+		}
+	default:
+		return invalid("message type %q does not support a success result", typ)
+	}
+}
+
+// NewRequest constructs and validates a request or notification message.
+func NewRequest(id string, typ MessageType, payload any) (*Message, error) {
+	m := &Message{
+		Version: ProtocolVersion,
+		Type:    typ,
+		ID:      id,
+		Payload: payload,
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// NewNotification constructs and validates an event/notification message.
+func NewNotification(id string, typ MessageType, payload any) (*Message, error) {
+	return NewRequest(id, typ, payload)
+}
+
+// NewSuccessResponse constructs and validates a success response to req.
+func NewSuccessResponse(req *Message, id string, result any) (*Message, error) {
+	if req == nil {
+		return nil, invalid("request is nil")
+	}
+	if req.OK != nil || req.Type == TypeError {
+		return nil, invalid("request must not be a response")
+	}
+	ok := true
+	m := &Message{
+		Version: ProtocolVersion,
+		Type:    req.Type,
+		ID:      id,
+		ReplyTo: req.ID,
+		OK:      &ok,
+		Result:  result,
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// NewErrorResponse constructs and validates an error response to req.
+func NewErrorResponse(req *Message, id string, perr *proto.Error) (*Message, error) {
+	if req == nil {
+		return nil, invalid("request is nil")
+	}
+	if req.OK != nil || req.Type == TypeError {
+		return nil, invalid("request must not be a response")
+	}
+	return newErrorMessage(id, req.ID, perr)
+}
+
+// NewErrorNotification constructs and validates an unsolicited error message.
+func NewErrorNotification(id string, perr *proto.Error) (*Message, error) {
+	return newErrorMessage(id, "", perr)
+}
+
+func newErrorMessage(id, replyTo string, perr *proto.Error) (*Message, error) {
+	ok := false
+	m := &Message{
+		Version: ProtocolVersion,
+		Type:    TypeError,
+		ID:      id,
+		ReplyTo: replyTo,
+		OK:      &ok,
+		Error:   perr,
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// AsError extracts a structured local IPC error from err.
+func AsError(err error) (*proto.Error, bool) {
+	return proto.AsError(err)
+}

@@ -518,6 +518,81 @@ planar サンプルを返す。
   `go test ./network/fixture -run TestGainFixtureMatchesGolden -update` を実行し、
   実フィクスチャ出力と固定メタデータを `testdata/gain_golden.json` へ書き出す。
 
+## ワーカープロセスとローカル制御 IPC（NET-006 で確定）
+
+ワーカーの実行ファイル `cmd/plugwith-net-worker`（実行名の既定は
+`plugwith-net-worker`）、ローカル制御 IPC、起動・終了ライフサイクルは
+`network/worker` に実装する。NET-006 時点のワーカーはプラグインをまだ
+ロードせず、設定検証・起動完了通知・制御コマンド処理・終了処理のみを行う。
+
+### フレーミングとエンベロープ
+
+- 実行ノードのスーパーバイザとワーカーは、ワーカーの stdin / stdout パイプ上で
+  UTF-8 JSON の 1 行 1 フレームをやり取りする（LF 終端、LF 直前の CR は受理して
+  取り除く）。stderr はログ・起動エラー用で IPC には使わない。
+- 1 フレームの上限は既定 64 KiB（`worker.DefaultMaxFrameBytes`、末尾 LF を
+  除いたバイト数。CRLF の CR は含む）。上限超過フレームは行末まで読み捨てて
+  `invalid_message` エラーを返し、次のフレーム処理を継続する。書き込み側も
+  上限超過、または生の CR / LF を含むフレームを拒否する。上限を設定する場合は
+  エラー応答フレームを書き出せる大きさにする必要がある（既定値では十分）。
+- エンベロープは `network/proto` と同様のフィールド名を使う:
+  `v`（必須、整数 `1` のみ）、`type`（必須）、`id`（必須、空でない送信側一意
+  ID）、`replyTo`（応答時）、`ok`（応答時）、`payload`（要求・イベント時）、
+  `result`（成功応答時）、`error`（失敗応答時、`proto.Error` の
+  `{code, message}`）。未知フィールドは無視し、再エンコード時は保持しない。
+- 要求・イベントは `ok` / `replyTo` / `result` / `error` を持たず、
+  `payload` は JSON オブジェクトでなければならない。応答は `ok` と
+  `replyTo` を持ち、`ok: true` は `result` のみ、`ok: false` は `error` のみを
+  持つ。`error` 種別は `ok: false` と `error` を持ち、`replyTo` は任意とする。
+- 不正な JSON、オブジェクト以外、フィールド型不一致、必須フィールド欠落、
+  明示的な `null`、矛盾した応答フィールドは `invalid_message`、`v` が `1`
+  以外なら `unsupported_version`、未知の `type` なら `unsupported_message` を
+  `proto.Error` として返す。エラーコードは `network/proto` の固定コードを使う。
+
+### メッセージ種別
+
+| 種別 | 方向・用途 | `payload` / `result` |
+| --- | --- | --- |
+| `ready` | ワーカー → スーパーバイザの起動完了通知 | `{"pid": <正の PID>}` |
+| `ping` | スーパーバイザ → ワーカーの疎通確認要求 | payload `{}`、成功結果 `{"pid": <正の PID>}` |
+| `shutdown` | スーパーバイザ → ワーカーの終了要求 | payload `{"reason": "..."}`（省略可）、成功結果 `{"state": "stopped"}` |
+| `error` | ワーカー → スーパーバイザのエラー応答・通知 | `error: {"code", "message"}` |
+
+`ready` はスーパーバイザからの要求としては受理せず、`ping` / `shutdown` は
+ワーカーからのイベント・要求としては受理しない。`error` 応答の `replyTo` は
+要求 ID、不正フレームなど要求 ID を復元できない場合は省略する。ワーカーが
+生成するメッセージ ID は `worker-<連番>`、スーパーバイザ側の要求 ID は
+`req-<連番>` とする。
+
+### ワーカー起動・終了
+
+- ワーカーは `network/config` の `ParseWorker` で CLI フラグ（`-plugin`、
+  `-udp-host`、`-udp-port-min`、`-udp-port-max`、音声 3 フラグ）を解析・検証し、
+  起動直後に `ready` 通知を stdout へ書き出してから制御ループに入る。
+  `-h` / `--help` は終了コード `0`、設定・引数エラーは stderr にエラーを出して
+  終了コード `2`、実行時エラーは終了コード `1` で終了する。
+- `ping` は成功応答を返す。`shutdown` は成功応答を書いてフラッシュした後に
+  終了コード `0` で終了する。stdin の EOF も正常終了として扱う。
+- 復帰可能な不正フレーム・不正メッセージにはエラーを返して制御ループを継続する。
+  部分フレームのまま EOF になった場合はエラー通知を書いて `ErrTruncatedFrame`
+  を返して終了する。stdin/stdout の致命的な I/O エラーはプロセスを異常終了
+  させる。
+- スーパーバイザ側の `network/worker.Process`（`StartProcess`）は
+  `config.WorkerConfig` からワーカー CLI 引数を組み立て、別プロセスとして
+  起動して stdin / stdout パイプを接続する。起動から既定 5 秒以内の `ready`
+  を待ち、タイムアウトは `ErrTimeout` とする。
+- `Process.Request` は `id` / `replyTo` で応答を対応付け、呼び出し側 context に
+  期限がなければ既定 5 秒でタイムアウトする（`ErrTimeout` と
+  `context.DeadlineExceeded` を包含）。`ok: false` 応答は `*proto.Error` と
+  して返す。
+- プロセスの早期終了・シグナル終了など想定外の終了は `ErrProcessExited` を
+  返し、エラーメッセージに終了状態と stderr の末尾 64 KiB を含める。待機中の
+  要求も同じ終了エラーで解除し（正常終了時も `ErrProcessExited`）、ハング
+  させない。
+- `Process.Close` は stdin を閉じて EOF による正常終了を待ち、既定 5 秒で
+  終了しない場合は kill して回収する。`Shutdown` は `shutdown` 要求の成功応答と
+  プロセス終了を待ち、タイムアウト時は kill して残留プロセスを残さない。
+
 ## 状態と遷移
 
 ### セッション（PoC で決定）
@@ -609,7 +684,9 @@ WebSocket トランスポート」参照）。UDP 音声パケットのデフォ
 CLI 引数解析・既定値・検証は NET-004 で確定済みであり、下表には含まれない
 （「PoC 設定と CLI 引数」参照）。CLAP `gain` フィクスチャのビルド・入力波形・
 初期パラメータ・期待出力と比較方法は NET-005 で確定済みであり、下表には
-含まれない（「CLAP `gain` フィクスチャと期待出力」参照）。
+含まれない（「CLAP `gain` フィクスチャと期待出力」参照）。ワーカーのローカル
+制御 IPC のフレーミング・メッセージ型・ライフサイクルは NET-006 で確定済みで
+あり、下表には含まれない（「ワーカープロセスとローカル制御 IPC」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |

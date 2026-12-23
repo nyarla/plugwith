@@ -1,0 +1,241 @@
+package worker
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/nyarla/plugwith/network/config"
+	"github.com/nyarla/plugwith/network/proto"
+)
+
+func testWorkerConfig(t *testing.T) config.WorkerConfig {
+	t.Helper()
+	cfg := config.DefaultWorkerConfig()
+	cfg.PluginPath = t.TempDir() + "/gain.clap"
+	return cfg
+}
+
+func frameLine(t *testing.T, m *Message) []byte {
+	t.Helper()
+	data, err := Encode(m)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	return append(data, '\n')
+}
+
+func readAllMessages(t *testing.T, data []byte) []*Message {
+	t.Helper()
+	r := NewFrameReader(bytes.NewReader(data), DefaultMaxFrameBytes)
+	var out []*Message
+	for {
+		frame, err := r.ReadFrame()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("ReadFrame: %v", err)
+		}
+		msg, err := Decode(frame)
+		if err != nil {
+			t.Fatalf("Decode(%q): %v", frame, err)
+		}
+		out = append(out, msg)
+	}
+}
+
+func TestWorkerRunLifecycle(t *testing.T) {
+	cfg := testWorkerConfig(t)
+	var input bytes.Buffer
+	input.Write(frameLine(t, mustRequest(t, "ping-1", TypePing, &Ping{})))
+	input.WriteString("{not json\n")
+	input.WriteString(`{"v":1,"type":"future.command","id":"unknown-1","payload":{}}` + "\n")
+	input.WriteString(`{"v":1,"type":"ping","id":"bad-payload","payload":[]}` + "\n")
+	input.Write(frameLine(t, mustRequest(t, "ready-in", TypeReady, &Ready{PID: 1})))
+	input.Write(frameLine(t, mustSuccess(t, mustRequest(t, "old", TypePing, &Ping{}), "resp-in", &PingResult{PID: 1})))
+	input.Write(frameLine(t, mustRequest(t, "shutdown-1", TypeShutdown, &Shutdown{Reason: "test done"})))
+	// Bytes after shutdown must not be processed because shutdown exits the loop.
+	input.WriteString("{ignored after shutdown}\n")
+
+	var out bytes.Buffer
+	if err := Run(cfg, &input, &out, Options{}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	msgs := readAllMessages(t, out.Bytes())
+	if len(msgs) != 8 {
+		t.Fatalf("got %d messages, want 8: %#v", len(msgs), msgs)
+	}
+	ready, ok := msgs[0].Payload.(*Ready)
+	if msgs[0].Type != TypeReady || !ok || ready.PID != os.Getpid() {
+		t.Fatalf("first message = %#v", msgs[0])
+	}
+	pingResp := msgs[1]
+	if pingResp.Type != TypePing || pingResp.ReplyTo != "ping-1" || pingResp.OK == nil || !*pingResp.OK {
+		t.Fatalf("ping response = %#v", pingResp)
+	}
+	if result, ok := pingResp.Result.(*PingResult); !ok || result.PID != os.Getpid() {
+		t.Fatalf("ping result = %#v", pingResp.Result)
+	}
+
+	expectedErrors := []struct {
+		msg     *Message
+		code    proto.ErrorCode
+		replyTo string
+	}{
+		{msg: msgs[2], code: proto.ErrorCodeInvalidMessage, replyTo: ""},
+		{msg: msgs[3], code: proto.ErrorCodeUnsupportedMessage, replyTo: "unknown-1"},
+		{msg: msgs[4], code: proto.ErrorCodeInvalidMessage, replyTo: "bad-payload"},
+		{msg: msgs[5], code: proto.ErrorCodeInvalidMessage, replyTo: "ready-in"},
+		{msg: msgs[6], code: proto.ErrorCodeInvalidMessage, replyTo: "resp-in"},
+	}
+	for i, ae := range expectedErrors {
+		m := ae.msg
+		if m.Type != TypeError || m.OK == nil || *m.OK || m.Error == nil {
+			t.Fatalf("error message %d = %#v", i, m)
+		}
+		if m.Error.Code != ae.code {
+			t.Fatalf("error message %d code = %s, want %s", i, m.Error.Code, ae.code)
+		}
+		if m.ReplyTo != ae.replyTo {
+			t.Fatalf("error message %d replyTo = %q, want %q", i, m.ReplyTo, ae.replyTo)
+		}
+		if m.ID == "" {
+			t.Fatalf("error message %d missing id", i)
+		}
+	}
+	shutdownResp := msgs[7]
+	if shutdownResp.Type != TypeShutdown || shutdownResp.ReplyTo != "shutdown-1" ||
+		shutdownResp.OK == nil || !*shutdownResp.OK {
+		t.Fatalf("shutdown response = %#v", shutdownResp)
+	}
+	if result, ok := shutdownResp.Result.(*ShutdownResult); !ok || result.State != ShutdownStateStopped {
+		t.Fatalf("shutdown result = %#v", shutdownResp.Result)
+	}
+}
+
+func TestWorkerRunEOFReturnsCleanly(t *testing.T) {
+	var out bytes.Buffer
+	if err := Run(testWorkerConfig(t), strings.NewReader(""), &out, Options{}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	msgs := readAllMessages(t, out.Bytes())
+	if len(msgs) != 1 || msgs[0].Type != TypeReady {
+		t.Fatalf("messages = %#v", msgs)
+	}
+}
+
+func TestWorkerRunOversizedFrameRecovers(t *testing.T) {
+	cfg := testWorkerConfig(t)
+	var input bytes.Buffer
+	input.WriteString(strings.Repeat("x", 512))
+	input.WriteByte('\n')
+	input.Write(frameLine(t, mustRequest(t, "shutdown-1", TypeShutdown, &Shutdown{})))
+	var out bytes.Buffer
+	if err := Run(cfg, &input, &out, Options{MaxFrameBytes: 256}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	msgs := readAllMessages(t, out.Bytes())
+	if len(msgs) != 3 {
+		t.Fatalf("got %d messages, want 3: %#v", len(msgs), msgs)
+	}
+	if msgs[1].Type != TypeError || msgs[1].Error == nil || msgs[1].Error.Code != proto.ErrorCodeInvalidMessage {
+		t.Fatalf("oversized response = %#v", msgs[1])
+	}
+	if msgs[2].Type != TypeShutdown || msgs[2].ReplyTo != "shutdown-1" {
+		t.Fatalf("shutdown response = %#v", msgs[2])
+	}
+}
+
+func TestWorkerRunTruncatedFrame(t *testing.T) {
+	var out bytes.Buffer
+	err := Run(testWorkerConfig(t), strings.NewReader(`{"v":1`), &out, Options{})
+	if !errors.Is(err, ErrTruncatedFrame) {
+		t.Fatalf("Run error = %v, want ErrTruncatedFrame", err)
+	}
+	msgs := readAllMessages(t, out.Bytes())
+	if len(msgs) != 2 || msgs[1].Type != TypeError ||
+		msgs[1].Error == nil || msgs[1].Error.Code != proto.ErrorCodeInvalidMessage {
+		t.Fatalf("messages = %#v", msgs)
+	}
+}
+
+func TestWorkerRunInvalidConfig(t *testing.T) {
+	cfg := config.DefaultWorkerConfig()
+	var out bytes.Buffer
+	err := Run(cfg, strings.NewReader(""), &out, Options{})
+	if !errors.Is(err, config.ErrMissingField) {
+		t.Fatalf("Run error = %v, want config.ErrMissingField", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("unexpected output: %q", out.String())
+	}
+}
+
+func TestRunCLI(t *testing.T) {
+	cfg := testWorkerConfig(t)
+	shutdown := mustRequest(t, "s1", TypeShutdown, &Shutdown{})
+	var input bytes.Buffer
+	input.Write(frameLine(t, shutdown))
+	var stdout, stderr bytes.Buffer
+	code := RunCLI([]string{"-plugin", cfg.PluginPath}, &input, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("RunCLI code = %d, stderr = %s", code, stderr.String())
+	}
+	msgs := readAllMessages(t, stdout.Bytes())
+	if len(msgs) != 2 || msgs[0].Type != TypeReady || msgs[1].Type != TypeShutdown {
+		t.Fatalf("messages = %#v", msgs)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = RunCLI([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("help code = %d, stderr = %s", code, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("help wrote stdout: %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = RunCLI([]string{"-unknown"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("bad flag code = %d, stderr = %s", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = RunCLI(nil, strings.NewReader(""), &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "plugin") {
+		t.Fatalf("missing plugin code = %d, stderr = %s", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = RunCLI([]string{"-plugin", cfg.PluginPath}, strings.NewReader(`{"v":1`), &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "truncated") {
+		t.Fatalf("truncated code = %d, stderr = %s", code, stderr.String())
+	}
+}
+
+func TestPeekMessageID(t *testing.T) {
+	for _, raw := range []string{`{"id":"a"}`, `  {"v":1,"id":"b"}`} {
+		var v map[string]any
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatalf("bad test fixture %q: %v", raw, err)
+		}
+		if id := peekMessageID([]byte(raw)); id == "" {
+			t.Fatalf("peekMessageID(%q) = empty", raw)
+		}
+	}
+	for _, raw := range []string{"", "[]", "{", `{"id":1}`, `{"id":"  "}`} {
+		if id := peekMessageID([]byte(raw)); id != "" {
+			t.Fatalf("peekMessageID(%q) = %q, want empty", raw, id)
+		}
+	}
+}
