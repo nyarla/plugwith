@@ -195,6 +195,10 @@ typedef struct {
 	int32_t hostBufferSize;
 	int32_t hostProcessLevel;
 
+	int32_t mainCalls;
+	int32_t mainHostVersion;
+	int32_t mainHostSampleRate;
+
 	float params[2];
 	char programNames[2][24];
 
@@ -208,10 +212,6 @@ typedef struct {
 
 	TestRect rect;
 } TestState;
-
-static int32_t mainCalls;
-static int32_t mainHostVersion;
-static int32_t mainHostSampleRate;
 
 static void copyAscii(char *dst, const char *src, int size) {
 	int i = 0;
@@ -481,11 +481,11 @@ static int64_t dispatch(CPlugin *plugin, int32_t opcode, int32_t index,
 	case pwOpCloseCalls:
 		return state->closeCalls;
 	case pwOpMainCalls:
-		return mainCalls;
+		return state->mainCalls;
 	case pwOpMainHostVersion:
-		return mainHostVersion;
+		return state->mainHostVersion;
 	case pwOpMainHostSampleRate:
-		return mainHostSampleRate;
+		return state->mainHostSampleRate;
 	case pwOpHostVersion:
 		return state->hostVersion;
 	case pwOpHostSampleRate:
@@ -644,8 +644,8 @@ CPlugin *VSTPluginMain(HostCallback host) {
 	plugin->processFloat = processFloat;
 	plugin->processDouble = processDouble;
 
-	mainCalls++;
-	mainHostVersion = (int32_t)host(plugin, audioMasterVersion, 0, 0, NULL, 0);
-	mainHostSampleRate = (int32_t)host(plugin, audioMasterGetSampleRate, 0, 0, NULL, 0);
+	state->mainCalls++;
+	state->mainHostVersion = (int32_t)host(plugin, audioMasterVersion, 0, 0, NULL, 0);
+	state->mainHostSampleRate = (int32_t)host(plugin, audioMasterGetSampleRate, 0, 0, NULL, 0);
 	return plugin;
 }

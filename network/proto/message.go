@@ -213,6 +213,9 @@ func (m *Message) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON decodes and validates one control message.
 func (m *Message) UnmarshalJSON(data []byte) error {
+	if m == nil {
+		return invalid("message is nil")
+	}
 	decoded, err := decodeMessage(data)
 	if err != nil {
 		return err

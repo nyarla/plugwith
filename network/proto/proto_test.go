@@ -930,6 +930,20 @@ func TestUint64BoundaryRoundTrip(t *testing.T) {
 	}
 }
 
+func TestNilMessageJSONMethods(t *testing.T) {
+	var msg *Message
+	if err := msg.UnmarshalJSON([]byte(`{"v":1,"type":"hello","id":"1","payload":{"role":"client"}}`)); err == nil {
+		t.Fatal("nil Message.UnmarshalJSON returned nil")
+	} else {
+		assertProtoError(t, err, ErrorCodeInvalidMessage)
+	}
+	if _, err := msg.MarshalJSON(); err == nil {
+		t.Fatal("nil Message.MarshalJSON returned nil")
+	} else {
+		assertProtoError(t, err, ErrorCodeInvalidMessage)
+	}
+}
+
 func TestInvalidMessageConvertsToStructuredErrorResponse(t *testing.T) {
 	req, err := NewRequest("req-1", TypeSessionCreate, "", &SessionCreate{SampleRate: 48000})
 	if err != nil {
