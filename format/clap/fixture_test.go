@@ -2,12 +2,12 @@ package clap
 
 import (
 	"flag"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/nyarla/plugwith/internal/clapfixture"
 )
 
 // The adapter tests use the native CLAP fixtures owned by lib/clap. That keeps
@@ -72,12 +72,7 @@ func TestMain(m *testing.M) {
 		if testing.Short() || runtime.GOOS != "linux" {
 			return m.Run()
 		}
-		cc := os.Getenv("CC")
-		if cc == "" {
-			cc = "cc"
-		}
-		ccPath, err := exec.LookPath(cc)
-		if err != nil {
+		if _, err := clapfixture.Compiler(); err != nil {
 			fixtureSkip = "C compiler not available: " + err.Error()
 			return m.Run()
 		}
@@ -89,22 +84,17 @@ func TestMain(m *testing.M) {
 		defer os.RemoveAll(dir)
 		fixtureDir = dir
 
-		include := filepath.Join("..", "..", "lib", "clap", "include")
+		specs := make([]clapfixture.Spec, 0, len(fixtureSpecs))
 		for _, spec := range fixtureSpecs {
-			args := []string{
-				"-std=c11", "-shared", "-fPIC", "-O0",
-				"-Wall", "-Wextra", "-Werror",
-				"-I", include,
-				"-o", filepath.Join(dir, spec.name+".clap"),
-			}
-			args = append(args, spec.flags...)
-			args = append(args, filepath.Join("..", "..", "lib", "clap", "testdata", spec.source+".c"))
-			args = append(args, "-lm")
-			cmd := exec.Command(ccPath, args...)
-			if output, buildErr := cmd.CombinedOutput(); buildErr != nil {
-				fixtureErr = fmt.Errorf("build %s: %w\n%s", spec.name, buildErr, output)
-				return m.Run()
-			}
+			specs = append(specs, clapfixture.Spec{
+				Name:   spec.name,
+				Source: spec.source,
+				Flags:  spec.flags,
+			})
+		}
+		if err := clapfixture.BuildAll(dir, specs); err != nil {
+			fixtureErr = err
+			return m.Run()
 		}
 		return m.Run()
 	}()
