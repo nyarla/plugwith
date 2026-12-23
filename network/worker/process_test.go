@@ -1,0 +1,483 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/nyarla/plugwith/network/config"
+	"github.com/nyarla/plugwith/network/proto"
+)
+
+var (
+	workerBuildOnce sync.Once
+	workerBinary    string
+	workerBuildDir  string
+	workerBuildErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if workerBuildDir != "" {
+		_ = os.RemoveAll(workerBuildDir)
+	}
+	os.Exit(code)
+}
+
+func builtWorkerBinary(t *testing.T) string {
+	t.Helper()
+	workerBuildOnce.Do(func() {
+		goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
+		if _, err := os.Stat(goTool); err != nil {
+			var lookErr error
+			goTool, lookErr = exec.LookPath("go")
+			if lookErr != nil {
+				workerBuildErr = lookErr
+				return
+			}
+		}
+		dir, err := os.MkdirTemp("", "plugwith-worker-test-*")
+		if err != nil {
+			workerBuildErr = err
+			return
+		}
+		workerBuildDir = dir
+		workerBinary = filepath.Join(dir, "plugwith-net-worker")
+		cmd := exec.Command(goTool, "build", "-o", workerBinary, "../../cmd/plugwith-net-worker")
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			workerBuildErr = errors.New(string(output) + ": " + err.Error())
+		}
+	})
+	if workerBuildErr != nil {
+		t.Fatalf("build worker binary: %v", workerBuildErr)
+	}
+	return workerBinary
+}
+
+func processTestConfig(t *testing.T) config.WorkerConfig {
+	t.Helper()
+	cfg := config.DefaultWorkerConfig()
+	cfg.PluginPath = filepath.Join(t.TempDir(), "gain.clap")
+	return cfg
+}
+
+func TestProcessOptionsValidation(t *testing.T) {
+	cfg := processTestConfig(t)
+	if _, err := StartProcess(context.Background(), ProcessOptions{Config: cfg}); !errors.Is(err, ErrInvalidOptions) {
+		t.Fatalf("empty executable error = %v, want ErrInvalidOptions", err)
+	}
+	bad := cfg
+	bad.PluginPath = ""
+	if _, err := StartProcess(context.Background(), ProcessOptions{Executable: "/bin/true", Config: bad}); err == nil {
+		t.Fatal("invalid config succeeded")
+	}
+}
+
+func TestProcessLifecycle(t *testing.T) {
+	bin := builtWorkerBinary(t)
+	cfg := processTestConfig(t)
+	var stderr bytes.Buffer
+	p, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: bin,
+		Config:     cfg,
+		Stderr:     &stderr,
+	})
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	pid := p.PID()
+	if pid <= 0 {
+		t.Fatalf("PID = %d", pid)
+	}
+	ready := p.Ready()
+	if ready == nil || ready.PID != pid {
+		t.Fatalf("Ready = %#v, PID = %d", ready, pid)
+	}
+	ping, err := p.Ping(context.Background())
+	if err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+	if ping.PID != pid {
+		t.Fatalf("Ping PID = %d, want %d", ping.PID, pid)
+	}
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	select {
+	case <-p.Done():
+	default:
+		t.Fatal("Done is not closed after Shutdown")
+	}
+	if err := p.Err(); err != nil {
+		t.Fatalf("Err after clean shutdown = %v", err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close after Shutdown: %v", err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("worker process still exists: kill(0) = %v", err)
+	}
+	if strings.Contains(stderr.String(), "TODO") {
+		t.Fatalf("unexpected stderr: %s", stderr.String())
+	}
+}
+
+func TestProcessCloseUsesStdinEOF(t *testing.T) {
+	bin := builtWorkerBinary(t)
+	p, err := StartProcess(context.Background(), ProcessOptions{
+		Executable:      bin,
+		Config:          processTestConfig(t),
+		ShutdownTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case <-p.Done():
+	default:
+		t.Fatal("Done is not closed after Close")
+	}
+}
+
+func TestProcessEarlyExitIncludesStderr(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fail-worker.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho boom >&2\nexit 7\n"), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	start := time.Now()
+	_, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: script,
+		Config:     config.WorkerConfig{PluginPath: "/tmp/gain.clap", UDP: config.DefaultWorkerUDPConfig(), Audio: config.DefaultAudioConfig()},
+	})
+	if err == nil {
+		t.Fatal("StartProcess succeeded with failing worker")
+	}
+	if !errors.Is(err, ErrProcessExited) {
+		t.Fatalf("StartProcess error = %v, want ErrProcessExited", err)
+	}
+	if !strings.Contains(err.Error(), "boom") || !strings.Contains(err.Error(), "exit status 7") {
+		t.Fatalf("error lacks stderr/status: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("early exit took %v", elapsed)
+	}
+}
+
+func TestProcessKillReportsUnexpectedExit(t *testing.T) {
+	bin := builtWorkerBinary(t)
+	p, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: bin,
+		Config:     processTestConfig(t),
+	})
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	if err := p.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = p.Wait(ctx)
+	if !errors.Is(err, ErrProcessExited) {
+		t.Fatalf("Wait error = %v, want ErrProcessExited", err)
+	}
+	if _, err := p.Ping(ctx); err == nil {
+		t.Fatal("Ping after process exit succeeded")
+	}
+	if err := p.Close(); err == nil {
+		t.Fatal("Close after abnormal exit succeeded")
+	}
+}
+
+func TestProcessRequestTimeoutAndKillOnClose(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "hang-worker.sh")
+	content := "#!/bin/sh\nprintf '{\"v\":1,\"type\":\"ready\",\"id\":\"r1\",\"payload\":{\"pid\":%s}}\\n' \"$$\"\nexec sleep 30\n"
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	p, err := StartProcess(context.Background(), ProcessOptions{
+		Executable:      script,
+		Config:          config.WorkerConfig{PluginPath: "/tmp/gain.clap", UDP: config.DefaultWorkerUDPConfig(), Audio: config.DefaultAudioConfig()},
+		ShutdownTimeout: 200 * time.Millisecond,
+		RequestTimeout:  200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err = p.Ping(ctx)
+	if !errors.Is(err, ErrTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Ping timeout error = %v, want ErrTimeout and DeadlineExceeded", err)
+	}
+	start := time.Now()
+	err = p.Close()
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("Close error = %v, want ErrTimeout", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Close took %v", elapsed)
+	}
+	select {
+	case <-p.Done():
+	default:
+		t.Fatal("Done is not closed after forced Close")
+	}
+}
+
+func TestProcessStartTimeout(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "silent-worker.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	start := time.Now()
+	_, err := StartProcess(context.Background(), ProcessOptions{
+		Executable:   script,
+		Config:       config.WorkerConfig{PluginPath: "/tmp/gain.clap", UDP: config.DefaultWorkerUDPConfig(), Audio: config.DefaultAudioConfig()},
+		StartTimeout: 150 * time.Millisecond,
+	})
+	if !errors.Is(err, ErrTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("StartProcess error = %v, want ErrTimeout and DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("StartProcess timeout took %v", elapsed)
+	}
+}
+
+func TestProcessGarbageStdoutIsProtocolError(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "garbage-worker.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'not-json\\n'\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	start := time.Now()
+	_, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: script,
+		Config:     config.WorkerConfig{PluginPath: "/tmp/gain.clap", UDP: config.DefaultWorkerUDPConfig(), Audio: config.DefaultAudioConfig()},
+	})
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("StartProcess error = %v, want ErrProtocol", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("garbage stdout detection took %v", elapsed)
+	}
+}
+
+func TestProcessImmediateExitZeroBeforeReady(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "exit-zero.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	_, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: script,
+		Config:     config.WorkerConfig{PluginPath: "/tmp/gain.clap", UDP: config.DefaultWorkerUDPConfig(), Audio: config.DefaultAudioConfig()},
+	})
+	if !errors.Is(err, ErrProcessExited) {
+		t.Fatalf("StartProcess error = %v, want ErrProcessExited", err)
+	}
+}
+
+func TestProcessMissingExecutable(t *testing.T) {
+	_, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: filepath.Join(t.TempDir(), "missing-worker"),
+		Config:     processTestConfig(t),
+	})
+	if err == nil {
+		t.Fatal("StartProcess with missing executable succeeded")
+	}
+}
+
+func TestProcessConcurrentPings(t *testing.T) {
+	bin := builtWorkerBinary(t)
+	p, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: bin,
+		Config:     processTestConfig(t),
+	})
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	defer p.Close()
+	const workers = 16
+	results := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			res, err := p.Ping(context.Background())
+			if err == nil && (res == nil || res.PID != p.PID()) {
+				err = errors.New("ping returned unexpected PID")
+			}
+			results <- err
+		}()
+	}
+	for i := 0; i < workers; i++ {
+		if err := <-results; err != nil {
+			t.Fatalf("concurrent Ping %d: %v", i, err)
+		}
+	}
+}
+
+func TestRawIPCInvalidMessagesAndShutdown(t *testing.T) {
+	bin := builtWorkerBinary(t)
+	cfg := processTestConfig(t)
+	cmd := exec.Command(bin, workerArgs(cfg)...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	reader := NewFrameReader(stdout, DefaultMaxFrameBytes)
+	writer := NewFrameWriter(stdin, DefaultMaxFrameBytes)
+	readMsg := func() *Message {
+		t.Helper()
+		type result struct {
+			msg *Message
+			err error
+		}
+		ch := make(chan result, 1)
+		go func() {
+			frame, err := reader.ReadFrame()
+			if err != nil {
+				ch <- result{err: err}
+				return
+			}
+			msg, err := Decode(frame)
+			ch <- result{msg: msg, err: err}
+		}()
+		select {
+		case res := <-ch:
+			if res.err != nil {
+				t.Fatalf("read message: %v", res.err)
+			}
+			return res.msg
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for worker message")
+			return nil
+		}
+	}
+	writeFrame := func(frame []byte) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- writer.WriteFrame(frame) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("WriteFrame: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out writing worker frame")
+		}
+	}
+
+	ready := readMsg()
+	if ready.Type != TypeReady {
+		t.Fatalf("ready = %#v", ready)
+	}
+	if readyPayload, ok := ready.Payload.(*Ready); !ok || readyPayload.PID != cmd.Process.Pid {
+		t.Fatalf("ready payload = %#v, cmd pid = %d", ready.Payload, cmd.Process.Pid)
+	}
+
+	writeFrame([]byte("{not json"))
+	errMsg := readMsg()
+	if errMsg.Type != TypeError || errMsg.Error == nil || errMsg.Error.Code != proto.ErrorCodeInvalidMessage || errMsg.ReplyTo != "" {
+		t.Fatalf("invalid json error = %#v", errMsg)
+	}
+
+	writeFrame([]byte(`{"v":2,"type":"ping","id":"v2","payload":{}}`))
+	errMsg = readMsg()
+	if errMsg.Error == nil || errMsg.Error.Code != proto.ErrorCodeUnsupportedVersion || errMsg.ReplyTo != "v2" {
+		t.Fatalf("version error = %#v", errMsg)
+	}
+
+	writeFrame([]byte(`{"v":1,"type":"future","id":"f1","payload":{}}`))
+	errMsg = readMsg()
+	if errMsg.Error == nil || errMsg.Error.Code != proto.ErrorCodeUnsupportedMessage || errMsg.ReplyTo != "f1" {
+		t.Fatalf("unknown type error = %#v", errMsg)
+	}
+
+	writeFrame([]byte(`{"v":1,"type":"ping","id":"pbad","payload":[]}`))
+	errMsg = readMsg()
+	if errMsg.Error == nil || errMsg.Error.Code != proto.ErrorCodeInvalidMessage || errMsg.ReplyTo != "pbad" {
+		t.Fatalf("payload error = %#v", errMsg)
+	}
+
+	writeFrame([]byte(`{"v":1,"type":"ping","id":"resp","replyTo":"x","ok":true,"result":{"pid":1}}`))
+	errMsg = readMsg()
+	if errMsg.Error == nil || errMsg.Error.Code != proto.ErrorCodeInvalidMessage || errMsg.ReplyTo != "resp" {
+		t.Fatalf("response direction error = %#v", errMsg)
+	}
+
+	pingReq := mustRequest(t, "ping-1", TypePing, &Ping{})
+	pingData, err := Encode(pingReq)
+	if err != nil {
+		t.Fatalf("Encode ping: %v", err)
+	}
+	writeFrame(pingData)
+	pingResp := readMsg()
+	if pingResp.Type != TypePing || pingResp.ReplyTo != "ping-1" || pingResp.Error != nil {
+		t.Fatalf("ping response = %#v", pingResp)
+	}
+	if result, ok := pingResp.Result.(*PingResult); !ok || result.PID != cmd.Process.Pid {
+		t.Fatalf("ping result = %#v", pingResp.Result)
+	}
+
+	shutdownReq := mustRequest(t, "shutdown-1", TypeShutdown, &Shutdown{})
+	shutdownData, err := Encode(shutdownReq)
+	if err != nil {
+		t.Fatalf("Encode shutdown: %v", err)
+	}
+	writeFrame(shutdownData)
+	shutdownResp := readMsg()
+	if shutdownResp.Type != TypeShutdown || shutdownResp.ReplyTo != "shutdown-1" || shutdownResp.Error != nil {
+		t.Fatalf("shutdown response = %#v", shutdownResp)
+	}
+	if result, ok := shutdownResp.Result.(*ShutdownResult); !ok || result.State != ShutdownStateStopped {
+		t.Fatalf("shutdown result = %#v", shutdownResp.Result)
+	}
+	eofCh := make(chan error, 1)
+	go func() {
+		_, err := reader.ReadFrame()
+		eofCh <- err
+	}()
+	select {
+	case err := <-eofCh:
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("frame after shutdown = %v, want EOF", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for worker stdout EOF")
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("worker wait after shutdown: %v, stderr=%s", err, stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("worker did not exit after shutdown")
+	}
+}
