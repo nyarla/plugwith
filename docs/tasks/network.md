@@ -3,7 +3,7 @@
 - 対象仕様: `docs/network/0000-poc.md`、`docs/network/spec.md`
 - 設計背景: `docs/network/draft.md`
 - 基準リビジョン: `5fe1954`
-- ステータス: NET-001 完了（その他のタスクは未着手）
+- ステータス: NET-001, NET-002 完了（その他のタスクは未着手）
 
 ## 前提
 
@@ -61,6 +61,7 @@ PoC は次の確定条件に従う。
 
 ### NET-002: WebSocket ライブラリ選定と共通トランスポート
 
+- **状態**: 完了（2026-12-23）。`network/transport` と `docs/network/spec.md` に反映済み
 - **依存**: NET-001
 - **目的**: 制御プレーンの WebSocket 接続・要求応答・タイムアウトを共通化する。
 - **内容**:

@@ -11,7 +11,7 @@ buildGoModule {
   src = lib.cleanSource ./.;
 
   proxyVendor = true;
-  vendorHash = "sha256-O6rMHxDB6LdfMMHA2yu0/TS4J+8RNkT5gkkqPCbc/5s=";
+  vendorHash = "sha256-NEXcFDNtxxxGVEHgxtxrzKiv80JnHk8/ZdzMxU20MUE=";
 
   nativeBuildInputs = [
     pkg-config
