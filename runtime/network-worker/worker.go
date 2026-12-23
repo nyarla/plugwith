@@ -10,10 +10,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/nyarla/plugwith/network/audio"
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/proto"
 	"github.com/nyarla/plugwith/network/worker"
@@ -41,7 +43,12 @@ type runtimeState struct {
 	nextID   uint64
 	pid      int
 
+	codec    *audio.Codec
+	audioCfg audio.Config
+	socket   *net.UDPConn
+	endpoint *worker.UDPEndpoint
 	instance *PluginInstance
+	stream   *workerStream
 }
 
 func (r *runtimeState) newID() string {
@@ -80,12 +87,19 @@ func (r *runtimeState) createInstance() (*worker.InstanceInfo, *proto.Error) {
 		return nil, pluginError(proto.ErrorCodePluginLoadFailed, "load plugin: %v", err)
 	}
 	r.instance = instance
-	return instance.Info(), nil
+	info := instance.Info()
+	if info != nil && r.endpoint != nil {
+		info.UDPEndpoint = cloneWorkerEndpoint(r.endpoint)
+	}
+	return info, nil
 }
 
 func (r *runtimeState) destroyInstance() *proto.Error {
 	if r.instance == nil {
 		return pluginError(proto.ErrorCodeUnknownInstance, "worker has no active plugin instance")
+	}
+	if err := r.closeStream(); err != nil {
+		return pluginError(proto.ErrorCodeUDPUnreachable, "close worker UDP socket: %v", err)
 	}
 	instance := r.instance
 	r.instance = nil
@@ -102,6 +116,12 @@ func (r *runtimeState) closeInstance() error {
 	instance := r.instance
 	r.instance = nil
 	return instance.Close()
+}
+
+func (r *runtimeState) closeResources() {
+	_ = r.closeStream()
+	_ = r.closeSocket()
+	_ = r.closeInstance()
 }
 
 func newErrorFrame(id, replyTo string, perr *proto.Error) (*worker.Message, error) {
@@ -159,10 +179,31 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 	}
 	reader := worker.NewFrameReader(in, maxFrame)
 	writer := worker.NewFrameWriter(out, maxFrame)
-	state := &runtimeState{cfg: cfg, writer: writer, idPrefix: idPrefix, pid: pid}
-	defer func() { _ = state.closeInstance() }()
+	audioCfg, err := workerAudioConfig(cfg.Audio)
+	if err != nil {
+		return err
+	}
+	codec, err := audio.NewCodec(audioCfg)
+	if err != nil {
+		return err
+	}
+	state := &runtimeState{
+		cfg:      cfg,
+		writer:   writer,
+		idPrefix: idPrefix,
+		pid:      pid,
+		codec:    codec,
+		audioCfg: audioCfg,
+	}
+	defer state.closeResources()
+	if err := state.bindSocket(); err != nil {
+		return err
+	}
 
-	ready, err := worker.NewNotification(state.newID(), worker.TypeReady, &worker.Ready{PID: pid})
+	ready, err := worker.NewNotification(state.newID(), worker.TypeReady, &worker.Ready{
+		PID:         pid,
+		UDPEndpoint: cloneWorkerEndpoint(state.endpoint),
+	})
 	if err != nil {
 		return err
 	}
@@ -249,7 +290,83 @@ func Run(cfg config.WorkerConfig, in io.Reader, out io.Writer, opts Options) err
 			if err := state.writeMessage(resp); err != nil {
 				return err
 			}
+		case worker.TypeStreamOpen:
+			payload, ok := msg.Payload.(*worker.StreamOpen)
+			if !ok || payload == nil {
+				perr := invalid("invalid stream.open payload")
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			result, perr := state.openStream(payload)
+			if perr != nil {
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			resp, err := worker.NewSuccessResponse(msg, state.newID(), result)
+			if err != nil {
+				return err
+			}
+			if err := state.writeMessage(resp); err != nil {
+				return err
+			}
+		case worker.TypeStreamStart:
+			payload, ok := msg.Payload.(*worker.StreamStart)
+			if !ok || payload == nil {
+				perr := invalid("invalid stream.start payload")
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			result, perr := state.startStream(payload.StreamID)
+			if perr != nil {
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			resp, err := worker.NewSuccessResponse(msg, state.newID(), result)
+			if err != nil {
+				return err
+			}
+			if err := state.writeMessage(resp); err != nil {
+				return err
+			}
+		case worker.TypeStreamClose:
+			payload, ok := msg.Payload.(*worker.StreamClose)
+			if !ok || payload == nil {
+				perr := invalid("invalid stream.close payload")
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			result, perr := state.closeStreamByID(payload.StreamID)
+			if perr != nil {
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			resp, err := worker.NewSuccessResponse(msg, state.newID(), result)
+			if err != nil {
+				return err
+			}
+			if err := state.writeMessage(resp); err != nil {
+				return err
+			}
 		case worker.TypeShutdown:
+			if err := state.closeStream(); err != nil {
+				perr := pluginError(proto.ErrorCodeUDPUnreachable, "close worker UDP socket: %v", err)
+				if writeErr := state.writeError(msg.ID, perr); writeErr != nil {
+					return writeErr
+				}
+				return err
+			}
 			if err := state.closeInstance(); err != nil {
 				perr := pluginError(proto.ErrorCodePluginLoadFailed, "close plugin: %v", err)
 				if writeErr := state.writeError(msg.ID, perr); writeErr != nil {

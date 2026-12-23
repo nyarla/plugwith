@@ -537,8 +537,9 @@ planar サンプルを返す。
 `cmd/plugwith-net-worker` は `cmd/plugwith` と同様に `Main(os.Args[1:])`
 を呼び出して終了コードを返す。NET-006 では設定検証・起動完了通知・制御
 コマンド処理・終了処理の土台を実装し、NET-007 でローカル IPC の
-`instance.create` / `instance.destroy` とプラグインの読み込み・音声処理を
-追加した。
+`instance.create` / `instance.destroy` とプラグインの読み込み・音声処理を、
+NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.start` /
+`stream.close` を追加した。
 
 ### フレーミングとエンベロープ
 
@@ -572,16 +573,19 @@ planar サンプルを返す。
 
 | 種別 | 方向・用途 | `payload` / `result` |
 | --- | --- | --- |
-| `ready` | ワーカー → スーパーバイザの起動完了通知 | `{"pid": <正の PID>}` |
+| `ready` | ワーカー → スーパーバイザの起動完了通知 | `{"pid": <正の PID>, "udpEndpoint": {"host": "...", "port": <1-65535>}}` |
 | `ping` | スーパーバイザ → ワーカーの疎通確認要求 | payload `{}`、成功結果 `{"pid": <正の PID>}` |
 | `shutdown` | スーパーバイザ → ワーカーの終了要求 | payload `{"reason": "..."}`（省略可）、成功結果 `{"state": "stopped"}` |
-| `instance.create` | スーパーバイザ → ワーカーのプラグイン読み込み要求 | payload `{}`、成功結果 `{"name": "...", "inputs": <n>, "outputs": <n>, "sampleRate": <Hz>, "framesPerPacket": <n>, "state": "created"}` |
+| `instance.create` | スーパーバイザ → ワーカーのプラグイン読み込み要求 | payload `{}`、成功結果 `{"name": "...", "inputs": <n>, "outputs": <n>, "sampleRate": <Hz>, "framesPerPacket": <n>, "state": "created", "udpEndpoint": {...}}`（`udpEndpoint` は省略可） |
 | `instance.destroy` | スーパーバイザ → ワーカーのプラグイン破棄要求 | payload `{}`、成功結果 `{"state": "stopped"}` |
+| `stream.open` | スーパーバイザ → ワーカーのストリーム準備要求 | payload `{"streamId": <正>, "media": "audio", "channels": <n>, "sampleRate": <Hz>, "framesPerPacket": <n>}`（`media` / 音声項目は省略可）、成功結果 `{"streamId": <正>, "state": "created", "udpEndpoint": {...}}` |
+| `stream.start` | スーパーバイザ → ワーカーのストリーム開始要求 | payload `{"streamId": <正>}`、成功結果 `{"streamId": <正>, "state": "started"}` |
+| `stream.close` | スーパーバイザ → ワーカーのストリーム停止要求 | payload `{"streamId": <正>, "reason": "..."}`（`reason` は省略可）、成功結果 `{"streamId": <正>, "state": "stopped"}` |
 | `error` | ワーカー → スーパーバイザのエラー応答・通知 | `error: {"code", "message"}` |
 
 `ready` はスーパーバイザからの要求としては受理せず、`ping` / `shutdown` /
-`instance.create` / `instance.destroy` はワーカーからのイベント・要求としては
-受理しない。`error` 応答の `replyTo` は
+`instance.create` / `instance.destroy` / `stream.open` / `stream.start` /
+`stream.close` はワーカーからのイベント・要求としては受理しない。`error` 応答の `replyTo` は
 要求 ID、不正フレームなど要求 ID を復元できない場合は省略する。ワーカーが
 生成するメッセージ ID は既定で `worker-<連番>`（`networkworker.Options.IDPrefix`
 で接頭辞を変更可能）、スーパーバイザ側の要求 ID は既定で `req-<連番>`
@@ -663,7 +667,11 @@ planar サンプルを返す。
   パラメータが存在しない場合もインスタンス作成エラーとする。
 - インスタンス生成に成功すると、ローカル IPC の成功結果としてプラグイン名、
   入力・出力チャンネル数、サンプルレート、`framesPerPacket`、状態
-  `created` を返す。存在しないパス・不正なプラグイン・init / activate 失敗・
+  `created` を返す。`Resume`（activate）直後に `EditorIdle` を呼び、gain
+  フィクスチャが activate 中に要求する restart 要求をインスタンス返却前に
+  適用・drain する。これにより周期メインスレッドサービスが音声処理中に
+  suspend handshake を開始して出力バッファが未更新のまま返るのを防ぐ。
+  存在しないパス・不正なプラグイン・init / activate 失敗・
   チャンネル不一致・Gain パラメータ欠落は `plugin_load_failed` エラー応答に
   変換し、途中まで開いたプラグインを Close してモジュールを解放する。
   ワーカーは終了せず制御ループを継続し、後続の `ping` や `shutdown` を
@@ -683,6 +691,56 @@ planar サンプルを返す。
   先にインスタンスを閉じてから成功応答を書いて終了する。Close に失敗した
   場合は `plugin_load_failed` のエラー応答を返し、`shutdown` では終了コード
   1 で終了する。
+
+## ワーカーの UDP 音声ストリーム（NET-008 で確定）
+
+ワーカーは `runtime/network-worker` で UDP ソケットを所有し、
+`WorkerConfig.UDP` の範囲と音声設定を使ってクライアントの音声パケットを
+受信・プラグイン処理・返送する。ローカル IPC の `stream.open` /
+`stream.start` / `stream.close` と、スーパーバイザ側の
+`Process.StreamOpen` / `Process.StreamStart` / `Process.StreamClose` で
+制御する。
+
+### UDP ソケットとエンドポイント報告
+
+- ワーカーは `ready` 通知を書く前に `WorkerConfig.UDP.BindHost` で
+  `PortMin`〜`PortMax` の範囲を昇順に試し、最初に空いているポートへ
+  バインドする。範囲内に空きポートが無い場合は起動エラーとする。
+- 待ち受けエンドポイントは `ready` の `udpEndpoint` として必須で報告する。
+  `instance.create` 成功結果にも現在ソケットが開いていれば
+  `udpEndpoint` を含める。`stream.open` 成功結果は常に現在の
+  `udpEndpoint` を含める。
+- `stream.close` はソケットを閉じる。その後もう一度 `stream.open` すると
+  同じ範囲から空きポートを再割り当てし、その結果で新しいエンドポイントを
+  報告する。`instance.destroy` は開いているストリームがあれば先に閉じる
+  （ストリームが無ければソケットは維持する）。`shutdown` と stdin EOF は
+  開いているストリーム・UDP ソケット・インスタンスをすべて解放する。
+
+### ストリーム制御とパケット処理
+
+- `stream.open` はアクティブなプラグインインスタンスを必要とし、無い場合は
+  `unknown_instance` を返す。PoC では同時に 1 ストリームのみ開けるため、
+  既に開いている状態の `stream.open` は `connection_conflict` を返す。
+  `media` は空または `"audio"` のみ受け付ける。`channels` / `sampleRate` /
+  `framesPerPacket` が 0 の場合はワーカー設定値を用い、非 0 の場合は設定値と
+  一致しなければならない。サンプルレート不一致は `sample_rate_mismatch`、
+  その他の構造・設定不一致は `invalid_message` を返す。
+- `stream.open` は状態 `created` で受信バッファ・入出力サンプルバッファ・
+  送信パケットバッファを事前確保し、`stream.start` で状態 `started` にして
+  受信 goroutine を開始する。開いていない・開始済みのストリームに対する
+  操作は `invalid_message` を返す。`stream.close` は状態 `stopped` を返す前に
+  受信 goroutine の終了を待ち、UDP ソケットとバッファを解放する。
+- `WorkerConfig.Audio` から `network/audio` の `Config` / `Codec` を構築する。
+  受信パケットは `DecodeAudioInto` で設定済み `streamId` 向けに検証・デコード
+  し、magic / version / media / flags / streamId / frames / payloadLen /
+  ペイロード長 / 末尾データの不正、および `MaxPacketSize` 超は返送せず破棄して
+  受信ループを継続する。不正パケットで追加入力割り当てやパニックは起こさない。
+- 受理したパケットは事前確保した float32 planar バッファで
+  `PluginInstance.ProcessFloat` に渡し、処理結果を同じ `streamId` /
+  `sequence` / `samplePos` / `frames` / `flags` のパケットに詰めて、受信元の
+  UDP エンドポイントへ返送する。受信は 1 goroutine・1 パケットずつ順番に処理し、
+  パケット経路で追加のバッファ割り当てを行わない。UDP の損失・順序入れ替えに
+  対する補正や再送は PoC では実装しない。
 
 ## 状態と遷移
 
@@ -780,7 +838,10 @@ CLI 引数解析・既定値・検証は NET-004 で確定済みであり、下�
 あり、下表には含まれない（「ワーカープロセスとローカル制御 IPC」参照）。
 ワーカーのプラグイン読み込み境界（`runtime/pluginhost.Hosted`）と音声処理・
 インスタンスライフサイクルは NET-007 で確定済みであり、下表には含まれない
-（「ワーカーでの CLAP プラグイン読み込みと音声処理」参照）。
+（「ワーカーでの CLAP プラグイン読み込みと音声処理」参照）。ワーカーの
+UDP ソケット・エンドポイント報告・音声ストリーム制御とパケット処理は
+NET-008 で確定済みであり、下表には含まれない（「ワーカーの UDP 音声ストリーム」
+参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |

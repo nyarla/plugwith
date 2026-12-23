@@ -91,6 +91,12 @@ func NewPluginInstance(cfg config.WorkerConfig) (*PluginInstance, error) {
 	if err := host.Resume(); err != nil {
 		return closeWithError(fmt.Errorf("activate plugin: %w", err))
 	}
+	// The gain fixture requests a restart during activate. Apply and drain
+	// those activation requests here, before returning the instance to the
+	// audio path, so the periodic main-thread service cannot enter the
+	// suspend handshake while a packet is being processed and leave the
+	// output buffer unwritten.
+	host.EditorIdle()
 
 	return &PluginInstance{
 		host:            host,

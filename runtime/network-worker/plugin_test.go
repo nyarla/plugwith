@@ -333,6 +333,38 @@ func TestPluginInstanceCloseReleasesModule(t *testing.T) {
 	}
 }
 
+func TestPluginInstanceDrainsActivateRestart(t *testing.T) {
+	requireNativeFixture(t)
+	trace := filepath.Join(t.TempDir(), "thread-trace")
+	t.Setenv("PWCLAP_THREAD_TRACE", trace)
+
+	instance, err := NewPluginInstance(pluginTestConfig(t, tracedModule))
+	if err != nil {
+		t.Fatalf("NewPluginInstance: %v", err)
+	}
+	defer func() {
+		if err := instance.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+	events := readPluginThreadEvents(t, trace)
+	activations := 0
+	deactivations := 0
+	for _, event := range events {
+		switch event.Event {
+		case "activate":
+			activations++
+		case "deactivate":
+			deactivations++
+		}
+	}
+	if activations < 2 || deactivations < 1 {
+		t.Fatalf("activation restart was not drained before use: activations=%d deactivations=%d events=%+v",
+			activations, deactivations, events)
+	}
+	processGainGolden(t, instance)
+}
+
 func TestPluginInstanceActivationFailureReleasesModule(t *testing.T) {
 	requireNativeFixture(t)
 	trace := filepath.Join(t.TempDir(), "entry-trace")

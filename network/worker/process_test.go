@@ -105,6 +105,12 @@ func TestProcessLifecycle(t *testing.T) {
 	if ready == nil || ready.PID != pid {
 		t.Fatalf("Ready = %#v, PID = %d", ready, pid)
 	}
+	endpoint := p.UDPEndpoint()
+	if endpoint == nil || endpoint.Host != cfg.UDP.BindHost ||
+		endpoint.Port < cfg.UDP.PortMin || endpoint.Port > cfg.UDP.PortMax {
+		t.Fatalf("UDPEndpoint = %#v, want host %s port in %d-%d",
+			endpoint, cfg.UDP.BindHost, cfg.UDP.PortMin, cfg.UDP.PortMax)
+	}
 	ping, err := p.Ping(context.Background())
 	if err != nil {
 		t.Fatalf("Ping: %v", err)
@@ -203,6 +209,39 @@ func TestProcessInstanceLifecycle(t *testing.T) {
 		info.SampleRate != 48000 || info.FramesPerPacket != 128 || info.State != InstanceStateCreated {
 		t.Fatalf("InstanceInfo = %+v", info)
 	}
+	if info.UDPEndpoint == nil || p.UDPEndpoint() == nil ||
+		*info.UDPEndpoint != *p.UDPEndpoint() {
+		t.Fatalf("InstanceInfo UDPEndpoint = %+v, Ready UDPEndpoint = %+v", info.UDPEndpoint, p.UDPEndpoint())
+	}
+	const streamID uint64 = 5
+	opened, err := p.StreamOpen(context.Background(), &StreamOpen{
+		StreamID:        streamID,
+		Media:           "audio",
+		Channels:        2,
+		SampleRate:      48000,
+		FramesPerPacket: 128,
+	})
+	if err != nil {
+		t.Fatalf("StreamOpen: %v", err)
+	}
+	if opened.StreamID != streamID || opened.State != StreamStateCreated ||
+		opened.UDPEndpoint == nil || *opened.UDPEndpoint != *info.UDPEndpoint {
+		t.Fatalf("StreamOpen result = %+v", opened)
+	}
+	started, err := p.StreamStart(context.Background(), streamID)
+	if err != nil {
+		t.Fatalf("StreamStart: %v", err)
+	}
+	if started.StreamID != streamID || started.State != StreamStateStarted {
+		t.Fatalf("StreamStart result = %+v", started)
+	}
+	closed, err := p.StreamClose(context.Background(), streamID)
+	if err != nil {
+		t.Fatalf("StreamClose: %v", err)
+	}
+	if closed.StreamID != streamID || closed.State != StreamStateStopped {
+		t.Fatalf("StreamClose result = %+v", closed)
+	}
 	if _, err := p.CreateInstance(context.Background()); err == nil {
 		t.Fatal("duplicate CreateInstance succeeded")
 	} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeInvalidMessage {
@@ -300,7 +339,7 @@ func TestProcessKillReportsUnexpectedExit(t *testing.T) {
 
 func TestProcessRequestTimeoutAndKillOnClose(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "hang-worker.sh")
-	content := "#!/bin/sh\nprintf '{\"v\":1,\"type\":\"ready\",\"id\":\"r1\",\"payload\":{\"pid\":%s}}\\n' \"$$\"\nexec sleep 30\n"
+	content := "#!/bin/sh\nprintf '{\"v\":1,\"type\":\"ready\",\"id\":\"r1\",\"payload\":{\"pid\":%s,\"udpEndpoint\":{\"host\":\"127.0.0.1\",\"port\":20000}}}\\n' \"$$\"\nexec sleep 30\n"
 	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
 		t.Fatalf("write script: %v", err)
 	}
