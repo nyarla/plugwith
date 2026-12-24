@@ -16,6 +16,9 @@ import (
 type ClientOptions struct {
 	// Handler handles requests initiated by the server.
 	Handler RequestHandler
+	// ConnHandler handles requests initiated by the server with access to the
+	// connection. When set, it takes precedence over Handler.
+	ConnHandler ConnRequestHandler
 	// EventBuffer is the capacity of Conn.Events. When full, the receive loop
 	// waits and applies backpressure instead of dropping events. Zero uses the default.
 	EventBuffer int
@@ -33,6 +36,9 @@ type ServerOptions struct {
 	Path string
 	// Handler handles requests initiated by clients.
 	Handler RequestHandler
+	// ConnHandler handles requests initiated by clients with access to the
+	// connection. When set, it takes precedence over Handler.
+	ConnHandler ConnRequestHandler
 	// EventBuffer is the capacity of each Conn.Events. When full, the receive
 	// loop waits and applies backpressure instead of dropping events. Zero uses the default.
 	EventBuffer int
@@ -64,6 +70,7 @@ func Dial(ctx context.Context, rawURL string, opts ClientOptions) (*Conn, error)
 	}
 	c := newConn(ws, connConfig{
 		handler:         opts.Handler,
+		connHandler:     opts.ConnHandler,
 		eventBuffer:     opts.EventBuffer,
 		maxMessageBytes: opts.MaxMessageBytes,
 		writeTimeout:    opts.WriteTimeout,
@@ -111,6 +118,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var c *Conn
 	c = newConn(ws, connConfig{
 		handler:         s.opts.Handler,
+		connHandler:     s.opts.ConnHandler,
 		eventBuffer:     s.opts.EventBuffer,
 		maxMessageBytes: s.opts.MaxMessageBytes,
 		writeTimeout:    s.opts.WriteTimeout,
