@@ -77,7 +77,8 @@ func (c *Client) handleStreamStart(req *proto.Message) (any, *proto.Error) {
 		return nil, protoError(proto.ErrorCodeInvalidMessage, "stream.start streamId must be non-zero")
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	created := false
+	var prevState proto.StreamState
 	if c.stream == nil {
 		// This client is the source endpoint of the PoC client->worker
 		// connection, so the central node sends stream.start without a prior
@@ -89,16 +90,34 @@ func (c *Client) handleStreamStart(req *proto.Message) (any, *proto.Error) {
 			sampleRate:      c.cfg.Audio.SampleRate,
 			framesPerPacket: c.cfg.Audio.FramesPerPacket,
 		}
-		return &proto.StreamStartResult{StreamID: payload.StreamID, State: proto.StreamStarted}, nil
+		created = true
+	} else {
+		if c.stream.id != payload.StreamID {
+			c.mu.Unlock()
+			return nil, protoError(proto.ErrorCodeConnectionConflict,
+				"stream %d is active, cannot start stream %d", c.stream.id, payload.StreamID)
+		}
+		if c.stream.state == proto.StreamStarted {
+			c.mu.Unlock()
+			return nil, protoError(proto.ErrorCodeInvalidMessage, "stream %d is already started", payload.StreamID)
+		}
+		prevState = c.stream.state
+		c.stream.state = proto.StreamStarted
 	}
-	if c.stream.id != payload.StreamID {
-		return nil, protoError(proto.ErrorCodeConnectionConflict,
-			"stream %d is active, cannot start stream %d", c.stream.id, payload.StreamID)
+	c.mu.Unlock()
+
+	if perr := c.startPseudoIO(payload.StreamID); perr != nil {
+		c.mu.Lock()
+		if created {
+			if c.stream != nil && c.stream.id == payload.StreamID {
+				c.stream = nil
+			}
+		} else if c.stream != nil && c.stream.id == payload.StreamID {
+			c.stream.state = prevState
+		}
+		c.mu.Unlock()
+		return nil, perr
 	}
-	if c.stream.state == proto.StreamStarted {
-		return nil, protoError(proto.ErrorCodeInvalidMessage, "stream %d is already started", payload.StreamID)
-	}
-	c.stream.state = proto.StreamStarted
 	return &proto.StreamStartResult{StreamID: payload.StreamID, State: proto.StreamStarted}, nil
 }
 
@@ -111,11 +130,14 @@ func (c *Client) handleStreamClose(req *proto.Message) (any, *proto.Error) {
 		return nil, protoError(proto.ErrorCodeInvalidMessage, "stream.close streamId must be non-zero")
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.stream == nil || c.stream.id != payload.StreamID {
+		c.mu.Unlock()
 		return nil, protoError(proto.ErrorCodeUnknownInstance, "stream %d is not open", payload.StreamID)
 	}
 	c.stream = nil
+	c.mu.Unlock()
+	c.stopPseudoIO()
+	c.closeUDP()
 	return &proto.StreamCloseResult{StreamID: payload.StreamID, State: proto.StreamStopped}, nil
 }
 

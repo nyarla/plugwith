@@ -3,14 +3,17 @@ package networkclient
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nyarla/plugwith/network/audio"
 	"github.com/nyarla/plugwith/network/central"
 	"github.com/nyarla/plugwith/network/client"
 	"github.com/nyarla/plugwith/network/config"
+	"github.com/nyarla/plugwith/network/fixture"
 	"github.com/nyarla/plugwith/network/proto"
 	"github.com/nyarla/plugwith/network/transport"
 )
@@ -65,6 +68,7 @@ type fakeExec struct {
 	mu          sync.Mutex
 	conn        *transport.Conn
 	nodeID      string
+	endpoint    *proto.UDPEndpoint
 	calls       []proto.MessageType
 	instanceErr *proto.Error
 	sessionSeen chan struct{}
@@ -73,7 +77,10 @@ type fakeExec struct {
 
 func startFakeExec(t *testing.T, url string) *fakeExec {
 	t.Helper()
-	f := &fakeExec{sessionSeen: make(chan struct{})}
+	f := &fakeExec{
+		endpoint:    &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
+		sessionSeen: make(chan struct{}),
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	conn, err := transport.Dial(ctx, url, transport.ClientOptions{Handler: f.handle})
@@ -107,6 +114,8 @@ func (f *fakeExec) handle(_ context.Context, req *proto.Message) (any, *proto.Er
 	f.mu.Lock()
 	f.calls = append(f.calls, req.Type)
 	instanceErr := f.instanceErr
+	nodeID := f.nodeID
+	endpoint := cloneTestEndpoint(f.endpoint)
 	f.mu.Unlock()
 	switch req.Type {
 	case proto.TypeInstanceCreate:
@@ -114,14 +123,11 @@ func (f *fakeExec) handle(_ context.Context, req *proto.Message) (any, *proto.Er
 			return nil, instanceErr
 		}
 		return &proto.InstanceInfo{
-			InstanceID: "exec-inst-1",
-			NodeID:     f.nodeID,
-			UDPEndpoint: &proto.UDPEndpoint{
-				Host: "127.0.0.1",
-				Port: 25000,
-			},
-			Ports: proto.AudioPorts{AudioIn: 2, AudioOut: 2},
-			State: proto.InstanceCreated,
+			InstanceID:  "exec-inst-1",
+			NodeID:      nodeID,
+			UDPEndpoint: endpoint,
+			Ports:       proto.AudioPorts{AudioIn: 2, AudioOut: 2},
+			State:       proto.InstanceCreated,
 		}, nil
 	case proto.TypeStreamOpen:
 		payload, _ := req.Payload.(*proto.StreamOpen)
@@ -145,6 +151,20 @@ func (f *fakeExec) handle(_ context.Context, req *proto.Message) (any, *proto.Er
 	default:
 		return nil, &proto.Error{Code: proto.ErrorCodeUnsupportedMessage, Message: "unsupported"}
 	}
+}
+
+func (f *fakeExec) setEndpoint(endpoint *proto.UDPEndpoint) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.endpoint = cloneTestEndpoint(endpoint)
+}
+
+func cloneTestEndpoint(endpoint *proto.UDPEndpoint) *proto.UDPEndpoint {
+	if endpoint == nil {
+		return nil
+	}
+	copied := *endpoint
+	return &copied
 }
 
 func (f *fakeExec) callTypes() []proto.MessageType {
@@ -538,3 +558,102 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 }
 
 var _ = config.ErrMissingField
+
+func TestRunCLIPseudoAudioRoundTrip(t *testing.T) {
+	tc := startTestCentral(t, central.Options{})
+	exec := startFakeExec(t, tc.url)
+	peer, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("listen UDP peer: %v", err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	exec.setEndpoint(&proto.UDPEndpoint{
+		Host: "127.0.0.1",
+		Port: uint16(peer.LocalAddr().(*net.UDPAddr).Port),
+	})
+
+	peerDone := make(chan error, 1)
+	go func() {
+		peerDone <- runCLIAudioPeer(peer)
+	}()
+	args := clientArgs(t, tc.url, "-duration", "200ms")
+	var stderr bytes.Buffer
+	code := runCLI(context.Background(), args, &stderr)
+	if code != 0 {
+		t.Fatalf("runCLI code = %d, stderr = %s", code, stderr.String())
+	}
+	select {
+	case err := <-peerDone:
+		if err != nil {
+			t.Fatalf("audio peer: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for audio peer")
+	}
+}
+
+func runCLIAudioPeer(peer *net.UDPConn) error {
+	codec := audio.DefaultCodec()
+	golden, err := fixture.LoadGolden()
+	if err != nil {
+		return err
+	}
+	readBuf := make([]byte, audio.MaxPacketSize+16)
+	samples := make([]float32, fixture.Channels*fixture.FramesPerPacket)
+	var streamID uint64
+	var clientAddr *net.UDPAddr
+	for block := 0; block < fixture.Blocks; block++ {
+		if err := peer.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			return err
+		}
+		n, from, err := peer.ReadFromUDP(readBuf)
+		if err != nil {
+			return err
+		}
+		header, err := audio.DecodeHeader(readBuf[:n])
+		if err != nil {
+			return err
+		}
+		if header.StreamID == 0 || (streamID != 0 && header.StreamID != streamID) {
+			return fmt.Errorf("unexpected stream id %d", header.StreamID)
+		}
+		streamID = header.StreamID
+		packet, err := codec.DecodeAudioInto(samples, readBuf[:n], streamID)
+		if err != nil {
+			return err
+		}
+		if packet.Sequence != uint32(block) || packet.SamplePos != uint64(block*fixture.FramesPerPacket) ||
+			packet.Frames != audio.FramesPerPacket {
+			return fmt.Errorf("input %d header = %+v", block, packet)
+		}
+		wantInput, err := fixture.InputBlock(block)
+		if err != nil {
+			return err
+		}
+		if err := fixture.CompareSamples(packet.Samples, wantInput); err != nil {
+			return err
+		}
+		wantOutput, err := golden.Block(block)
+		if err != nil {
+			return err
+		}
+		encoded, err := codec.EncodeAudio(audio.AudioPacket{
+			StreamID:  streamID,
+			Sequence:  packet.Sequence,
+			SamplePos: packet.SamplePos,
+			Frames:    packet.Frames,
+			Samples:   wantOutput,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := peer.WriteToUDP(encoded, from); err != nil {
+			return err
+		}
+		clientAddr = from
+	}
+	if clientAddr == nil {
+		return fmt.Errorf("no client address observed")
+	}
+	return nil
+}

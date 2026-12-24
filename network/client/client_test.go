@@ -134,6 +134,8 @@ func (f *fakeExec) handle(_ context.Context, req *proto.Message) (any, *proto.Er
 	f.calls = append(f.calls, req.Type)
 	instanceErr := f.instanceErr
 	openErr := f.openErr
+	nodeID := f.nodeID
+	endpoint := cloneEndpoint(f.endpoint)
 	f.mu.Unlock()
 	switch req.Type {
 	case proto.TypeInstanceCreate:
@@ -142,8 +144,8 @@ func (f *fakeExec) handle(_ context.Context, req *proto.Message) (any, *proto.Er
 		}
 		return &proto.InstanceInfo{
 			InstanceID:  f.instanceID,
-			NodeID:      f.nodeID,
-			UDPEndpoint: cloneEndpoint(f.endpoint),
+			NodeID:      nodeID,
+			UDPEndpoint: endpoint,
 			Ports:       proto.AudioPorts{AudioIn: 2, AudioOut: 2},
 			State:       proto.InstanceCreated,
 		}, nil
@@ -191,6 +193,12 @@ func (f *fakeExec) setErrors(instanceErr, openErr *proto.Error) {
 	defer f.mu.Unlock()
 	f.instanceErr = instanceErr
 	f.openErr = openErr
+}
+
+func (f *fakeExec) setEndpoint(endpoint *proto.UDPEndpoint) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.endpoint = cloneEndpoint(endpoint)
 }
 
 func cloneEndpoint(endpoint *proto.UDPEndpoint) *proto.UDPEndpoint {

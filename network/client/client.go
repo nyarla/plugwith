@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nyarla/plugwith/network/audio"
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/proto"
 	"github.com/nyarla/plugwith/network/transport"
@@ -155,9 +156,11 @@ type Client struct {
 	cfg  config.ClientConfig
 	opts Options
 
-	conn     *transport.Conn
-	udpConn  *net.UDPConn
-	endpoint *proto.UDPEndpoint
+	conn        *transport.Conn
+	udpConn     *net.UDPConn
+	endpoint    *proto.UDPEndpoint
+	audioConfig audio.Config
+	codec       *audio.Codec
 
 	nodeID    string
 	centralID string
@@ -178,6 +181,11 @@ type Client struct {
 	connection  *proto.ConnectionInfo
 	stream      *clientStream
 	udpClosed   bool
+
+	pseudoMu     sync.Mutex
+	pseudo       *clientAudio
+	pseudoLast   PseudoOutput
+	pseudoNotify chan struct{}
 }
 
 // Start connects to the configured central node, binds a client UDP endpoint
@@ -197,6 +205,14 @@ func Start(ctx context.Context, cfg config.ClientConfig, opts Options) (*Client,
 	if err != nil {
 		return nil, err
 	}
+	audioCfg, err := resolveClientAudioConfig(cfg.Audio)
+	if err != nil {
+		return nil, fmt.Errorf("client: audio config: %w", err)
+	}
+	codec, err := audio.NewCodec(audioCfg)
+	if err != nil {
+		return nil, fmt.Errorf("client: audio codec: %w", err)
+	}
 	udpConn, endpoint, err := bindClientUDP(cfg.UDP)
 	if err != nil {
 		return nil, err
@@ -204,15 +220,17 @@ func Start(ctx context.Context, cfg config.ClientConfig, opts Options) (*Client,
 
 	lifeCtx, cancel := context.WithCancel(ctx)
 	c := &Client{
-		cfg:      cloneConfig(cfg),
-		opts:     resolved,
-		udpConn:  udpConn,
-		endpoint: endpoint,
-		ctx:      lifeCtx,
-		cancel:   cancel,
-		hbErrCh:  make(chan error, 1),
-		failures: make(chan error, 4),
-		done:     make(chan struct{}),
+		cfg:         cloneConfig(cfg),
+		opts:        resolved,
+		udpConn:     udpConn,
+		endpoint:    endpoint,
+		audioConfig: audioCfg,
+		codec:       codec,
+		ctx:         lifeCtx,
+		cancel:      cancel,
+		hbErrCh:     make(chan error, 1),
+		failures:    make(chan error, 4),
+		done:        make(chan struct{}),
 	}
 
 	dialCtx, dialCancel := context.WithTimeout(lifeCtx, resolved.ConnectTimeout)
@@ -418,6 +436,7 @@ func (c *Client) monitor() {
 	if c.conn != nil {
 		_ = c.conn.Close()
 	}
+	c.stopPseudoIO()
 	c.closeUDP()
 	c.wg.Wait()
 }
@@ -683,6 +702,7 @@ func (c *Client) DestroyInstance(ctx context.Context) (*proto.InstanceDestroyed,
 		return nil, protoError(proto.ErrorCodeInvalidMessage,
 			"instance.destroy returned state %q, want %q", destroyed.State, proto.InstanceStopped)
 	}
+	stoppedStream := false
 	c.mu.Lock()
 	if c.instance != nil && c.instance.InstanceID == instance.InstanceID {
 		c.instance = nil
@@ -691,10 +711,15 @@ func (c *Client) DestroyInstance(ctx context.Context) (*proto.InstanceDestroyed,
 		// A destroyed instance's connections are closed by the central node.
 		if c.stream != nil && c.stream.id == c.connection.StreamID {
 			c.stream = nil
+			stoppedStream = true
 		}
 		c.connection = nil
 	}
 	c.mu.Unlock()
+	if stoppedStream {
+		c.stopPseudoIO()
+		c.closeUDP()
+	}
 	return &proto.InstanceDestroyed{InstanceID: destroyed.InstanceID, State: destroyed.State}, nil
 }
 
@@ -792,14 +817,20 @@ func (c *Client) removeConnectionWithTimeout(ctx context.Context, timeout time.D
 		return nil, protoError(proto.ErrorCodeInvalidMessage,
 			"connection.remove returned connectionId %q for %q", removed.ConnectionID, conn.ConnectionID)
 	}
+	stoppedStream := false
 	c.mu.Lock()
 	if c.connection != nil && c.connection.ConnectionID == conn.ConnectionID {
 		c.connection = nil
 	}
 	if c.stream != nil && c.stream.id == conn.StreamID {
 		c.stream = nil
+		stoppedStream = true
 	}
 	c.mu.Unlock()
+	if stoppedStream {
+		c.stopPseudoIO()
+		c.closeUDP()
+	}
 	return &proto.ConnectionRemoved{ConnectionID: removed.ConnectionID}, nil
 }
 
@@ -840,6 +871,8 @@ func (c *Client) closeSessionWithTimeout(ctx context.Context, timeout time.Durat
 		c.stream = nil
 	}
 	c.mu.Unlock()
+	c.stopPseudoIO()
+	c.closeUDP()
 	return &proto.SessionClosed{SessionID: closed.SessionID, State: closed.State}, nil
 }
 
