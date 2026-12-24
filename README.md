@@ -581,6 +581,14 @@ VST3 のクラス ID は内部プラグインの class ID / CLAP ID と表示名
 `plugwith-vst3` は 2 in / 2 out のパススルー・プラグインとして読み込まれ、
 理由を stderr に出力します。
 
+## ネットワーク PoC
+
+Linux ネイティブ環境で中央ノード・実行ノード・ワーカー・クライアントの 4 プロセスと
+UDP 音声ストリームを確認する PoC の実行手順、自動テスト、既知の制限、任意の LAN
+手動確認は `docs/network/runbook.md` を参照してください。対象は CLAP `gain`
+フィクスチャ 1 プラグイン・1 ストリームで、Wine / Windows / macOS、複数中央ノード、
+IPC 共有グループ、JACK ブリッジなどは対象外です。
+
 ## 構成
 
 ```

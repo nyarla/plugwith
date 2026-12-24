@@ -3,7 +3,7 @@
 - 対象仕様: `docs/network/0000-poc.md`、`docs/network/spec.md`
 - 設計背景: `docs/network/draft.md`
 - 基準リビジョン: `5fe1954`
-- ステータス: NET-001, NET-002, NET-003, NET-004, NET-005, NET-006, NET-007, NET-008, NET-009, NET-010, NET-011, NET-012, NET-013, NET-014, NET-015, NET-016, NET-017 完了（NET-018 は未着手）
+- ステータス: NET-001, NET-002, NET-003, NET-004, NET-005, NET-006, NET-007, NET-008, NET-009, NET-010, NET-011, NET-012, NET-013, NET-014, NET-015, NET-016, NET-017, NET-018 完了
 
 ## 前提
 
@@ -285,6 +285,7 @@ PoC は次の確定条件に従う。
 
 ### NET-018: PoC 実行手順と任意の LAN 手動確認
 
+- **状態**: 完了（2026-12-24）。`docs/network/runbook.md`、`docs/network/spec.md`、`README.md` に反映済み
 - **依存**: NET-016, NET-017
 - **目的**: 開発者が PoC を再現・確認できるようにし、任意の LAN 確認手順を残す。
 - **内容**:
