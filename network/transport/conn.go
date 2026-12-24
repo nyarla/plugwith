@@ -40,8 +40,14 @@ const (
 // a typed result matching req.Type or a structured protocol error.
 type RequestHandler func(ctx context.Context, req *proto.Message) (any, *proto.Error)
 
+// ConnRequestHandler handles a request received from the peer with access to
+// the connection on which the request arrived. When both ConnHandler and
+// Handler are configured, ConnHandler takes precedence.
+type ConnRequestHandler func(ctx context.Context, conn *Conn, req *proto.Message) (any, *proto.Error)
+
 type connConfig struct {
 	handler         RequestHandler
+	connHandler     ConnRequestHandler
 	eventBuffer     int
 	maxMessageBytes int64
 	writeTimeout    time.Duration
@@ -59,6 +65,7 @@ type callResult struct {
 type Conn struct {
 	ws              *websocket.Conn
 	handler         RequestHandler
+	connHandler     ConnRequestHandler
 	maxMessageBytes int64
 	writeTimeout    time.Duration
 	idPrefix        string
@@ -101,6 +108,7 @@ func newConn(ws *websocket.Conn, cfg connConfig) *Conn {
 	return &Conn{
 		ws:              ws,
 		handler:         cfg.handler,
+		connHandler:     cfg.connHandler,
 		maxMessageBytes: cfg.maxMessageBytes,
 		writeTimeout:    cfg.writeTimeout,
 		idPrefix:        cfg.idPrefix,
@@ -270,13 +278,16 @@ func (c *Conn) handleRequest(req *proto.Message) {
 	go func() {
 		var result any
 		var perr *proto.Error
-		if c.handler == nil {
+		switch {
+		case c.connHandler != nil:
+			result, perr = invokeConnHandler(c.ctx, c.connHandler, c, req)
+		case c.handler != nil:
+			result, perr = invokeHandler(c.ctx, c.handler, req)
+		default:
 			perr = &proto.Error{
 				Code:    proto.ErrorCodeUnsupportedMessage,
 				Message: fmt.Sprintf("no handler registered for %s", req.Type),
 			}
-		} else {
-			result, perr = invokeHandler(c.ctx, c.handler, req)
 		}
 		c.sendResponse(req, result, perr)
 	}()
@@ -293,6 +304,19 @@ func invokeHandler(ctx context.Context, handler RequestHandler, req *proto.Messa
 		}
 	}()
 	return handler(ctx, req)
+}
+
+func invokeConnHandler(ctx context.Context, handler ConnRequestHandler, conn *Conn, req *proto.Message) (result any, perr *proto.Error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			result = nil
+			perr = &proto.Error{
+				Code:    proto.ErrorCodeInvalidMessage,
+				Message: fmt.Sprintf("request handler panic: %v", recovered),
+			}
+		}
+	}()
+	return handler(ctx, conn, req)
 }
 
 func (c *Conn) sendResponse(req *proto.Message, result any, perr *proto.Error) {

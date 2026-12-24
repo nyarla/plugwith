@@ -1261,3 +1261,60 @@ func TestServerCustomPathAndDefaultIDPrefix(t *testing.T) {
 		t.Fatal("server did not stop")
 	}
 }
+
+func TestConnHandlerTakesPrecedenceAndRecoversPanic(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		seenConn *transport.Conn
+	)
+	server := startTestServer(t, transport.ServerOptions{
+		Handler: func(_ context.Context, _ *proto.Message) (any, *proto.Error) {
+			return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "legacy handler must not run"}
+		},
+		ConnHandler: func(_ context.Context, conn *transport.Conn, req *proto.Message) (any, *proto.Error) {
+			mu.Lock()
+			seenConn = conn
+			mu.Unlock()
+			if hb, ok := req.Payload.(*proto.Heartbeat); ok && hb.NodeID == "panic" {
+				panic("conn handler panic")
+			}
+			return &proto.HeartbeatAck{ActiveStreams: 9}, nil
+		},
+	})
+	client := dialTestClient(t, server.url, transport.ClientOptions{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	msg, err := client.Request(ctx, proto.TypeHeartbeat, "", &proto.Heartbeat{NodeID: "ok"})
+	cancel()
+	if err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	ack, ok := msg.Result.(*proto.HeartbeatAck)
+	if !ok || ack == nil || ack.ActiveStreams != 9 {
+		t.Fatalf("result = %#v", msg.Result)
+	}
+	mu.Lock()
+	conn := seenConn
+	mu.Unlock()
+	if conn == nil {
+		t.Fatal("ConnHandler did not receive the connection")
+	}
+
+	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+	_, err = client.Request(ctx, proto.TypeHeartbeat, "", &proto.Heartbeat{NodeID: "panic"})
+	cancel()
+	var perr *proto.Error
+	if !errors.As(err, &perr) || perr.Code != proto.ErrorCodeInvalidMessage {
+		t.Fatalf("panic error = %v, want invalid_message *proto.Error", err)
+	}
+
+	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+	msg, err = client.Request(ctx, proto.TypeHeartbeat, "", &proto.Heartbeat{NodeID: "after"})
+	cancel()
+	if err != nil {
+		t.Fatalf("Request after panic: %v", err)
+	}
+	if ack, ok := msg.Result.(*proto.HeartbeatAck); !ok || ack == nil || ack.ActiveStreams != 9 {
+		t.Fatalf("result after panic = %#v", msg.Result)
+	}
+}

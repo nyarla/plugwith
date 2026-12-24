@@ -259,7 +259,10 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 - サーバもクライアントも、相手から送られた要求をハンドラで処理できる。
   ハンドラは型付き結果または `*proto.Error` を返し、未登録・不正な結果は
   構造化エラー応答にする。ハンドラの panic はプロセスを落とさずエラー
-  応答へ変換する。
+  応答へ変換する。`ServerOptions.ConnHandler` / `ClientOptions.ConnHandler`
+  （`transport.ConnRequestHandler`）を指定すると、要求を受け取った
+  `*transport.Conn` を引数に受け取れる。`Handler` と併用した場合は
+  `ConnHandler` を優先する。
 - イベントは要求と同じエンベロープで応答なしに送信し、受信側では
   到着順に `Conn.Events()` の channel へ届ける（既定バッファ 64、設定可能）。
   バッファが満杯のときは受信ループを待機させてバックプレッシャーをかけ、
@@ -878,6 +881,105 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   扱い、それ以外の中央ノード起点要求は `Options.Handler` へ委譲する
   （未指定なら `unsupported_message`）。
 
+## 中央ノードの WebSocket サーバとノード登録（NET-011 で確定）
+
+中央ノードの待ち受け・ノード登録・死活監視・ノードへのメッセージ送信は
+`network/central`（Go パッケージ名 `central`）に実装し、アプリケーションは
+`runtime/network-central`（Go パッケージ名 `networkcentral`）、実行ファイルは
+`cmd/plugwith-net-central` とする。NET-011 では中央ノードが実行ノードと
+クライアントの WebSocket 接続を受け付け、登録・ハートビート・切断を管理し、
+登録済みノードへ要求やイベントを送れるようにするところまでを扱う。
+セッション・インスタンス・接続・ストリームの中継は NET-012 以降で追加する。
+
+### サーバとライフサイクル
+
+- `config.ParseCentral` で `CentralConfig`（待ち受けアドレスと音声設定）を
+  解析・検証し、`central.Start(ctx, cfg, opts)` が `cfg.ListenAddr` を
+  `net.Listen("tcp", ...)` して `network/transport` の WebSocket サーバを
+  バックグラウンドで起動する。`central.Run(ctx, cfg, opts)` は起動後に
+  サーバ終了までブロックする。
+- `central.NewServer(opts)` はオプションを検証して未起動の `*central.Server`
+  を作り、`Server.Serve(ctx, ln)` は任意の `net.Listener` 上でブロックして
+  待ち受ける。`Start` は `Serve` をバックグラウンド起動する。`Addr()` は
+  待ち受けアドレス、`URL()` は `ws://<addr>/v1/control` を返す。
+- `Server.Close()` は待ち受け・全接続・監視 goroutine を閉じて完了を待つ。
+  冪等で、終了済みでもハングしない。`Done()` は終了後に閉じられ、`Err()` は
+  正常な `Close` または親コンテキストのキャンセルでは nil、待ち受け失敗など
+  の異常終了ではそのエラーを返す。`Wait(ctx)` は終了または `ctx` まで待つ。
+- `Options` は `CentralID`（既定 `central-1`）、`NodeIDPrefix`（既定 `node-`）、
+  `HeartbeatTimeout`（既定 5 秒）、`IDPrefix`（既定 `central-`）、`Handler`、
+  `Events`、`EventBuffer`、`MaxMessageBytes`、`WriteTimeout` を持つ。負の
+  タイムアウト・バッファ・メッセージ上限は `ErrInvalidOptions` で拒否する。
+- 不正な `ListenAddr`・空の待ち受けアドレスなどは `config` の検証エラー
+  として起動前に失敗する。待ち受けポートが使用中の場合など `net.Listen` 失敗
+  はエラーとして返し、サーバや goroutine を残さない。
+
+### 登録とノード ID
+
+- WebSocket 接続ごとに、最初の要求として `hello` を受ける。接続はそれまで
+  未登録であり、`hello` 前の要求は `hello is required` の `invalid_message`
+  として拒否する。`hello` の `role`・能力・UDP エンドポイント・カタログは
+  `network/proto` の検証に従い、クライアント（`client`）と実行ノード
+  （`exec`）の両方を登録できる。
+- 中央ノードは接続ごとに一意なノード ID を割り当て、`hello.Name` は表示・
+  照合用の名前として保持するだけでノード ID には使わない。既定のノード ID は
+  登録順の `node-1`, `node-2`, ... で、`Options.NodeIDPrefix` で接頭辞を
+  変更できる。同じ名前での再接続は新しいノード ID を受け取る。
+- `hello` への成功応答 `welcome` は割り当てた `nodeId` と `centralId`
+  （`Options.CentralID`）を返す。登録済みの接続で再度 `hello` を送ると
+  `invalid_message` になり、元の登録は維持する。終了処理中の登録は
+  `node_unavailable` を返す。
+- 登録内容は `Node` スナップショット（`ID`, `Role`, `Name`, `Capabilities`,
+  `UDPEndpoint`, `Catalog`, `ConnectedAt`, `LastSeen`）として `Server.Nodes()`
+  と `Server.Node(id)` から取得できる。`Nodes()` は登録順で、返却する
+  スライス・エンドポイントはコピーであり、呼び出し側の変更はサーバ状態へ
+  影響しない。ノード削除後は `Node(id)` が false を返す。
+
+### ハートビート・死活監視・切断
+
+- 登録済みノードからの `heartbeat` 要求は、`NodeID` が空か割り当て済み
+  ノード ID と一致する場合だけ受理し、`LastSeen` を更新して
+  `heartbeat.ack` を返す。未登録接続や別ノード ID のハートビートは
+  `invalid_message` を返し、接続は維持する。
+- 中央ノードは登録ノードの `LastSeen` を監視し、`HeartbeatTimeout`（既定
+  5 秒）を超えてハートビートがないノードを登録から削除して接続を閉じる。
+  監視は `HeartbeatTimeout / 4`（最小 1 ms、最大 250 ms）周期で行う。
+- WebSocket 接続の切断・読み取り失敗・クライアント側の `Close` でも、
+  その接続のノードを登録から削除する。再接続は新しい WebSocket 接続として
+  `hello` からやり直し、新しいノード ID を受け取る。
+
+### ノードへのメッセージ送信と要求処理
+
+- `Server.Request(ctx, nodeID, type, sessionID, payload)` は登録済みノードへ
+  `network/transport` の要求を送り、`id` / `replyTo` で対応付けられた応答を
+  待つ。プロトコルの失敗応答は `*proto.Error` のまま返す。
+- `Server.SendEvent(ctx, nodeID, type, sessionID, payload)` は登録済みノードへ
+  イベントを送る。
+- 存在しないノードまたは削除済みノードへの送信は `ErrUnknownNode`、接続が
+  すでに終了しているノードへの送信は `ErrNodeDisconnected`（送信中に切断した
+  場合は `transport.ErrDisconnected` も包含）を返す。エラー後も中央ノードと
+  他の接続は動作を継続し、パニックやプロセス終了を起こさない。
+- `hello` / `heartbeat` 以外の登録済みノードからの要求は `Options.Handler`
+  （`central.NodeRequestHandler`）へ、要求時点の `Node` スナップショットと
+  要求コンテキストを渡して委譲する。未指定なら `unsupported_message` を
+  返す。ハンドラの panic は `network/transport` が `invalid_message` 応答へ
+  変換し、接続とサーバは維持する。
+- ノードから送られたイベントは到着順に読み出され、`Options.Events(nodeID, msg)`
+  へ渡す。`nodeID` は送信元の登録ノード ID（未登録時は空）で、購読者が
+  いない場合も読み捨てて受信ループを止めない。`Options.Events` は接続ごとの
+  読み出し goroutine から呼ばれ、コールバックが待機するとその接続のイベント
+  処理が止まる。`Server.Close()` はコールバックの完了を待たない。
+
+### CLI
+
+- `cmd/plugwith-net-central` は `config.ParseCentral` で `-listen` と音声フラグを
+  解析し、SIGINT / SIGTERM ではサーバを閉じて終了コード 0 で終了する。
+- `-h` / `--help` は終了コード 0、設定・引数エラーは stderr 出力で終了コード
+  2、待ち受け・実行時エラーは stderr 出力で終了コード 1 とする。
+- `runtime/network-central` は `Main`、`runCLI` / `runCLIWithOptions`、
+  `Run(ctx, args, opts, stderr)` を提供し、テストから短い設定・任意の
+  `central.Options` で起動できる。
+
 ## 状態と遷移
 
 ### セッション（PoC で決定）
@@ -982,6 +1084,8 @@ NET-008 で確定済みであり、下表には含まれない（「ワーカー
 WebSocket 登録とカタログ公開」参照）。実行ノードのワーカー起動・監視・ローカル
 IPC 中継とハング時のタイムアウト強制終了は NET-010 で確定済みであり、下表には
 含まれない（「実行ノードのワーカー起動・監視とローカル IPC 中継」参照）。
+中央ノードの WebSocket サーバ・ノード登録・死活監視・ノード送信は NET-011 で
+確定済みであり、下表には含まれない（「中央ノードの WebSocket サーバとノード登録」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
