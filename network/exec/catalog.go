@@ -5,6 +5,7 @@ package exec
 import (
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -33,6 +34,25 @@ const (
 
 	// DefaultIDPrefix is the default prefix for supervisor message IDs.
 	DefaultIDPrefix = "exec-"
+
+	// DefaultInstanceIDPrefix is the default prefix for generated instance IDs.
+	DefaultInstanceIDPrefix = "inst-"
+
+	// DefaultWorkerStartTimeout is the default time to wait for a worker ready
+	// notification before forcibly terminating the worker.
+	DefaultWorkerStartTimeout = 5 * time.Second
+
+	// DefaultWorkerRequestTimeout is the default timeout for worker control
+	// requests such as stream operations and instance destruction.
+	DefaultWorkerRequestTimeout = 5 * time.Second
+
+	// DefaultInstanceCreateTimeout is the default timeout for loading a plugin
+	// instance through the worker's instance.create request.
+	DefaultInstanceCreateTimeout = 10 * time.Second
+
+	// DefaultWorkerShutdownTimeout is the default time to wait for a graceful
+	// worker shutdown before killing it.
+	DefaultWorkerShutdownTimeout = 5 * time.Second
 )
 
 var (
@@ -65,7 +85,8 @@ type Options struct {
 	ConnectTimeout time.Duration
 	// IDPrefix is prepended to supervisor-originated message IDs.
 	IDPrefix string
-	// Handler handles requests sent by the central node. Nil leaves the
+	// Handler handles central-node requests other than the supervisor's
+	// built-in instance, stream, and session-close handling. Nil leaves the
 	// transport default (unsupported_message responses).
 	Handler transport.RequestHandler
 	// Events receives unsolicited events from the central node in order. Nil
@@ -77,6 +98,23 @@ type Options struct {
 	MaxMessageBytes int64
 	// WriteTimeout bounds transport frame writes.
 	WriteTimeout time.Duration
+	// WorkerStartTimeout bounds waiting for a worker ready notification.
+	WorkerStartTimeout time.Duration
+	// WorkerRequestTimeout bounds worker control requests other than instance
+	// creation.
+	WorkerRequestTimeout time.Duration
+	// InstanceCreateTimeout bounds the worker instance.create request, which
+	// may load and activate a native plugin.
+	InstanceCreateTimeout time.Duration
+	// WorkerShutdownTimeout bounds graceful worker shutdown and cleanup after
+	// a failed start before the worker is killed.
+	WorkerShutdownTimeout time.Duration
+	// InstanceIDPrefix is prepended to generated instance IDs. Empty uses
+	// DefaultInstanceIDPrefix.
+	InstanceIDPrefix string
+	// WorkerStderr receives worker stderr. Worker stderr is always captured
+	// for error messages; nil discards the stream.
+	WorkerStderr io.Writer
 }
 
 func resolveOptions(opts Options) (Options, error) {
@@ -101,6 +139,18 @@ func resolveOptions(opts Options) (Options, error) {
 	if opts.WriteTimeout < 0 {
 		return Options{}, fmt.Errorf("%w: write timeout must not be negative", ErrInvalidOptions)
 	}
+	if opts.WorkerStartTimeout < 0 {
+		return Options{}, fmt.Errorf("%w: worker start timeout must not be negative", ErrInvalidOptions)
+	}
+	if opts.WorkerRequestTimeout < 0 {
+		return Options{}, fmt.Errorf("%w: worker request timeout must not be negative", ErrInvalidOptions)
+	}
+	if opts.InstanceCreateTimeout < 0 {
+		return Options{}, fmt.Errorf("%w: instance create timeout must not be negative", ErrInvalidOptions)
+	}
+	if opts.WorkerShutdownTimeout < 0 {
+		return Options{}, fmt.Errorf("%w: worker shutdown timeout must not be negative", ErrInvalidOptions)
+	}
 	if opts.HeartbeatInterval == 0 {
 		opts.HeartbeatInterval = DefaultHeartbeatInterval
 	}
@@ -115,6 +165,21 @@ func resolveOptions(opts Options) (Options, error) {
 	}
 	if opts.IDPrefix == "" {
 		opts.IDPrefix = DefaultIDPrefix
+	}
+	if opts.WorkerStartTimeout == 0 {
+		opts.WorkerStartTimeout = DefaultWorkerStartTimeout
+	}
+	if opts.WorkerRequestTimeout == 0 {
+		opts.WorkerRequestTimeout = DefaultWorkerRequestTimeout
+	}
+	if opts.InstanceCreateTimeout == 0 {
+		opts.InstanceCreateTimeout = DefaultInstanceCreateTimeout
+	}
+	if opts.WorkerShutdownTimeout == 0 {
+		opts.WorkerShutdownTimeout = DefaultWorkerShutdownTimeout
+	}
+	if opts.InstanceIDPrefix == "" {
+		opts.InstanceIDPrefix = DefaultInstanceIDPrefix
 	}
 	return opts, nil
 }
