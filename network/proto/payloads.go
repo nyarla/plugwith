@@ -24,7 +24,7 @@ func (e *UDPEndpoint) validate() *Error {
 	return nil
 }
 
-// CatalogEntry describes one plugin exposed by an execution node.
+// CatalogEntry describes one plugin exposed by an agent.
 type CatalogEntry struct {
 	ID     string       `json:"id,omitempty"`
 	Format PluginFormat `json:"format"`
@@ -85,7 +85,7 @@ func (p *AudioPorts) validate() *Error {
 	return nil
 }
 
-// Hello is the hello request payload sent by a node to the central node.
+// Hello is the hello request payload sent by a node to the daemon.
 type Hello struct {
 	Role         NodeRole       `json:"role"`
 	Name         string         `json:"name,omitempty"`
@@ -99,7 +99,7 @@ func (h *Hello) validate() *Error {
 		return invalid("hello payload is required")
 	}
 	if !h.Role.valid() {
-		return invalid("hello.role must be client or exec")
+		return invalid("hello.role must be ctl or agent")
 	}
 	if h.UDPEndpoint != nil {
 		if err := h.UDPEndpoint.validate(); err != nil {
@@ -117,7 +117,7 @@ func (h *Hello) validate() *Error {
 // Welcome is the success result payload returned in response to hello.
 type Welcome struct {
 	NodeID       string   `json:"nodeId"`
-	CentralID    string   `json:"centralId,omitempty"`
+	DaemonID     string   `json:"daemonId,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
@@ -229,7 +229,7 @@ func (s *SessionClosed) validate() *Error {
 	return nil
 }
 
-// PluginSelection identifies a plugin selected from an execution node catalog.
+// PluginSelection identifies a plugin selected from an agent catalog.
 type PluginSelection struct {
 	Format PluginFormat `json:"format"`
 	ID     string       `json:"id,omitempty"`
@@ -363,7 +363,7 @@ func (i *InstanceDestroyed) validate() *Error {
 	return nil
 }
 
-// EndpointRef identifies a client or instance endpoint in a connection.
+// EndpointRef identifies a control client or instance endpoint in a connection.
 type EndpointRef struct {
 	NodeID     string `json:"nodeId,omitempty"`
 	InstanceID string `json:"instanceId,omitempty"`

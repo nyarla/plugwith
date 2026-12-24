@@ -13,12 +13,12 @@
 ### 決定済み（PoC）
 
 - **主体**: plugwith の開発者。
-- **検証したいこと**: Linux ネイティブ環境で、中央ノードを経由したプラグインの
+- **検証したいこと**: Linux ネイティブ環境で、デーモンを経由したプラグインの
   読み込み・制御と、UDP による音声の往復が成立するかを検証する。
 - **利用方法**: 開発者が CLI と自動テストで確認する。利用者向けの UX や GUI は
   作らない。
 - **この仕様がないと困ること**: ネットワーク対応の制御手順・UDP 音声経路・
-  プロセス分離の実現可能性を、Wine 対応や複数中央ノード対応へ進む前に
+  プロセス分離の実現可能性を、Wine 対応や複数デーモン対応へ進む前に
   確認できない。
 
 ### 要望（PoC 後）
@@ -26,8 +26,8 @@
 - PoC の後は、Linux 上で Wine prefix を選んで Windows 版プラグインを
   読み込む経路を優先的に実現する。
 - 最終的に Linux / Windows / macOS のプラグインを扱えるようにする。
-- 複数の中央ノードを連携させ、クライアントからは 1 つのネットワークとして
-  統一的に扱えるようにする。例えば Linux のクライアントが、Wine 上の
+- 複数のデーモンを連携させ、コントロールクライアントからは 1 つのネットワークとして
+  統一的に扱えるようにする。例えば Linux のコントロールクライアントが、Wine 上の
   Windows プラグインと macOS 上のプラグインを同時に読み込み、接続できる。
 - 特定のプラグインがプラグイン同士の IPC 空間を共有する必要がある場合に
   対応できるようにする。
@@ -36,17 +36,17 @@
 
 | 用語 | 定義 | 分類 |
 | --- | --- | --- |
-| 中央ノード | WebSocket を待ち受け、ノード登録、セッション・インスタンス・接続・ストリームの管理とコマンドの中継を行う制御プロセス。音声データは中継しない | 決定 |
-| 実行ノード | 実行ノードのスーパーバイザプロセス。プラグインカタログを管理し、ワーカーの起動・監視・終了を行う | 決定 |
-| ワーカー | 実行ノードが起動する別プロセス。1 つのプラグインインスタンスを読み込み、音声処理と UDP 送受信を行う。IPC 共有グループでは複数インスタンスをホストすることがある | 決定 |
-| クライアント | CLI プロセス。中央ノードへプラグイン読み込みと接続を要求し、疑似入出力で音声を送受信する | 決定 |
-| インスタンス | ワーカー上で生成された 1 つのプラグインインスタンス | 決定 |
+| デーモン | WebSocket を待ち受け、ノード登録、セッション・インスタンス・接続・ストリームの管理とコマンドの中継を行う制御プロセス。音声データは中継しない | 決定 |
+| エージェント | エージェントプロセス。プラグインカタログを管理し、プラグインホストの起動・監視・終了を行う | 決定 |
+| プラグインホスト | エージェントが起動する別プロセス。1 つのプラグインインスタンスを読み込み、音声処理と UDP 送受信を行う。IPC 共有グループでは複数インスタンスをホストすることがある | 決定 |
+| コントロールクライアント | CLI プロセス。デーモンへプラグイン読み込みと接続を要求し、疑似入出力で音声を送受信する | 決定 |
+| インスタンス | プラグインホスト上で生成された 1 つのプラグインインスタンス | 決定 |
 | ストリーム | 1 つの接続に対応する片方向の UDP 通信 | 決定 |
 | セッション | インスタンスとストリームの集合およびそのライフサイクルを管理する単位 | 決定 |
-| 疑似入出力 | JACK や実音声デバイスを使わず、既知のテスト信号・ファイル・メモリ上のデータでクライアントの音声入力と出力を模擬する仕組み | 決定 |
+| 疑似入出力 | JACK や実音声デバイスを使わず、既知のテスト信号・ファイル・メモリ上のデータでコントロールクライアントの音声入力と出力を模擬する仕組み | 決定 |
 | CLAP gain フィクスチャ | `lib/clap/testdata/gain.c` の既存テスト用 CLAP プラグイン | 決定 |
-| 実行環境 | ワーカーを動かす環境。Linux ネイティブ、Wine prefix、Windows ネイティブ、macOS ネイティブなど | 仮定 |
-| 中央ノード連携（フェデレーション） | 複数の中央ノードが相互に接続し、ノード・カタログ・セッション操作を統一ビューで扱う仕組み | 仮定 |
+| 実行環境 | プラグインホストを動かす環境。Linux ネイティブ、Wine prefix、Windows ネイティブ、macOS ネイティブなど | 仮定 |
+| デーモン連携（フェデレーション） | 複数のデーモンが相互に接続し、ノード・カタログ・セッション操作を統一ビューで扱う仕組み | 仮定 |
 | IPC 共有グループ | プラグイン同士が同一プロセス内のグローバル、共有メモリ、名前付きオブジェクトなどの IPC 空間を共有する必要があるインスタンス群 | 仮定 |
 
 ## スコープ
@@ -57,14 +57,14 @@
 
 - Linux ネイティブ環境のみを対象とする。
 - 4 プロセス構成とする。
-  - 中央ノード
-  - 実行ノードのスーパーバイザ
-  - ワーカー（プラグインを読み込む別プロセス）
-  - クライアント
+  - デーモン
+  - エージェント
+  - プラグインホスト（プラグインを読み込む別プロセス）
+  - コントロールクライアント
 - PoC の最小構成として、1 つのプラグインインスタンスと 1 本の音声ストリームを
   扱う。
 - 最初に通すプラグインは CLAP の既存 `gain` フィクスチャ 1 つのみとする。
-- クライアントは JACK を使わず、疑似入出力で音声を送受信する。
+- コントロールクライアントは JACK を使わず、疑似入出力で音声を送受信する。
 - 制御は WebSocket、音声は UDP で送る。
 - 自動テストは同一マシン内の loopback UDP で行う。実 LAN の 2 マシン間確認は
   任意の手動確認とする。
@@ -72,9 +72,9 @@
 #### PoC 後（要望・仮定）
 
 - Wine prefix 上の Windows プラグインの実行（PoC 後の優先課題）。
-- 複数中央ノードの連携と、Linux クライアントからのクロスプラットフォーム
+- 複数デーモンの連携と、Linux コントロールクライアントからのクロスプラットフォーム
   プラグイン利用。
-- ネイティブ Windows / macOS ワーカー。
+- ネイティブ Windows / macOS プラグインホスト。
 - プラグイン間 IPC 共有グループ。
 - MIDI ストリーム、パラメータ、state、JACK ブリッジ、複数ストリーム・
   複数インスタンス・ホスト間接続。
@@ -84,11 +84,11 @@
 
 #### PoC（決定）
 
-- **Wine、Windows / macOS ワーカー**: PoC 後の優先課題であり、今回は Linux
+- **Wine、Windows / macOS プラグインホスト**: PoC 後の優先課題であり、今回は Linux
   ネイティブの最小経路を検証するため。
-- **複数中央ノードのフェデレーション**: 単一中央ノードで制御と UDP 経路の
+- **複数デーモンのフェデレーション**: 単一デーモンで制御と UDP 経路の
   成立を確認してから扱うため。
-- **IPC 共有グループ**: 最初は 1 インスタンス 1 ワーカーの分離を前提とするため。
+- **IPC 共有グループ**: 最初は 1 インスタンス 1 プラグインホストの分離を前提とするため。
 - **MIDI、パラメータ、state、GUI、JACK ブリッジ**: 音声ストリームとプロセス
   分離の検証を優先するため。
 - **複数ストリーム、fan-out、循環グラフ**: 1 プラグイン・1 ストリームの最小
@@ -105,7 +105,7 @@
 - 制御・音声の暗号化、証明書ベース認証、ユーザー管理。
 - サンプル精度の跨マシン同期。
 - プラグイン GUI のリモート転送。
-- 中央ノードによる音声中継・フェイルオーバー、状態レプリケーション・
+- デーモンによる音声中継・フェイルオーバー、状態レプリケーション・
   合意形成・自動フェイルオーバー。
 - プラグインの自動配布、自動更新、オフラインレンダリング。
 - Windows / macOS 上でのローカル音声バックエンド（CoreAudio / WASAPI /
@@ -115,21 +115,21 @@
 
 | 種別 | 内容 | 由来 / 行き先 | 境界の外側か |
 | --- | --- | --- | --- |
-| 制御要求・応答（PoC） | WebSocket 上の JSON メッセージ（接続登録、セッション作成、プラグイン読み込み、接続作成、ストリーム制御、終了） | クライアント / 実行ノード ↔ 中央ノード | いいえ |
-| ローカル制御 IPC（PoC） | ワーカーの起動、プラグイン読み込み、インスタンス破棄、ストリーム設定の指示 | 実行ノード → ワーカー | いいえ |
-| 音声データ（PoC） | 1 本のストリームの音声フレームを載せた UDP パケット | クライアント ↔ ワーカー | いいえ |
-| テスト用疑似入力（PoC） | 既知の波形・テスト信号 | テストハーネス → クライアント | いいえ |
-| テスト用疑似出力（PoC） | 受信した音声フレーム | クライアント → テストハーネス | いいえ |
-| プラグイン音声（PoC） | ストリームから受け取った音声をプラグインへ渡し、処理結果をストリームへ返す | ワーカー内の CLAP gain フィクスチャ | いいえ |
-| 実行ノード設定（PoC） | 使用するプラグインフィクスチャのパス、待ち受けポートなど | 運用者 → 実行ノード | はい |
+| 制御要求・応答（PoC） | WebSocket 上の JSON メッセージ（接続登録、セッション作成、プラグイン読み込み、接続作成、ストリーム制御、終了） | コントロールクライアント / エージェント ↔ デーモン | いいえ |
+| ローカル制御 IPC（PoC） | プラグインホストの起動、プラグイン読み込み、インスタンス破棄、ストリーム設定の指示 | エージェント → プラグインホスト | いいえ |
+| 音声データ（PoC） | 1 本のストリームの音声フレームを載せた UDP パケット | コントロールクライアント ↔ プラグインホスト | いいえ |
+| テスト用疑似入力（PoC） | 既知の波形・テスト信号 | テストハーネス → コントロールクライアント | いいえ |
+| テスト用疑似出力（PoC） | 受信した音声フレーム | コントロールクライアント → テストハーネス | いいえ |
+| プラグイン音声（PoC） | ストリームから受け取った音声をプラグインへ渡し、処理結果をストリームへ返す | プラグインホスト内の CLAP gain フィクスチャ | いいえ |
+| エージェント設定（PoC） | 使用するプラグインフィクスチャのパス、待ち受けポートなど | 運用者 → エージェント | はい |
 | ログ・エラー出力（PoC） | 制御エラー、プロセス終了、試験結果 | 各プロセス → 開発者・テストハーネス | はい |
-| 中央ノード間制御（PoC 後） | ピア接続、カタログ同期、クロス中央ノードの要求転送 | 中央ノード ↔ 中央ノード | いいえ |
-| 将来の制御・データ（PoC 後） | パラメータ、state、MIDI、複数ストリームの設定とデータ | クライアント / 実行ノード / ワーカー間 | いいえ |
+| デーモン間制御（PoC 後） | ピア接続、カタログ同期、クロスデーモンの要求転送 | デーモン ↔ デーモン | いいえ |
+| 将来の制御・データ（PoC 後） | パラメータ、state、MIDI、複数ストリームの設定とデータ | コントロールクライアント / エージェント / プラグインホスト間 | いいえ |
 
 ## 制御プレーン PoC メッセージ仕様（NET-001 で確定）
 
 制御プレーンの JSON メッセージ型と検証規則は `network/proto` に実装し、
-中央ノード・実行ノード・クライアントで共有する。
+デーモン・エージェント・コントロールクライアントで共有する。
 
 ### 共通エンベロープ
 
@@ -177,7 +177,7 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 | `event.param_changed` | `EventParamChanged` | （イベント） |
 | `error` | （エラー専用） | — |
 
-`hello` の要求は `role`（`client` / `exec`）、任意の能力・UDP エンドポイント・
+`hello` の要求は `role`（`ctl` / `agent`）、任意の能力・UDP エンドポイント・
 カタログを持つ。`welcome` の結果は `nodeId` を必須とする。`session.create` は
 正の `sampleRate` を必須とする。`instance.create` は `plugin`（`format` と
 `id` または `path`）を必須とする。`connection.create` は `source` /
@@ -212,7 +212,7 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 
 制御プレーンの WebSocket 接続、JSON text frame の送受信、要求応答の
 対応付け、タイムアウト、イベント受信は `network/transport` に実装し、
-中央ノード・実行ノード・クライアントで共有する。
+デーモン・エージェント・コントロールクライアントで共有する。
 
 ### 採用ライブラリとビルド
 
@@ -256,7 +256,7 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
   `WriteTimeout` を使い、送信中に `WriteTimeout` を超えた場合は部分フレーム
   送出の可能性があるため接続を閉じる。期限切れ後に届いた遅延応答は破棄し、
   接続は継続して利用できる。
-- サーバもクライアントも、相手から送られた要求をハンドラで処理できる。
+- サーバもコントロールクライアントも、相手から送られた要求をハンドラで処理できる。
   ハンドラは型付き結果または `*proto.Error` を返し、未登録・不正な結果は
   構造化エラー応答にする。ハンドラの panic はプロセスを落とさずエラー
   応答へ変換する。`ServerOptions.ConnHandler` / `ClientOptions.ConnHandler`
@@ -289,7 +289,7 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 
 ## UDP 音声パケット仕様（NET-003 で確定）
 
-PoC のデータプレーンでクライアントとワーカーが共有する UDP 音声パケットは
+PoC のデータプレーンでコントロールクライアントとプラグインホストが共有する UDP 音声パケットは
 `network/audio` に実装する。デフォルト値は次のとおりで、`network/audio.Config`
 と `Codec` により後から差し替えられる。`DefaultConfig()`、`DefaultCodec()`、
 パッケージ関数はこのデフォルト値を使う。
@@ -385,12 +385,12 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 
 ## PoC 設定と CLI 引数（NET-004 で確定）
 
-中央ノード、実行ノードのスーパーバイザ、ワーカー、クライアントの 4 プロセス
+デーモン、エージェント、プラグインホスト、コントロールクライアントの 4 プロセス
 設定型、既定値、検証、CLI 引数解析は `network/config` に実装し、各
 実行ファイルで共有する。PoC の設定方法は JSON 設定ファイルではなく CLI
 フラグのみとする（Go 標準の `flag.FlagSet` を使い、`-flag value` と
-`-flag=value` を受け付ける）。`ParseCentral` / `ParseExec` / `ParseWorker` /
-`ParseClient` が既定値へフラグを適用し、検証を通った設定だけを返す。
+`-flag=value` を受け付ける）。`ParseDaemon` / `ParseAgent` / `ParsePluginHost` /
+`ParseCtl` が既定値へフラグを適用し、検証を通った設定だけを返す。
 
 - `-h` / `--help` は `flag.ErrHelp` を返す（終了コードは呼び出し側で扱う）。
 - 未知のフラグや数値として不正なフラグ値は `flag.FlagSet` のエラーになる。
@@ -403,41 +403,41 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 | 型 | フィールド | 既定値 | 必須・備考 |
 | --- | --- | --- | --- |
 | `AudioConfig` | `SampleRate` / `Channels` / `FramesPerPacket`、任意で `MaxPacketSize` / `Version` / `Magic` | `48000` Hz / `2` ch / `128` frames、任意項目のゼロ値は `network/audio` の既定値（`1200` bytes / `1` / `PWDP`） | 全プロセス共通。`Config` の差し替え値を CLI から渡せる |
-| `UDPConfig` | `BindHost` / `PortMin` / `PortMax` | `127.0.0.1` / ワーカー `20000`–`20099`（クライアントは `20100`–`20199`） | 待ち受けホストと包含ポート範囲 |
-| `CentralConfig` | `ListenAddr`, `Audio` | `127.0.0.1:7070`, 上記音声既定値 | `ListenAddr` は WebSocket 待ち受けアドレス |
-| `ExecConfig` | `CentralURL`, `NodeID`, `WorkerPath`, `PluginPaths`, `UDP`, `Audio` | `ws://127.0.0.1:7070/v1/control`, `exec-1`, `plugwith-net-worker`, なし, ワーカー UDP 範囲, 音声既定値 | `PluginPaths` は 1 つ以上必須 |
-| `WorkerConfig` | `PluginPath`, `UDP`, `Audio`, `MaxFrameBytes` | なし, ワーカー UDP 範囲, 音声既定値, `0`（ワーカー既定の 64 KiB） | `PluginPath` は必須。`MaxFrameBytes` は正の値をローカル IPC 上限として使う |
-| `ClientConfig` | `CentralURL`, `NodeID`, `UDP`, `Audio`、任意で `PluginPath` / `PluginID` / `TargetNodeID` / `Duration`（NET-014 で追加） | 上記 URL, `client-1`, クライアント UDP 範囲, 音声既定値, 空 / 空 / 空 / `0` | `PluginPath` / `PluginID` の少なくとも一方はクライアント実行時の制御シーケンスで必須 |
+| `UDPConfig` | `BindHost` / `PortMin` / `PortMax` | `127.0.0.1` / プラグインホスト `20000`–`20099`（コントロールクライアントは `20100`–`20199`） | 待ち受けホストと包含ポート範囲 |
+| `DaemonConfig` | `ListenAddr`, `Audio` | `127.0.0.1:7070`, 上記音声既定値 | `ListenAddr` は WebSocket 待ち受けアドレス |
+| `AgentConfig` | `DaemonURL`, `NodeID`, `PluginHostPath`, `PluginPaths`, `UDP`, `Audio` | `ws://127.0.0.1:7070/v1/control`, `agent-1`, `pwnet-plugin-host`, なし, プラグインホスト UDP 範囲, 音声既定値 | `PluginPaths` は 1 つ以上必須 |
+| `PluginHostConfig` | `PluginPath`, `UDP`, `Audio`, `MaxFrameBytes` | なし, プラグインホスト UDP 範囲, 音声既定値, `0`（プラグインホスト既定の 64 KiB） | `PluginPath` は必須。`MaxFrameBytes` は正の値をローカル IPC 上限として使う |
+| `CtlConfig` | `DaemonURL`, `NodeID`, `UDP`, `Audio`、任意で `PluginPath` / `PluginID` / `TargetNodeID` / `Duration`（NET-014 で追加） | 上記 URL, `ctl-1`, コントロールクライアント UDP 範囲, 音声既定値, 空 / 空 / 空 / `0` | `PluginPath` / `PluginID` の少なくとも一方はコントロールクライアント実行時の制御シーケンスで必須 |
 
-中央ノードの設定が受け付ける制御 WebSocket パスは既定の `/v1/control` に
+デーモンの設定が受け付ける制御 WebSocket パスは既定の `/v1/control` に
 固定する（トランスポート自体は `ServerOptions.Path` で差し替え可能）。
-ワーカーとクライアントの UDP 既定範囲は loopback の自動テストで衝突しない
+プラグインホストとコントロールクライアントの UDP 既定範囲は loopback の自動テストで衝突しない
 よう分ける。
-`DefaultAudioConfig` / `DefaultWorkerUDPConfig` / `DefaultClientUDPConfig` と
-各プロセスの `Default*Config` が既定値を提供する。`DefaultExecConfig` は
-プラグイン許可パスが空、`DefaultWorkerConfig` はプラグイン指定が空なので、
+`DefaultAudioConfig` / `DefaultPluginHostUDPConfig` / `DefaultCtlUDPConfig` と
+各プロセスの `Default*Config` が既定値を提供する。`DefaultAgentConfig` は
+プラグイン許可パスが空、`DefaultPluginHostConfig` はプラグイン指定が空なので、
 そのままでは `ErrMissingField` で無効になる。
 
 ### CLI フラグ
 
 | プロセス | フラグ |
 | --- | --- |
-| 中央ノード | `-listen`, 音声フラグ |
-| 実行ノード | `-central-url`, `-node-id`, `-worker`, `-plugin`（複数回指定可）, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
-| ワーカー | `-plugin`, `-max-frame-bytes`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
-| クライアント | `-central-url`, `-node-id`, `-plugin`, `-plugin-id`, `-target-node-id`, `-duration`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
+| デーモン | `-listen`, 音声フラグ |
+| エージェント | `-daemon-url`, `-node-id`, `-plugin-host`, `-plugin`（複数回指定可）, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
+| プラグインホスト | `-plugin`, `-max-frame-bytes`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
+| コントロールクライアント | `-daemon-url`, `-node-id`, `-plugin`, `-plugin-id`, `-target-node-id`, `-duration`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
 
 音声フラグは `-sample-rate` / `-channels` / `-frames-per-packet` と、
 任意の `-max-packet-size` / `-packet-version` / `-magic`。任意の 3 フラグは
 `0` または空文字で `network/audio` の既定値を使う。`-max-frame-bytes` は
-ワーカーのローカル IPC フレーム上限（`0` で `DefaultMaxFrameBytes`）を指定する。
-各フラグの既定値は上表のとおり。`-plugin` は実行ノードでは許可プラグイン
-パスの列挙（指定順を保持）、ワーカーでは読み込む 1 プラグインのパスを表す。
-PoC のクライアントは NET-004 時点では接続先・ノード ID・UDP・音声設定のみを
-設定型で扱い、プラグイン選択は NET-014 の制御操作で扱う。NET-014 でクライアント
+プラグインホストのローカル IPC フレーム上限（`0` で `DefaultMaxFrameBytes`）を指定する。
+各フラグの既定値は上表のとおり。`-plugin` はエージェントでは許可プラグイン
+パスの列挙（指定順を保持）、プラグインホストでは読み込む 1 プラグインのパスを表す。
+PoC のコントロールクライアントは NET-004 時点では接続先・ノード ID・UDP・音声設定のみを
+設定型で扱い、プラグイン選択は NET-014 の制御操作で扱う。NET-014 でコントロールクライアント
 制御用の任意フラグ `-plugin` / `-plugin-id` / `-target-node-id` / `-duration` を
 追加した（`-duration` はストリーム開始から停止までの待ち時間、既定 `0`）。
-`-plugin` / `-plugin-id` はクライアント実行時に少なくとも一方が必要で、PoC の
+`-plugin` / `-plugin-id` はコントロールクライアント実行時に少なくとも一方が必要で、PoC の
 プラグイン形式は CLAP 固定とする。
 
 ### 検証とエラー
@@ -445,7 +445,7 @@ PoC のクライアントは NET-004 時点では接続先・ノード ID・UDP�
 - 待ち受けアドレスは `host:port` 形式で、ホストが空でなく、数値ポートが
   `1`–`65535`、ホストが解決可能（`net.ResolveTCPAddr`）であること。IPv6 は
   `[::1]:7070` のようにブラケット表記する。
-- `CentralURL` は `ws` / `wss`、ホストと明示的な数値ポート `1`–`65535`、
+- `DaemonURL` は `ws` / `wss`、ホストと明示的な数値ポート `1`–`65535`、
   パスが `/v1/control` と完全一致し、解決可能で、ユーザー情報・クエリ・
   フラグメントを持たないこと。
 - `UDPConfig` はバインドホストが空でなく解決可能（IPv6 はブラケットなしの
@@ -455,9 +455,9 @@ PoC のクライアントは NET-004 時点では接続先・ノード ID・UDP�
   サンプルレート・チャンネル数・フレーム数、ペイロードが `MaxPayloadSize`
   以下）を満たすこと。任意の `MaxPacketSize` / `Version` / `Magic` を
   指定した場合は、その値で検証した `network/audio.Config` の制約に従う。
-- 必須文字列（`NodeID`, `WorkerPath`, `PluginPaths` の各要素、`PluginPath`）は
+- 必須文字列（`NodeID`, `PluginHostPath`, `PluginPaths` の各要素、`PluginPath`）は
   空白のみを不可とし、パスは NUL、ID は NUL・改行を含まないこと。
-  プラグイン・ワーカーのパスがファイルシステム上に実在するかは設定検証では
+  プラグイン・プラグインホストのパスがファイルシステム上に実在するかは設定検証では
   確認せず、起動時のプロセス起動・プラグイン読み込みでエラーにする。
 - CLI の数値フラグは `uint64` として解釈してから上限（`uint32` / `uint16`）を
   検証し、桁あふれで巻き戻さない。
@@ -534,30 +534,30 @@ planar サンプルを返す。
   `go test ./network/fixture -run TestGainFixtureMatchesGolden -update` を実行し、
   実フィクスチャ出力と固定メタデータを `testdata/gain_golden.json` へ書き出す。
 
-## ワーカープロセスとローカル制御 IPC（NET-006 で確定）
+## プラグインホストプロセスとローカル制御 IPC（NET-006 で確定）
 
-ワーカーの実行ファイル `cmd/plugwith-net-worker`（実行名の既定は
-`plugwith-net-worker`）のプロセスアプリケーション（`Main` / `Run`、
-起動・終了ライフサイクル）は `runtime/network-worker`（Go パッケージ名
-`networkworker`）に、ローカル制御 IPC のフレーミング・メッセージ型・
-スーパーバイザ側のプロセス管理は `network/worker` に実装する。
-`cmd/plugwith-net-worker` は `cmd/plugwith` と同様に `Main(os.Args[1:])`
+プラグインホストの実行ファイル `cmd/pwnet-plugin-host`（実行名の既定は
+`pwnet-plugin-host`）のプロセスアプリケーション（`Main` / `Run`、
+起動・終了ライフサイクル）は `runtime/pwnet-plugin-host`（Go パッケージ名
+`pwnetpluginhost`）に、ローカル制御 IPC のフレーミング・メッセージ型・
+エージェント側のプロセス管理は `network/pluginhost` に実装する。
+`cmd/pwnet-plugin-host` は `cmd/plugwith` と同様に `Main(os.Args[1:])`
 を呼び出して終了コードを返す。NET-006 では設定検証・起動完了通知・制御
 コマンド処理・終了処理の土台を実装し、NET-007 でローカル IPC の
 `instance.create` / `instance.destroy` とプラグインの読み込み・音声処理を、
-NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.start` /
+NET-008 でプラグインホストの UDP 音声ストリームと `stream.open` / `stream.start` /
 `stream.close` を追加した。
 
 ### フレーミングとエンベロープ
 
-- 実行ノードのスーパーバイザとワーカーは、ワーカーの stdin / stdout パイプ上で
+- エージェントとプラグインホストは、プラグインホストの stdin / stdout パイプ上で
   UTF-8 JSON の 1 行 1 フレームをやり取りする（LF 終端、LF 直前の CR は受理して
   取り除く）。stderr はログ・起動エラー用で IPC には使わない。
-- 1 フレームの上限は既定 64 KiB（`worker.DefaultMaxFrameBytes`、末尾 LF を
-  除いたバイト数。CRLF の CR は含む）。上限は `WorkerConfig.MaxFrameBytes` /
-  `runtime/network-worker.Options.MaxFrameBytes` / ワーカー CLI の
-  `-max-frame-bytes` / スーパーバイザの `ProcessOptions.MaxFrameBytes` で
-  差し替えられ、スーパーバイザは解決した同じ値をワーカーへ渡す。上限超過
+- 1 フレームの上限は既定 64 KiB（`pluginhost.DefaultMaxFrameBytes`、末尾 LF を
+  除いたバイト数。CRLF の CR は含む）。上限は `PluginHostConfig.MaxFrameBytes` /
+  `runtime/pwnet-plugin-host.Options.MaxFrameBytes` / プラグインホスト CLI の
+  `-max-frame-bytes` / エージェントの `ProcessOptions.MaxFrameBytes` で
+  差し替えられ、エージェントは解決した同じ値をプラグインホストへ渡す。上限超過
   フレームは行末まで読み捨てて `invalid_message` エラーを返し、次のフレーム
   処理を継続する。書き込み側も上限超過、または生の CR / LF を含むフレームを
   拒否する。上限を設定する場合はエラー応答フレームを書き出せる大きさにする
@@ -580,29 +580,29 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
 
 | 種別 | 方向・用途 | `payload` / `result` |
 | --- | --- | --- |
-| `ready` | ワーカー → スーパーバイザの起動完了通知 | `{"pid": <正の PID>, "udpEndpoint": {"host": "...", "port": <1-65535>}}` |
-| `ping` | スーパーバイザ → ワーカーの疎通確認要求 | payload `{}`、成功結果 `{"pid": <正の PID>}` |
-| `shutdown` | スーパーバイザ → ワーカーの終了要求 | payload `{"reason": "..."}`（省略可）、成功結果 `{"state": "stopped"}` |
-| `instance.create` | スーパーバイザ → ワーカーのプラグイン読み込み要求 | payload `{}`、成功結果 `{"name": "...", "inputs": <n>, "outputs": <n>, "sampleRate": <Hz>, "framesPerPacket": <n>, "state": "created", "udpEndpoint": {...}}`（`udpEndpoint` は省略可） |
-| `instance.destroy` | スーパーバイザ → ワーカーのプラグイン破棄要求 | payload `{}`、成功結果 `{"state": "stopped"}` |
-| `stream.open` | スーパーバイザ → ワーカーのストリーム準備要求 | payload `{"streamId": <正>, "media": "audio", "channels": <n>, "sampleRate": <Hz>, "framesPerPacket": <n>}`（`media` / 音声項目は省略可）、成功結果 `{"streamId": <正>, "state": "created", "udpEndpoint": {...}}` |
-| `stream.start` | スーパーバイザ → ワーカーのストリーム開始要求 | payload `{"streamId": <正>}`、成功結果 `{"streamId": <正>, "state": "started"}` |
-| `stream.close` | スーパーバイザ → ワーカーのストリーム停止要求 | payload `{"streamId": <正>, "reason": "..."}`（`reason` は省略可）、成功結果 `{"streamId": <正>, "state": "stopped"}` |
-| `error` | ワーカー → スーパーバイザのエラー応答・通知 | `error: {"code", "message"}` |
+| `ready` | プラグインホスト → エージェントの起動完了通知 | `{"pid": <正の PID>, "udpEndpoint": {"host": "...", "port": <1-65535>}}` |
+| `ping` | エージェント → プラグインホストの疎通確認要求 | payload `{}`、成功結果 `{"pid": <正の PID>}` |
+| `shutdown` | エージェント → プラグインホストの終了要求 | payload `{"reason": "..."}`（省略可）、成功結果 `{"state": "stopped"}` |
+| `instance.create` | エージェント → プラグインホストのプラグイン読み込み要求 | payload `{}`、成功結果 `{"name": "...", "inputs": <n>, "outputs": <n>, "sampleRate": <Hz>, "framesPerPacket": <n>, "state": "created", "udpEndpoint": {...}}`（`udpEndpoint` は省略可） |
+| `instance.destroy` | エージェント → プラグインホストのプラグイン破棄要求 | payload `{}`、成功結果 `{"state": "stopped"}` |
+| `stream.open` | エージェント → プラグインホストのストリーム準備要求 | payload `{"streamId": <正>, "media": "audio", "channels": <n>, "sampleRate": <Hz>, "framesPerPacket": <n>}`（`media` / 音声項目は省略可）、成功結果 `{"streamId": <正>, "state": "created", "udpEndpoint": {...}}` |
+| `stream.start` | エージェント → プラグインホストのストリーム開始要求 | payload `{"streamId": <正>}`、成功結果 `{"streamId": <正>, "state": "started"}` |
+| `stream.close` | エージェント → プラグインホストのストリーム停止要求 | payload `{"streamId": <正>, "reason": "..."}`（`reason` は省略可）、成功結果 `{"streamId": <正>, "state": "stopped"}` |
+| `error` | プラグインホスト → エージェントのエラー応答・通知 | `error: {"code", "message"}` |
 
-`ready` はスーパーバイザからの要求としては受理せず、`ping` / `shutdown` /
+`ready` はエージェントからの要求としては受理せず、`ping` / `shutdown` /
 `instance.create` / `instance.destroy` / `stream.open` / `stream.start` /
-`stream.close` はワーカーからのイベント・要求としては受理しない。`error` 応答の `replyTo` は
-要求 ID、不正フレームなど要求 ID を復元できない場合は省略する。ワーカーが
-生成するメッセージ ID は既定で `worker-<連番>`（`networkworker.Options.IDPrefix`
-で接頭辞を変更可能）、スーパーバイザ側の要求 ID は既定で `req-<連番>`
-（`worker.ProcessOptions.RequestIDPrefix` で接頭辞を変更可能）とする。
-ワーカーが `ready` / `ping` で報告する PID は既定で `os.Getpid()` とし、
-`networkworker.Options.PID` で差し替えられる。
+`stream.close` はプラグインホストからのイベント・要求としては受理しない。`error` 応答の `replyTo` は
+要求 ID、不正フレームなど要求 ID を復元できない場合は省略する。プラグインホストが
+生成するメッセージ ID は既定で `plugin-host-<連番>`（`pwnetpluginhost.Options.IDPrefix`
+で接頭辞を変更可能）、エージェント側の要求 ID は既定で `req-<連番>`
+（`pluginhost.ProcessOptions.RequestIDPrefix` で接頭辞を変更可能）とする。
+プラグインホストが `ready` / `ping` で報告する PID は既定で `os.Getpid()` とし、
+`pwnetpluginhost.Options.PID` で差し替えられる。
 
-### ワーカー起動・終了
+### プラグインホスト起動・終了
 
-- ワーカーは `network/config` の `ParseWorker` で CLI フラグ（`-plugin`、
+- プラグインホストは `network/config` の `ParsePluginHost` で CLI フラグ（`-plugin`、
   `-max-frame-bytes`、`-udp-host`、`-udp-port-min`、`-udp-port-max`、音声フラグ）を
   解析・検証し、起動直後に `ready` 通知を stdout へ書き出してから制御ループに入る。
   `-h` / `--help` は終了コード `0`、設定・引数エラーは stderr にエラーを出して
@@ -613,8 +613,8 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   部分フレームのまま EOF になった場合はエラー通知を書いて `ErrTruncatedFrame`
   を返して終了する。stdin/stdout の致命的な I/O エラーはプロセスを異常終了
   させる。
-- スーパーバイザ側の `network/worker.Process`（`StartProcess`）は
-  `config.WorkerConfig` からワーカー CLI 引数を組み立て、別プロセスとして
+- エージェント側の `network/pluginhost.Process`（`StartProcess`）は
+  `config.PluginHostConfig` からプラグインホスト CLI 引数を組み立て、別プロセスとして
   起動して stdin / stdout パイプを接続する。起動から既定 5 秒以内の `ready`
   を待ち、タイムアウトは `ErrTimeout` とする。
 - `Process.Request` は `id` / `replyTo` で応答を対応付け、呼び出し側 context に
@@ -632,19 +632,19 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   制限する。`StartTimeout` / `RequestTimeout` / `ShutdownTimeout` /
   `AbortTimeout` は既定 5 秒。
 
-## ワーカーでの CLAP プラグイン読み込みと音声処理（NET-007 で確定）
+## プラグインホストでの CLAP プラグイン読み込みと音声処理（NET-007 で確定）
 
-ワーカーは設定されたプラグインを `runtime/network-worker`（パッケージ名
-`networkworker`）の `PluginInstance` で扱う。読み込み・activate・終了は
-ローカル IPC の `instance.create` / `instance.destroy`、ワーカー終了
+プラグインホストは設定されたプラグインを `runtime/pwnet-plugin-host`（パッケージ名
+`pwnetpluginhost`）の `PluginInstance` で扱う。読み込み・activate・終了は
+ローカル IPC の `instance.create` / `instance.destroy`、プラグインホスト終了
 （`shutdown` または stdin EOF）に連動する。`ready` 通知の時点ではプラグインを
 まだロードせず、設定検証と制御ループの起動だけを行う。
 
 ### 読み込み境界
 
-- ワーカーは `runtime/pluginhost.Hosted` と `pluginhost.Open` を使い、
+- プラグインホストは `runtime/pluginhost.Hosted` と `pluginhost.Open` を使い、
   `format/clap` や `lib/clap` を直接呼ばない。形式別の読み込み実装を
-  ワーカー側へ増やさず、既存の `Hosted` 抽象（VST2 / VST3 / CLAP 共通）に
+  プラグインホスト側へ増やさず、既存の `Hosted` 抽象（VST2 / VST3 / CLAP 共通）に
   読み込み・パラメータ・activate・処理・Close を委譲する。PoC の最初の
   対象は `runtime/pluginhost.Open` が `.clap` として開く CLAP `gain`
   フィクスチャである。
@@ -656,7 +656,7 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   は呼び出し元のオーディオスレッドで実行し、メインスレッドへディスパッチして
   待たない。プラグインのタイマー・`on_main_thread` などの定期処理は
   `pluginhost` のメインスレッドサービスが行う。
-- `pluginhost.Open` には `WorkerConfig.Audio` のサンプルレートと
+- `pluginhost.Open` には `PluginHostConfig.Audio` のサンプルレートと
   `framesPerPacket` をブロックサイズ / 最大ブロックサイズとして渡す。
   `Hosted.Resume` が固定メインスレッド上で activate し、成功後は
   `framesPerPacket` 以下の float32 ブロックを処理できる。モジュールは
@@ -665,8 +665,8 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
 
 ### インスタンス生成と音声処理
 
-- `instance.create` は設定済みの `WorkerConfig.PluginPath` を読み込み、
-  プラグインの入力・出力チャンネル数が `WorkerConfig.Audio.Channels` と
+- `instance.create` は設定済みの `PluginHostConfig.PluginPath` を読み込み、
+  プラグインの入力・出力チャンネル数が `PluginHostConfig.Audio.Channels` と
   一致することを確認する。不一致はインスタンス作成エラーとする。
 - PoC の初期パラメータとして、パラメータ ID `1`（`gain` フィクスチャの
   Gain）を探し、`-20`〜`+20` dB の範囲を正規化した値
@@ -681,8 +681,8 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   存在しないパス・不正なプラグイン・init / activate 失敗・
   チャンネル不一致・Gain パラメータ欠落は `plugin_load_failed` エラー応答に
   変換し、途中まで開いたプラグインを Close してモジュールを解放する。
-  ワーカーは終了せず制御ループを継続し、後続の `ping` や `shutdown` を
-  処理できる。同じワーカーで既にインスタンスがある状態の
+  プラグインホストは終了せず制御ループを継続し、後続の `ping` や `shutdown` を
+  処理できる。同じプラグインホストで既にインスタンスがある状態の
   `instance.create` は `invalid_message` とする。
 - `PluginInstance.ProcessFloat(frames, inputs, outputs)` は float32 planar
   （チャンネル優先）の入出力スライスを受け取り、`frames > 0`、入出力とも
@@ -699,18 +699,18 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   場合は `plugin_load_failed` のエラー応答を返し、`shutdown` では終了コード
   1 で終了する。
 
-## ワーカーの UDP 音声ストリーム（NET-008 で確定）
+## プラグインホストの UDP 音声ストリーム（NET-008 で確定）
 
-ワーカーは `runtime/network-worker` で UDP ソケットを所有し、
-`WorkerConfig.UDP` の範囲と音声設定を使ってクライアントの音声パケットを
+プラグインホストは `runtime/pwnet-plugin-host` で UDP ソケットを所有し、
+`PluginHostConfig.UDP` の範囲と音声設定を使ってコントロールクライアントの音声パケットを
 受信・プラグイン処理・返送する。ローカル IPC の `stream.open` /
-`stream.start` / `stream.close` と、スーパーバイザ側の
+`stream.start` / `stream.close` と、エージェント側の
 `Process.StreamOpen` / `Process.StreamStart` / `Process.StreamClose` で
 制御する。
 
 ### UDP ソケットとエンドポイント報告
 
-- ワーカーは `ready` 通知を書く前に `WorkerConfig.UDP.BindHost` で
+- プラグインホストは `ready` 通知を書く前に `PluginHostConfig.UDP.BindHost` で
   `PortMin`〜`PortMax` の範囲を昇順に試し、最初に空いているポートへ
   バインドする。範囲内に空きポートが無い場合は起動エラーとする。
 - 待ち受けエンドポイントは `ready` の `udpEndpoint` として必須で報告する。
@@ -729,7 +729,7 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   `unknown_instance` を返す。PoC では同時に 1 ストリームのみ開けるため、
   既に開いている状態の `stream.open` は `connection_conflict` を返す。
   `media` は空または `"audio"` のみ受け付ける。`channels` / `sampleRate` /
-  `framesPerPacket` が 0 の場合はワーカー設定値を用い、非 0 の場合は設定値と
+  `framesPerPacket` が 0 の場合はプラグインホスト設定値を用い、非 0 の場合は設定値と
   一致しなければならない。サンプルレート不一致は `sample_rate_mismatch`、
   その他の構造・設定不一致は `invalid_message` を返す。
 - `stream.open` は状態 `created` で受信バッファ・入出力サンプルバッファ・
@@ -737,7 +737,7 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   受信 goroutine を開始する。開いていない・開始済みのストリームに対する
   操作は `invalid_message` を返す。`stream.close` は状態 `stopped` を返す前に
   受信 goroutine の終了を待ち、UDP ソケットとバッファを解放する。
-- `WorkerConfig.Audio` から `network/audio` の `Config` / `Codec` を構築する。
+- `PluginHostConfig.Audio` から `network/audio` の `Config` / `Codec` を構築する。
   受信パケットは `DecodeAudioInto` で設定済み `streamId` 向けに検証・デコード
   し、magic / version / media / flags / streamId / frames / payloadLen /
   ペイロード長 / 末尾データの不正、および `MaxPacketSize` 超は返送せず破棄して
@@ -749,26 +749,26 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   パケット経路で追加のバッファ割り当てを行わない。UDP の損失・順序入れ替えに
   対する補正や再送は PoC では実装しない。
 
-## 実行ノードの WebSocket 登録とカタログ公開（NET-009 で確定）
+## エージェントの WebSocket 登録とカタログ公開（NET-009 で確定）
 
-実行ノードのスーパーバイザは `network/exec`（パッケージ名 `exec`）に実装し、
-`runtime/network-exec`（パッケージ名 `networkexec`）のアプリケーションと
-`cmd/plugwith-net-exec` から起動する。NET-009 では中央ノードへの登録・
-カタログ公開・ハートビート・切断時の後始末までを扱い、ワーカー起動と
+エージェントは `network/agent`（パッケージ名 `agent`）に実装し、
+`runtime/pwnet-agent`（パッケージ名 `pwnetagent`）のアプリケーションと
+`cmd/pwnet-agent` から起動する。NET-009 ではデーモンへの登録・
+カタログ公開・ハートビート・切断時の後始末までを扱い、プラグインホスト起動と
 ローカル IPC 中継は NET-010 で追加する。
 
 ### 設定とカタログ
 
-- `ExecConfig` の `CentralURL`、`NodeID`、`PluginPaths`、`WorkerPath`、
-  `UDP`、`Audio` を検証して使う。制御接続先は `CentralURL`、`hello` の
+- `AgentConfig` の `DaemonURL`、`NodeID`、`PluginPaths`、`PluginHostPath`、
+  `UDP`、`Audio` を検証して使う。制御接続先は `DaemonURL`、`hello` の
   `name` は `NodeID`、公開カタログは `PluginPaths` の許可リストだけから
-  作る。`UDP` の範囲はワーカー起動時に使う設定として保持し、NET-009 の
-  スーパーバイザ自身は UDP ソケットを開かないため `hello.udpEndpoint` は
+  作る。`UDP` の範囲はプラグインホスト起動時に使う設定として保持し、NET-009 の
+  エージェント自身は UDP ソケットを開かないため `hello.udpEndpoint` は
   省略する。
-- カタログは `exec.BuildCatalog` が設定順に作成し、各パスを
+- カタログは `agent.BuildCatalog` が設定順に作成し、各パスを
   `format.Detect` で判定して `clap` / `vst2` / `vst3` を設定する。
   `name` はパスのベース名から拡張子を除いた値、`path` は設定されたパスを
-  そのまま使う。スーパーバイザはプラグインのネイティブコードをロードせず、
+  そのまま使う。エージェントはプラグインのネイティブコードをロードせず、
   `id` は空のまま公開する。ネットワークから届いたパスや ID でカタログを
   追加・変更することはない。
 - `hello` の `capabilities` はカタログに含まれる形式を重複なく設定順で
@@ -776,10 +776,10 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
 
 ### 登録・ハートビート・終了
 
-- `exec.Start` は `network/transport` で `CentralURL` へ接続し、最初の要求
-  として `hello`（`role: exec`、`name: NodeID`、`capabilities`、`catalog`）を
-  送る。成功応答の `welcome.nodeId` を登録後のノード ID、`centralId` を
-  中央ノード ID として保持する。登録が失敗した場合は接続を閉じて後始末し、
+- `agent.Start` は `network/transport` で `DaemonURL` へ接続し、最初の要求
+  として `hello`（`role: agent`、`name: NodeID`、`capabilities`、`catalog`）を
+  送る。成功応答の `welcome.nodeId` を登録後のノード ID、`daemonId` を
+  デーモン ID として保持する。登録が失敗した場合は接続を閉じて後始末し、
   `ErrRegistration` をラップしたエラーを返してハングしない。
 - 登録後は `DefaultHeartbeatInterval`（1 秒）ごとに `heartbeat` を送り、
   登録後のノード ID を `nodeId` に設定する。1 回の応答待ちは
@@ -787,28 +787,28 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   `ErrHeartbeatTimeout`（`transport.ErrTimeout` と
   `context.DeadlineExceeded` を包含）で終了する。エラー応答などタイムアウト
   以外の失敗は `ErrHeartbeatFailed` で終了する。`Options` で間隔・タイムアウト・
-  `hello` の要求タイムアウト・接続タイムアウト・ID 接頭辞（既定 `exec-`）を
+  `hello` の要求タイムアウト・接続タイムアウト・ID 接頭辞（既定 `agent-`）を
   差し替えられる。負の値は `ErrInvalidOptions` とする。
-- スーパーバイザは中央ノードからの要求を `Options.Handler` で処理し、
+- エージェントはデーモンからの要求を `Options.Handler` で処理し、
   イベントは `Options.Events` へ到着順に渡す（未指定でも読み捨てて受信
   ループを止めない）。未登録の要求や不正な結果は `network/transport` の
   共通規則で構造化エラー応答になる。
-- 中央ノードとの接続断、ハートビート失敗、`Close`、または `Start` / `Run` に
-  渡したコンテキストのキャンセルで、スーパーバイザは接続を閉じ、ハート
+- デーモンとの接続断、ハートビート失敗、`Close`、または `Start` / `Run` に
+  渡したコンテキストのキャンセルで、エージェントは接続を閉じ、ハート
   ビート・イベント処理を停止し、`Done` を閉じる。正常な `Close` と
   コンテキストキャンセルでは `Err` は nil、接続断・ハートビート失敗では
   それぞれのエラーになる。`Close` は冪等で、終了済みでもハングしない。
-- `cmd/plugwith-net-exec` は `config.ParseExec` で CLI フラグを解析し、
+- `cmd/pwnet-agent` は `config.ParseAgent` で CLI フラグを解析し、
   `-h` / `--help` は終了コード 0、設定・引数エラーは stderr 出力で終了コード
   2、登録・接続・ハートビートの実行時エラーは stderr 出力で終了コード 1 と
   する。SIGINT / SIGTERM では接続を閉じて正常終了する。
 
-## 実行ノードのワーカー起動・監視とローカル IPC 中継（NET-010 で確定）
+## エージェントのプラグインホスト起動・監視とローカル IPC 中継（NET-010 で確定）
 
-実行ノードのスーパーバイザは `network/exec` の `Supervisor` が中央ノードからの
+エージェントは `network/agent` の `Supervisor` がデーモンからの
 `instance.create` / `instance.destroy` / `stream.open` / `stream.start` /
 `stream.close`（およびセッション終了時の `session.close`）を処理し、設定済みの
-ワーカー実行ファイルを子プロセスとして起動・監視する。PoC では 1 スーパーバイザに
+プラグインホスト実行ファイルを子プロセスとして起動・監視する。PoC では 1 エージェントに
 つき 1 インスタンス・1 ストリームのみを扱う。
 
 ### インスタンス生成とプラグイン選択
@@ -817,7 +817,7 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   `format` が一致し、指定された `path` / `id`（`id` は省略可）がカタログ項目と一致する
   ものだけを許可する。現在のカタログ `id` は空なので、PoC では許可済みパスの指定に
   よって選択する。一致しない選択や、ネットワークから届いた任意のパスは
-  `plugin_not_found` として拒否し、ワーカーを起動しない。
+  `plugin_not_found` として拒否し、プラグインホストを起動しない。
 - `sampleRate` が非 0 で設定値と異なる場合は `sample_rate_mismatch`、
   `channels.audioIn` / `channels.audioOut` が非 0 で設定チャンネル数と異なる場合や
   MIDI チャンネル指定は `invalid_message` とする。`target.nodeId` は設定 `NodeID`
@@ -825,85 +825,85 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   `node_unavailable`、`target.environment` は PoC で非対応のため
   `environment_unavailable` とする。既にアクティブなインスタンスがある状態での
   `instance.create` は `connection_conflict` とする。
-- 実行ノードは `worker.StartProcess` で `ExecConfig.WorkerPath` を子プロセスとして
-  起動し、`WorkerConfig` に選択した許可パスを `PluginPath`、`ExecConfig.UDP` を
-  `UDP`、`ExecConfig.Audio` を `Audio` として渡す。ワーカーの `ready` 後に
+- エージェントは `pluginhost.StartProcess` で `AgentConfig.PluginHostPath` を子プロセスとして
+  起動し、`PluginHostConfig` に選択した許可パスを `PluginPath`、`AgentConfig.UDP` を
+  `UDP`、`AgentConfig.Audio` を `Audio` として渡す。プラグインホストの `ready` 後に
   `Process.CreateInstance` でローカル IPC の `instance.create` を中継する。
 - 成功時は `InstanceInfo` として、生成した `instanceId`（既定 `inst-<連番>`、
-  `Options.InstanceIDPrefix` で変更可）、登録後の `nodeId`、ワーカーが `ready` /
+  `Options.InstanceIDPrefix` で変更可）、登録後の `nodeId`、プラグインホストが `ready` /
   `instance.create` で報告した `udpEndpoint`、プラグインの入出力チャンネル数
   `ports`、状態 `created` を返す。
-- ワーカー起動失敗、`ready` 前の終了、`instance.create` の失敗は
+- プラグインホスト起動失敗、`ready` 前の終了、`instance.create` の失敗は
   `plugin_load_failed`（タイムアウトは `timeout`）としてエラー応答し、起動途中・
-  読み込み失敗のワーカープロセスを停止して回収する。インスタンスが無い状態へ戻り、
+  読み込み失敗のプラグインホストプロセスを停止して回収する。インスタンスが無い状態へ戻り、
   後続の要求を受け付けられる。
 
 ### ストリーム・破棄の中継
 
 - `stream.open` / `stream.start` / `stream.close` はアクティブなインスタンスの
-  `sessionId` と一致することを確認し、該当ワーカーへローカル IPC で中継する。
-  ワーカーからの構造化エラー（`invalid_message`、`sample_rate_mismatch`、
+  `sessionId` と一致することを確認し、該当プラグインホストへローカル IPC で中継する。
+  プラグインホストからの構造化エラー（`invalid_message`、`sample_rate_mismatch`、
   `connection_conflict`、`udp_unreachable` など）はそのまま `proto.Error` として返す。
 - アクティブなインスタンスが無い場合は `unknown_instance`、セッション ID 不一致は
   `unknown_session` とする。`stream.open` は同時に 1 本のみ開け、既に開いている場合や
   同じストリーム ID の重複は `connection_conflict`、開いていない・開始済みの
   ストリームへの `stream.start` / `stream.close` は `invalid_message` とする。
-- 成功応答はワーカーの結果を `StreamOpenResult`（`state: created`）、
+- 成功応答はプラグインホストの結果を `StreamOpenResult`（`state: created`）、
   `StreamStartResult`（`state: started`）、`StreamCloseResult`（`state: stopped`）に
-  変換して返す。`stream.close` 後はワーカーが UDP ソケットを閉じ、実行ノードの
+  変換して返す。`stream.close` 後はプラグインホストが UDP ソケットを閉じ、エージェントの
   ストリーム管理からも削除する。
-- `instance.destroy` は `instanceId` と `sessionId` を照合し、該当ワーカーへ
-  `instance.destroy` を中継した後、`shutdown` でワーカーを正常終了させ、プロセス終了を
+- `instance.destroy` は `instanceId` と `sessionId` を照合し、該当プラグインホストへ
+  `instance.destroy` を中継した後、`shutdown` でプラグインホストを正常終了させ、プロセス終了を
   待って `InstanceDestroyed{state: stopped}` を返す。存在しない・破棄済みの
   インスタンスは `unknown_instance`、セッション不一致は `unknown_session` とする。
-- 実行ノードが `session.close` を受けた場合、そのセッションのアクティブな
-  インスタンスを同様に破棄・ワーカー終了し、`SessionClosed{state: stopped}` を返す
+- エージェントが `session.close` を受けた場合、そのセッションのアクティブな
+  インスタンスを同様に破棄・プラグインホスト終了し、`SessionClosed{state: stopped}` を返す
   （対象インスタンスが無いセッションでも成功として `stopped` を返す）。
-- スーパーバイザの `Close`、コンテキストキャンセル、中央ノード接続断では、アクティブな
-  ワーカーを `shutdown` で正常終了させ、タイムアウト時は強制終了して子プロセスと
+- エージェントの `Close`、コンテキストキャンセル、デーモン接続断では、アクティブな
+  プラグインホストを `shutdown` で正常終了させ、タイムアウト時は強制終了して子プロセスと
   UDP ソケットを残さない。
 
 ### 監視・クラッシュ通知・タイムアウト
 
-- 実行ノードはインスタンスごとのワーカープロセスの終了を監視する。正常終了を
+- エージェントはインスタンスごとのプラグインホストプロセスの終了を監視する。正常終了を
   期待していない終了（クラッシュ、シグナル強制終了、想定外の終了）を検知すると、
-  そのインスタンスと関連ストリームを破棄し、自動再起動は行わない。中央ノードへ
+  そのインスタンスと関連ストリームを破棄し、自動再起動は行わない。デーモンへ
   `event.instance_lost`（インスタンスの `sessionId`、`instanceId`、
   `code: node_unavailable`、終了エラーを含む `message`）を送り、開いていた各
   ストリームには `event.stream_state`（`state: failed`、同じエラー）を送る。
   破棄後は同じ `instanceId` の `instance.destroy` が `unknown_instance` になり、
   明示的な `instance.create` は再び受け付けられる。
-- `Options` の `WorkerStartTimeout`（既定 5 秒）、`WorkerRequestTimeout`
-  （既定 5 秒）、`InstanceCreateTimeout`（既定 10 秒）、`WorkerShutdownTimeout`
+- `Options` の `PluginHostStartTimeout`（既定 5 秒）、`PluginHostRequestTimeout`
+  （既定 5 秒）、`InstanceCreateTimeout`（既定 10 秒）、`PluginHostShutdownTimeout`
   （既定 5 秒）で各待ち時間を変更できる。負の値は `ErrInvalidOptions` とする。
   ハング時のタイムアウト強制終了は PoC に含める。起動待ち・`instance.create`・
-  ストリーム操作のタイムアウト超過や要求中のワーカー異常終了では、ワーカーを
+  ストリーム操作のタイムアウト超過や要求中のプラグインホスト異常終了では、プラグインホストを
   強制終了してインスタンス・ストリームを破棄し、要求元へ `timeout` または
   `node_unavailable` を返す。要求処理中にインスタンスを破棄した場合は
   `event.instance_lost` も通知する。常時監視のハング検出や自動再起動は行わない。
-- 実行ノード組み込みの要求処理は上記のインスタンス・ストリーム・セッション終了要求を
-  扱い、それ以外の中央ノード起点要求は `Options.Handler` へ委譲する
+- エージェント組み込みの要求処理は上記のインスタンス・ストリーム・セッション終了要求を
+  扱い、それ以外のデーモン起点要求は `Options.Handler` へ委譲する
   （未指定なら `unsupported_message`）。
 
-## 中央ノードの WebSocket サーバとノード登録（NET-011 で確定）
+## デーモンの WebSocket サーバとノード登録（NET-011 で確定）
 
-中央ノードの待ち受け・ノード登録・死活監視・ノードへのメッセージ送信は
-`network/central`（Go パッケージ名 `central`）に実装し、アプリケーションは
-`runtime/network-central`（Go パッケージ名 `networkcentral`）、実行ファイルは
-`cmd/plugwith-net-central` とする。NET-011 では中央ノードが実行ノードと
-クライアントの WebSocket 接続を受け付け、登録・ハートビート・切断を管理し、
+デーモンの待ち受け・ノード登録・死活監視・ノードへのメッセージ送信は
+`network/daemon`（Go パッケージ名 `daemon`）に実装し、アプリケーションは
+`runtime/pwnet-daemon`（Go パッケージ名 `pwnetdaemon`）、実行ファイルは
+`cmd/pwnet-daemon` とする。NET-011 ではデーモンがエージェントと
+コントロールクライアントの WebSocket 接続を受け付け、登録・ハートビート・切断を管理し、
 登録済みノードへ要求やイベントを送れるようにするところまでを扱う。
 セッション・インスタンスの中継は NET-012 で追加し、接続・ストリームの中継は
 NET-013 以降で追加する。
 
 ### サーバとライフサイクル
 
-- `config.ParseCentral` で `CentralConfig`（待ち受けアドレスと音声設定）を
-  解析・検証し、`central.Start(ctx, cfg, opts)` が `cfg.ListenAddr` を
+- `config.ParseDaemon` で `DaemonConfig`（待ち受けアドレスと音声設定）を
+  解析・検証し、`daemon.Start(ctx, cfg, opts)` が `cfg.ListenAddr` を
   `net.Listen("tcp", ...)` して `network/transport` の WebSocket サーバを
-  バックグラウンドで起動する。`central.Run(ctx, cfg, opts)` は起動後に
+  バックグラウンドで起動する。`daemon.Run(ctx, cfg, opts)` は起動後に
   サーバ終了までブロックする。
-- `central.NewServer(opts)` はオプションを検証して未起動の `*central.Server`
+- `daemon.NewServer(opts)` はオプションを検証して未起動の `*daemon.Server`
   を作り、`Server.Serve(ctx, ln)` は任意の `net.Listener` 上でブロックして
   待ち受ける。`Start` は `Serve` をバックグラウンド起動する。`Addr()` は
   待ち受けアドレス、`URL()` は `ws://<addr>/v1/control` を返す。
@@ -911,8 +911,8 @@ NET-013 以降で追加する。
   冪等で、終了済みでもハングしない。`Done()` は終了後に閉じられ、`Err()` は
   正常な `Close` または親コンテキストのキャンセルでは nil、待ち受け失敗など
   の異常終了ではそのエラーを返す。`Wait(ctx)` は終了または `ctx` まで待つ。
-- `Options` は `CentralID`（既定 `central-1`）、`NodeIDPrefix`（既定 `node-`）、
-  `HeartbeatTimeout`（既定 5 秒）、`IDPrefix`（既定 `central-`）、`Handler`、
+- `Options` は `DaemonID`（既定 `daemon-1`）、`NodeIDPrefix`（既定 `node-`）、
+  `HeartbeatTimeout`（既定 5 秒）、`IDPrefix`（既定 `daemon-`）、`Handler`、
   `Events`、`EventBuffer`、`MaxMessageBytes`、`WriteTimeout` を持つ。負の
   タイムアウト・バッファ・メッセージ上限は `ErrInvalidOptions` で拒否する。
 - 不正な `ListenAddr`・空の待ち受けアドレスなどは `config` の検証エラー
@@ -924,14 +924,14 @@ NET-013 以降で追加する。
 - WebSocket 接続ごとに、最初の要求として `hello` を受ける。接続はそれまで
   未登録であり、`hello` 前の要求は `hello is required` の `invalid_message`
   として拒否する。`hello` の `role`・能力・UDP エンドポイント・カタログは
-  `network/proto` の検証に従い、クライアント（`client`）と実行ノード
-  （`exec`）の両方を登録できる。
-- 中央ノードは接続ごとに一意なノード ID を割り当て、`hello.Name` は表示・
+  `network/proto` の検証に従い、コントロールクライアント（`ctl`）とエージェント
+  （`agent`）の両方を登録できる。
+- デーモンは接続ごとに一意なノード ID を割り当て、`hello.Name` は表示・
   照合用の名前として保持するだけでノード ID には使わない。既定のノード ID は
   登録順の `node-1`, `node-2`, ... で、`Options.NodeIDPrefix` で接頭辞を
   変更できる。同じ名前での再接続は新しいノード ID を受け取る。
-- `hello` への成功応答 `welcome` は割り当てた `nodeId` と `centralId`
-  （`Options.CentralID`）を返す。登録済みの接続で再度 `hello` を送ると
+- `hello` への成功応答 `welcome` は割り当てた `nodeId` と `daemonId`
+  （`Options.DaemonID`）を返す。登録済みの接続で再度 `hello` を送ると
   `invalid_message` になり、元の登録は維持する。終了処理中の登録は
   `node_unavailable` を返す。
 - 登録内容は `Node` スナップショット（`ID`, `Role`, `Name`, `Capabilities`,
@@ -946,10 +946,10 @@ NET-013 以降で追加する。
   ノード ID と一致する場合だけ受理し、`LastSeen` を更新して
   `heartbeat.ack` を返す。未登録接続や別ノード ID のハートビートは
   `invalid_message` を返し、接続は維持する。
-- 中央ノードは登録ノードの `LastSeen` を監視し、`HeartbeatTimeout`（既定
+- デーモンは登録ノードの `LastSeen` を監視し、`HeartbeatTimeout`（既定
   5 秒）を超えてハートビートがないノードを登録から削除して接続を閉じる。
   監視は `HeartbeatTimeout / 4`（最小 1 ms、最大 250 ms）周期で行う。
-- WebSocket 接続の切断・読み取り失敗・クライアント側の `Close` でも、
+- WebSocket 接続の切断・読み取り失敗・コントロールクライアント側の `Close` でも、
   その接続のノードを登録から削除する。再接続は新しい WebSocket 接続として
   `hello` からやり直し、新しいノード ID を受け取る。
 
@@ -962,11 +962,11 @@ NET-013 以降で追加する。
   イベントを送る。
 - 存在しないノードまたは削除済みノードへの送信は `ErrUnknownNode`、接続が
   すでに終了しているノードへの送信は `ErrNodeDisconnected`（送信中に切断した
-  場合は `transport.ErrDisconnected` も包含）を返す。エラー後も中央ノードと
+  場合は `transport.ErrDisconnected` も包含）を返す。エラー後もデーモンと
   他の接続は動作を継続し、パニックやプロセス終了を起こさない。
-- `hello` / `heartbeat` 以外の登録済みノードからの要求は、中央ノード組み込みの
+- `hello` / `heartbeat` 以外の登録済みノードからの要求は、デーモン組み込みの
   セッション・インスタンス処理（NET-012）を除き、`Options.Handler`
-  （`central.NodeRequestHandler`）へ、要求時点の `Node` スナップショットと
+  （`daemon.NodeRequestHandler`）へ、要求時点の `Node` スナップショットと
   要求コンテキストを渡して委譲する。未指定なら `unsupported_message` を
   返す。ハンドラの panic は `network/transport` が `invalid_message` 応答へ
   変換し、接続とサーバは維持する。
@@ -978,100 +978,100 @@ NET-013 以降で追加する。
 
 ### CLI
 
-- `cmd/plugwith-net-central` は `config.ParseCentral` で `-listen` と音声フラグを
+- `cmd/pwnet-daemon` は `config.ParseDaemon` で `-listen` と音声フラグを
   解析し、SIGINT / SIGTERM ではサーバを閉じて終了コード 0 で終了する。
 - `-h` / `--help` は終了コード 0、設定・引数エラーは stderr 出力で終了コード
   2、待ち受け・実行時エラーは stderr 出力で終了コード 1 とする。
-- `runtime/network-central` は `Main`、`runCLI` / `runCLIWithOptions`、
+- `runtime/pwnet-daemon` は `Main`、`runCLI` / `runCLIWithOptions`、
   `Run(ctx, args, opts, stderr)` を提供し、テストから短い設定・任意の
-  `central.Options` で起動できる。
+  `daemon.Options` で起動できる。
 
-## 中央ノードのセッションとインスタンス管理（NET-012 で確定）
+## デーモンのセッションとインスタンス管理（NET-012 で確定）
 
-中央ノードは `session.create` / `session.close` と `instance.create` /
+デーモンは `session.create` / `session.close` と `instance.create` /
 `instance.destroy` を組み込みで処理し、セッション・インスタンスの状態と
-実行ノードへの中継を管理する。処理はサーバと対象ノードの間で
-`network/transport` の要求 ID 対応付けを使い、クライアントへの応答は元の
+エージェントへの中継を管理する。処理はサーバと対象ノードの間で
+`network/transport` の要求 ID 対応付けを使い、コントロールクライアントへの応答は元の
 要求の `replyTo` に対応付けて返す。
 
 ### セッション
 
-- `session.create` は登録済みのクライアントノードだけが送れる
-  （実行ノードからは `permission_denied`）。`sampleRate` は中央ノードの音声
-  設定（`Options.Audio`、`Start` は未指定時に `CentralConfig.Audio` を使う）と
+- `session.create` は登録済みのコントロールクライアントだけが送れる
+  （エージェントからは `permission_denied`）。`sampleRate` はデーモンの音声
+  設定（`Options.Audio`、`Start` は未指定時に `DaemonConfig.Audio` を使う）と
   一致しなければ `sample_rate_mismatch` を返す。成功時はセッション ID（既定
   接頭辞 `s-`、`Options.SessionIDPrefix` で変更可）を割り当て、名前・所有者
   ノード ID・サンプルレートを保持して状態 `configuring` の
   `SessionCreated` を返す。
-- セッション操作は所有者クライアントだけが行える。存在しない、または停止済みの
-  セッションへのインスタンス操作は `unknown_session`、他クライアントからの
+- セッション操作は所有者コントロールクライアントだけが行える。存在しない、または停止済みの
+  セッションへのインスタンス操作は `unknown_session`、他コントロールクライアントからの
   操作は `permission_denied` とする。
 - `session.close` は対象セッションのインスタンスを保持している、または結果
-  不明の `instance.create` の後始末が未完了の実行ノードへ `session.close` を
+  不明の `instance.create` の後始末が未完了のエージェントへ `session.close` を
   転送し、各インスタンスを `stopped`、セッションを `stopped` にして
   `SessionClosed{state: stopped}` を返す。インスタンスを一度も作成しておらず
-  未完了の後始末も無いセッションでは実行ノードへ送らない。停止済みセッションへの
-  `session.close` は成功として `stopped` を返す。実行ノードがすでに切断・
+  未完了の後始末も無いセッションではエージェントへ送らない。停止済みセッションへの
+  `session.close` は成功として `stopped` を返す。エージェントがすでに切断・
   削除済みの場合はそのノードを無視し、クリーンアップ要求がタイムアウトや
   構造化エラーになった場合はセッションとインスタンスを `failed` にして
   エラーを返す（再試行可能）。
 - セッションは `configuring` から、ノードの `event.stream_state`（`started`）
   または NET-013 の `stream.start` 成功で `running` へ遷移する。
-  `event.instance_lost` または実行ノードの切断で `failed` へ遷移し、
+  `event.instance_lost` またはエージェントの切断で `failed` へ遷移し、
   `session.close` のクリーンアップ完了で `stopped` になる。
 - `Server.Sessions()` と `Server.Session(id)` は作成順・インスタンス作成順の
   コピーした `Session` / `Instance` スナップショットを返す。停止済みセッションも
   サーバ終了までスナップショットとして保持する（PoC では終了時に削除しない）。
-- クライアント接続が切断すると、そのクライアントが所有する未停止セッションを
-  自動的に閉じる（理由 `client disconnected`）。実行ノード接続が切断すると、
-  その実行ノード上の未停止インスタンスを `failed`、所属セッションを `failed`
-  にし、所有者クライアントへ `event.instance_lost`（`code: node_unavailable`、
-  インスタンス ID は中央ノード割り当て ID）を通知する。
+- コントロールクライアント接続が切断すると、そのコントロールクライアントが所有する未停止セッションを
+  自動的に閉じる（理由 `control client disconnected`）。エージェント接続が切断すると、
+  そのエージェント上の未停止インスタンスを `failed`、所属セッションを `failed`
+  にし、所有者コントロールクライアントへ `event.instance_lost`（`code: node_unavailable`、
+  インスタンス ID はデーモン割り当て ID）を通知する。
 
 ### インスタンス
 
-- `instance.create` は所有者クライアントのアクティブなセッション（`configuring`
+- `instance.create` は所有者コントロールクライアントのアクティブなセッション（`configuring`
   または `running`）に対して処理する。`sampleRate` が 0 ならセッションの値で
   補い、非 0 でセッションと異なる場合は `sample_rate_mismatch` を返す。
   音声チャンネル数が設定と異なる場合や MIDI チャンネル指定は
   `invalid_message` とする。
-- 対象実行ノードは `target.nodeId`（登録ノード ID または `hello.name`）で
-  指定でき、省略時は登録順で最初にプラグインを持つ実行ノードを選ぶ。
-  `target.nodeId` が存在しない・実行ノードでない場合は `node_unavailable`、
+- 対象エージェントは `target.nodeId`（登録ノード ID または `hello.name`）で
+  指定でき、省略時は登録順で最初にプラグインを持つエージェントを選ぶ。
+  `target.nodeId` が存在しない・エージェントでない場合は `node_unavailable`、
   `target.environment` は PoC 非対応のため `environment_unavailable` とする。
-  プラグイン選択は対象実行ノードのカタログと `format` と指定された `path` /
-  `id` で照合し、一致しなければ `plugin_not_found`、実行ノードが 1 台も
+  プラグイン選択は対象エージェントのカタログと `format` と指定された `path` /
+  `id` で照合し、一致しなければ `plugin_not_found`、エージェントが 1 台も
   なければ `node_unavailable` を返す。
-- 実行ノードへはセッション ID と検証・補完済みの `InstanceCreate` を転送する。
-  成功時は実行ノードが返したローカルなインスタンス ID を保存し、中央ノードで
+- エージェントへはセッション ID と検証・補完済みの `InstanceCreate` を転送する。
+  成功時はエージェントが返したローカルなインスタンス ID を保存し、デーモンで
   一意なインスタンス ID（既定接頭辞 `inst-`、`Options.InstanceIDPrefix`）を
   割り当てて `InstanceInfo`（対象ノード ID、UDP エンドポイント、ポート、状態
   `created`）を返す。返却する `nodeId` が対象ノードと異なる・状態が
   `created` 以外などの不正な結果は `invalid_message` として後始末する。
-- 実行ノードが返した構造化エラーはそのままクライアントへ返し、インスタンスを
+- エージェントが返した構造化エラーはそのままコントロールクライアントへ返し、インスタンスを
   登録しない。転送のタイムアウトや接続断など結果不明の失敗では、対象実行
   ノードへ `session.close` を `Options.CleanupTimeout` 内でベストエフォート
   送信して結果不明のインスタンスを破棄し、`timeout` または
-  `node_unavailable` を返す。いずれの場合も中央ノードにインスタンスを残さない。
-- `instance.destroy` はセッション内の中央ノード割り当て ID を照合し、対象
-  実行ノードへは保存した実行ノード側のインスタンス ID を指定して
+  `node_unavailable` を返す。いずれの場合もデーモンにインスタンスを残さない。
+- `instance.destroy` はセッション内のデーモン割り当て ID を照合し、対象
+  エージェントへは保存したエージェント側のインスタンス ID を指定して
   `instance.destroy` を転送する。成功時は状態 `stopped` と
   `InstanceDestroyed{state: stopped}` を返す。返却された ID・状態が一致
   しない場合は `invalid_message` とする。存在しない・停止済みのインスタンスは
-  `unknown_instance` とする。転送エラーは構造化エラーを透過し、実行ノード側の
+  `unknown_instance` とする。転送エラーは構造化エラーを透過し、エージェント側の
   `unknown_instance` ではローカル状態を `stopped`、タイムアウト・ノード不在では
   `failed` に整合させてセッション終了時のクリーンアップ対象に残す。
 - インスタンス状態は生成時に `created`、ストリーム開始イベントまたは
   NET-013 の開始成功で `started`、`instance.destroy`・`session.close` の
-  クリーンアップ完了で `stopped`、`event.instance_lost`・実行ノード切断・
+  クリーンアップ完了で `stopped`、`event.instance_lost`・エージェント切断・
   転送タイムアウトで `failed` とする。
 
 ### イベント転送とオプション
 
-- 実行ノードから届いた `event.instance_lost` は、送信元実行ノードと
-  実行ノード側 ID が一致する未停止インスタンスがある場合だけ、ID を中央
+- エージェントから届いた `event.instance_lost` は、送信元エージェントと
+  エージェント側 ID が一致する未停止インスタンスがある場合だけ、ID をデーモン
   ノード割り当て ID に書き換え、インスタンスとアクティブなセッションを
-  `failed` にしてからセッション所有者クライアントへ転送する。一致する
+  `failed` にしてからセッション所有者コントロールクライアントへ転送する。一致する
   インスタンスが無いイベントは状態を変更せず転送もしない。`event.stream_state`
   の `started` はセッションが `configuring` / `running` のときだけセッションを
   `running`、対象ノード上の `created` インスタンスを `started` に更新して
@@ -1084,13 +1084,13 @@ NET-013 以降で追加する。
 - 組み込み処理は `hello` / `heartbeat` / `session.*` / `instance.*` /
   `connection.*` に優先し、それ以外の要求だけを `Options.Handler` へ委譲する。
 
-## 中央ノードの接続とストリーム管理（NET-013 で確定）
+## デーモンの接続とストリーム管理（NET-013 で確定）
 
-中央ノードは `connection.create` / `connection.remove` を組み込みで処理し、
+デーモンは `connection.create` / `connection.remove` を組み込みで処理し、
 UDP 音声ストリームの ID 割り当て、両端のエンドポイント解決、`stream.open` /
 `stream.start` / `stream.close` の順序制御、接続状態とクリーンアップを
-`network/central` で管理する。処理はサーバと対象ノードの間で
-`network/transport` の要求 ID 対応付けを使い、クライアントへの応答は元の
+`network/daemon` で管理する。処理はサーバと対象ノードの間で
+`network/transport` の要求 ID 対応付けを使い、コントロールクライアントへの応答は元の
 要求の `replyTo` に対応付けて返す。
 
 ### 接続とストリームの状態
@@ -1105,7 +1105,7 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
   そのセッションの接続を含める。返却するスライスとエンドポイントはコピーで
   あり、呼び出し側の変更はサーバ状態へ影響しない。
 - 接続 ID は既定接頭辞 `conn-`（`Options.ConnectionIDPrefix` で変更可）、
-  ストリーム ID は中央ノード内で一意な正の 64 ビット値（1 始まり）を割り当てる。
+  ストリーム ID はデーモン内で一意な正の 64 ビット値（1 始まり）を割り当てる。
   ストリーム ID は作成処理中に予約し、`connection.create` が成立しなかった場合や
   ロールバックした場合は接続状態を残さず予約を解放する。正常に登録された
   接続は `connection.remove`、セッション終了、または失敗後のクリーンアップで
@@ -1114,19 +1114,19 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
 
 ### `connection.create`
 
-- 所有者クライアントだけがアクティブなセッション（`configuring` / `running`）
-  に対して送れる。実行ノードや他クライアントは `permission_denied`、存在しない・
+- 所有者コントロールクライアントだけがアクティブなセッション（`configuring` / `running`）
+  に対して送れる。エージェントや他コントロールクライアントは `permission_denied`、存在しない・
   停止済み・失敗済みセッションは `unknown_session` とする。PoC は 1 セッション
   1 接続のため、アクティブな接続（`created` / `started`）がある状態の作成は
   `connection_conflict` とする。
-- `sampleRate` は 0 のときセッションの値を使い、非 0 でセッション／中央ノードの
+- `sampleRate` は 0 のときセッションの値を使い、非 0 でセッション／デーモンの
   音声設定と異なる場合は `sample_rate_mismatch` を返す。`channels` と
-  `framesPerPacket` は 0 のとき中央ノードの音声設定を使い、非 0 で一致しない
+  `framesPerPacket` は 0 のときデーモンの音声設定を使い、非 0 で一致しない
   場合は `invalid_message` を返す。
 - `source` / `destination` の `EndpointRef` は次のように解決する。PoC の標準経路は
-  クライアントを `source`、ワーカー上のインスタンスを `destination` とする
-  client→worker である（逆方向はクライアントが `stream.open` / `stream.start` を
-  受け、実行ノード側も `stream.start` を受けられる場合のみ成立し、PoC の
+  コントロールクライアントを `source`、プラグインホスト上のインスタンスを `destination` とする
+  コントロールクライアント→プラグインホストである（逆方向はコントロールクライアントが `stream.open` / `stream.start` を
+  受け、エージェント側も `stream.start` を受けられる場合のみ成立し、PoC の
   結合テスト対象外とする）。
   - `instanceId` は同じセッションの未停止インスタンス（`created` / `started`）
     を参照し、エンドポイントはインスタンス作成結果の `udpEndpoint` を使う。
@@ -1135,8 +1135,8 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
     `nodeId` も指定された場合はインスタンスの所有ノードと一致しなければ
     `invalid_message` とする。
   - `nodeId` は登録済みの生存ノードをノード ID、次に `hello.name` で照合する。
-    クライアントノードはセッション所有者本人のみ許可し、他クライアントは
-    `permission_denied` とする。実行ノードを指定した場合は同じセッションの
+    コントロールクライアントはセッション所有者本人のみ許可し、他コントロールクライアントは
+    `permission_denied` とする。エージェントを指定した場合は同じセッションの
     未停止インスタンスがあり、そのインスタンスにエンドポイントがあれば使う。
     インスタンスが無い、またはインスタンスのエンドポイントが無い場合は
     `hello.udpEndpoint` を使う。
@@ -1165,7 +1165,7 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
   時は両端へベストエフォートの `stream.close` を送り、登録した接続を削除して
   エラーを返す。開始失敗時にセッションを作成中から実行中へ進めない。
 - `stream.start` 成功時（`state` は空または `started`）は接続を `started` にし、セッションが `configuring` なら
-  `running` へ、接続に関与する中央ノード割り当てインスタンスが `created` なら
+  `running` へ、接続に関与するデーモン割り当てインスタンスが `created` なら
   `started` へ遷移させ、`ConnectionInfo{connectionId, streamId, state: started}`
   を返す。
 - ロールバックやベストエフォートの `stream.close` は `Options.CleanupTimeout`
@@ -1175,21 +1175,21 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
 
 ### `connection.remove` とクリーンアップ
 
-- `connection.remove` は所有者クライアントがアクティブなセッション内の接続 ID
+- `connection.remove` は所有者コントロールクライアントがアクティブなセッション内の接続 ID
   を指定して送る。停止済みセッションは `unknown_session`、存在しない・別
   セッションの接続 ID は `unknown_instance` とする。
 - 停止時は送信側（`source`）へ `stream.close` を送り、続いて受信側
   （`destination`）へ `stream.close` を送る。各応答の `streamId` と
-  `state`（空または `stopped`）を検証し、ノード不在・切断・実行ノード側の
+  `state`（空または `stopped`）を検証し、ノード不在・切断・エージェント側の
   `unknown_instance` / `unknown_session` はすでに閉じているものとして扱う。
   片側が成功した場合はその側を閉じ済みとして記録し、再試行では残りの側だけを
   閉じる。両側が閉じれば接続を削除して `ConnectionRemoved{connectionId}` を返す。
   失敗時は接続を `failed` にしてエラーを返し、再試行できる。
 - `stream_state` イベントで既に `stopped` になっている接続は、追加の
   `stream.close` を送らずに削除する。
-- `session.close` とクライアント切断による自動クローズは、実行ノードへ
+- `session.close` とコントロールクライアント切断による自動クローズは、エージェントへ
   `session.close` を転送する前にそのセッションの接続を閉じる。接続の
-  クローズに失敗した場合は実行ノードへ `session.close` を送らず、セッションと
+  クローズに失敗した場合はエージェントへ `session.close` を送らず、セッションと
   未停止インスタンスを `failed` にしてエラーを返す。再試行では残っている側の
   接続を閉じてから `session.close` を転送する。
 - `instance.destroy` は対象インスタンスに関与する接続を先に閉じてから実行
@@ -1202,9 +1202,9 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
   する場合に状態を反映する（`started` は `created` から、`failed` はエラー付きで
   `failed`、`stopped` は `stopped`）。一致する接続の `failed` イベントでは
   アクティブなセッションも `failed` にする。
-- 実行ノード切断・ハートビートタイムアウトでは、その実行ノードが関与する
+- エージェント切断・ハートビートタイムアウトでは、そのエージェントが関与する
   未失敗・未停止の接続を `failed` にし、セッションを `failed` にする。
-  所有者クライアントへ `event.stream_state`（`failed`、`node_unavailable`）を
+  所有者コントロールクライアントへ `event.stream_state`（`failed`、`node_unavailable`）を
   通知して残っている側へベストエフォートの `stream.close` を送り、続けて
   既存の `event.instance_lost` 通知とセッション失敗処理を行う。
 
@@ -1213,30 +1213,30 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
 - `Options` に `ConnectionIDPrefix`（既定 `conn-`）を追加する。
 - 組み込み処理は `connection.create` と `connection.remove` を扱い、それ以外の
   要求（`stream.open` / `stream.start` / `stream.close` を含む）は
-  `Options.Handler` へ委譲する。中央ノードからノードへ送る
+  `Options.Handler` へ委譲する。デーモンからノードへ送る
   `stream.open` / `stream.start` / `stream.close` は上記のとおり組み込みで行う。
 
-## クライアント CLI の制御シーケンス（NET-014 で確定）
+## コントロールクライアント CLI の制御シーケンス（NET-014 で確定）
 
-クライアントの制御プレーンは `network/client`、CLI アプリケーションは
-`runtime/network-client`、実行ファイルは `cmd/plugwith-net-client` とする。
+コントロールクライアントの制御プレーンは `network/ctl`、CLI アプリケーションは
+`runtime/pwnetctl`、実行ファイルは `cmd/pwnetctl` とする。
 NET-014 ではセッション作成から接続・ストリーム開始・停止・終了までの制御
 シーケンスを扱い、疑似入出力と UDP 音声送受信は NET-015 に分ける。
 
 ### 接続・ライフサイクル・ハンドラ
 
-- `config.ParseClient` は既存の接続先・ノード ID・UDP・音声フラグに加え、
+- `config.ParseCtl` は既存の接続先・ノード ID・UDP・音声フラグに加え、
   任意の `-plugin`（選択パス）、`-plugin-id`（選択 ID）、`-target-node-id`
-  （実行ノード ID または `hello.name`）、`-duration`（ストリーム維持時間、
-  既定 `0`、負値は検証エラー）を受け付ける。`ClientConfig` の該当フィールドは
+  （エージェント ID または `hello.name`）、`-duration`（ストリーム維持時間、
+  既定 `0`、負値は検証エラー）を受け付ける。`CtlConfig` の該当フィールドは
   空または `0` を既定とし、`Validate` は指定された値の形式と負の `Duration` を
-  検証する。クライアント実行時は `-plugin` / `-plugin-id` の少なくとも一方を
+  検証する。コントロールクライアント実行時は `-plugin` / `-plugin-id` の少なくとも一方を
   必須とし、形式は CLAP 固定とする。
-- `client.Start(ctx, cfg, opts)` は設定検証後、`cfg.UDP` の範囲から空き UDP
-  ソケットを 1 つバインドしてローカルエンドポイントとし、中央ノードへ
-  `network/transport` で接続して最初の要求 `hello`（`role: client`、
+- `ctl.Start(ctx, cfg, opts)` は設定検証後、`cfg.UDP` の範囲から空き UDP
+  ソケットを 1 つバインドしてローカルエンドポイントとし、デーモンへ
+  `network/transport` で接続して最初の要求 `hello`（`role: ctl`、
   `name: NodeID`、`capabilities: ["audio"]`、`udpEndpoint`）を送る。
-  `welcome.nodeId` を割り当てノード ID、`centralId` を中央ノード ID として
+  `welcome.nodeId` を割り当てノード ID、`daemonId` をデーモン ID として
   保持する。登録失敗時は接続と UDP ソケットを閉じ、`ErrRegistration` を
   ラップして返す。
 - 登録後は `DefaultHeartbeatInterval`（1 秒）ごとに `heartbeat` を送り、
@@ -1246,34 +1246,34 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
   `Done` を閉じる。正常終了は `Err` nil、異常終了はそのエラーを返す。
 - `Options` は `HeartbeatInterval` / `HeartbeatTimeout` / `RequestTimeout`
   （既定 10 秒）/ `ConnectTimeout`（既定 5 秒）/ `CleanupTimeout`（既定 5 秒）/
-  `IDPrefix`（既定 `client-`）/ `Handler` / `Events` / `EventBuffer` /
+  `IDPrefix`（既定 `ctl-`）/ `Handler` / `Events` / `EventBuffer` /
   `MaxMessageBytes` / `WriteTimeout` を持つ。負のタイムアウト・バッファ・
   メッセージ上限は `ErrInvalidOptions` で拒否する。
-- 中央ノードからクライアントへ送られる要求のうち `stream.open` /
+- デーモンからコントロールクライアントへ送られる要求のうち `stream.open` /
   `stream.start` / `stream.close` は組み込みで処理し、それ以外は
   `Options.Handler` へ委譲する（未指定は `unsupported_message`）。
   - `stream.open` は音声パラメータを設定と照合し（サンプルレート不一致は
     `sample_rate_mismatch`、チャンネル数・フレーム数不一致は
     `invalid_message`）、既にストリームがあれば `connection_conflict`、
     成功時は状態 `created` を返す。
-  - PoC 標準経路ではクライアントが送信側なので、中央ノードは `stream.open`
+  - PoC 標準経路ではコントロールクライアントが送信側なので、デーモンは `stream.open`
     なしで `stream.start` を送る。開いていないストリームへの `stream.start` は
     ソース側ストリームとして状態 `started` で受理する。既存ストリームと ID が
     異なれば `connection_conflict`、既に開始済みなら `invalid_message`。
   - `stream.close` は一致するストリームを閉じて状態 `stopped` を返す。
     ストリームが無い・ID が一致しない場合は `unknown_instance` を返し、
-    中央ノードの停止処理では既に閉じたものとして扱われる。
+    デーモンの停止処理では既に閉じたものとして扱われる。
 - イベント処理はアクティブなセッション／インスタンス／ストリームに該当する
   `event.instance_lost` と `event.stream_state`（`failed`）を `Failures()`
-  チャネルへ通知する。`Client` は `NodeID` / `CentralID` / `LocalEndpoint` /
+  チャネルへ通知する。`Client` は `NodeID` / `DaemonID` / `LocalEndpoint` /
   `SessionID` / `Instance` / `Connection` / `ActiveStreamID` のスナップショット
   取得メソッドと、`CreateSession` / `CreateInstance` / `CreateConnection` /
   `RemoveConnection` / `DestroyInstance` / `CloseSession` / `Cleanup` を提供する。
 - `CreateSession` は設定のサンプルレートで `session.create` を送り、返却状態が
   空または `configuring` であることを確認する。`CreateInstance` はセッションと
   設定の音声パラメータを指定して `instance.create` を送り、プラグイン選択と任意の
-  `target` を渡す。`CreateConnection` は送信元を割り当てクライアントノード ID、
-  宛先を中央ノード割り当てインスタンス ID、音声パラメータを設定値として
+  `target` を渡す。`CreateConnection` は送信元を割り当てコントロールクライアント ID、
+  宛先をデーモン割り当てインスタンス ID、音声パラメータを設定値として
   `connection.create` を送り、状態が空または `started` であることを確認する。
   いずれも返却 ID・状態を検証し、失敗時にローカル状態へ登録しない。
 - `RemoveConnection` は `connection.remove` でストリームを停止し、成功時に
@@ -1282,23 +1282,23 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
   `Cleanup` は残っている接続停止とセッション終了を `CleanupTimeout` 内で順に
   ベストエフォート実行し、正常終了・異常終了・キャンセルのいずれでも実行中の
   セッションと接続を残さない。クリーンなキャンセルや `Close` 時は接続を閉じる
-  前に同じクリーンアップを実行し、接続断時は中央ノードのクライアント切断
+  前に同じクリーンアップを実行し、接続断時はデーモンのコントロールクライアント切断
   クリーンアップに任せる。
 
 ### CLI 操作と終了コード
 
-- `cmd/plugwith-net-client` は `config.ParseClient` でフラグを解析し、次の順に
+- `cmd/pwnetctl` は `config.ParseCtl` でフラグを解析し、次の順に
   制御シーケンスを実行する。
   1. `hello` 登録（UDP エンドポイント報告を含む）
   2. `session.create`
   3. `instance.create`（CLAP、`-plugin` / `-plugin-id`、任意で
      `-target-node-id`）
-  4. `connection.create`（中央ノードが受信側へ `stream.open`、クライアントへ
+  4. `connection.create`（デーモンが受信側へ `stream.open`、コントロールクライアントへ
      `stream.start` を送る）
   5. `-duration` が正ならストリーム状態を維持し、イベント失敗・接続断・
      キャンセルを監視する
   6. `connection.remove`（ストリーム停止）
-  7. `session.close`（インスタンス・ワーカーの破棄を含む）
+  7. `session.close`（インスタンス・プラグインホストの破棄を含む）
 - 通常終了・異常終了のどちらでも、残っている接続とセッションをクリーンアップ
   してから制御接続と UDP ソケットを閉じる。親コンテキストのキャンセル
   （SIGINT / SIGTERM を含む）時はクリーンアップ後に正常終了する。
@@ -1307,25 +1307,25 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
   stderr 出力で終了コード 1 とする。エラーメッセージには失敗した操作
   （`session.create` / `instance.create` / `connection.create` など）と
   構造化エラー内容を含める。
-- `runtime/network-client` は `Main`、`runCLI` / `runCLIWithOptions`、
-  `Run(ctx, args, opts, stderr)` を提供し、テストから任意の `client.Options`
+- `runtime/pwnetctl` は `Main`、`runCLI` / `runCLIWithOptions`、
+  `Run(ctx, args, opts, stderr)` を提供し、テストから任意の `ctl.Options`
   （タイムアウト等）で実行できる。
 
-## クライアントの疑似入出力と UDP 音声送受信（NET-015 で確定）
+## コントロールクライアントの疑似入出力と UDP 音声送受信（NET-015 で確定）
 
-クライアントの UDP 音声ソケット送受信、固定疑似入力、疑似出力の蓄積・取得は
-`network/client` に実装する。NET-014 の制御接続で割り当てたクライアント UDP
+コントロールクライアントの UDP 音声ソケット送受信、固定疑似入力、疑似出力の蓄積・取得は
+`network/ctl` に実装する。NET-014 の制御接続で割り当てたコントロールクライアント UDP
 ソケットと、`instance.create` が返したインスタンスの UDP エンドポイントを使い、
-PoC 標準経路（クライアント → ワーカーインスタンス）の音声パケットを扱う。
+PoC 標準経路（コントロールクライアント → プラグインホストインスタンス）の音声パケットを扱う。
 
 ### ソケットと疑似入出力の開始・終了
 
-- クライアントは `client.Start` で `ClientConfig.UDP` の範囲から空き UDP
+- コントロールクライアントは `ctl.Start` で `CtlConfig.UDP` の範囲から空き UDP
   ソケットを 1 つバインドし、そのエンドポイントを `hello.udpEndpoint` として
-  報告する。音声コーデックと `audio.Config` は `ClientConfig.Audio`（任意の
+  報告する。音声コーデックと `audio.Config` は `CtlConfig.Audio`（任意の
   `MaxPacketSize` / `Version` / `Magic` 上書きを含む）から構築する。
-- クライアントが送信側となる `stream.start` を受理したとき（`stream.open` を
-  経ないソース側ストリームを含む）、アクティブなクライアント UDP ソケットと
+- コントロールクライアントが送信側となる `stream.start` を受理したとき（`stream.open` を
+  経ないソース側ストリームを含む）、アクティブなコントロールクライアント UDP ソケットと
   アクティブなインスタンスの `udpEndpoint` があれば疑似入出力を開始する。
   手動テスト用などでソケット・インスタンスエンドポイントが無い場合は制御だけを
   継続する。標準経路の送信先はインスタンスの `udpEndpoint` とし、UDP ソケットの
@@ -1333,9 +1333,9 @@ PoC 標準経路（クライアント → ワーカーインスタンス）の�
 - 疑似入出力はストリームごとに 1 つだけ存在する。`stream.close`、
   `connection.remove` 成功、`instance.destroy` 成功、`session.close` 成功、
   `Cleanup`、`Close`、接続断・ハートビート失敗・キャンセルでは、送信処理と
-  受信 goroutine を停止し、クライアント UDP ソケットを閉じ、goroutine の終了を
+  受信 goroutine を停止し、コントロールクライアント UDP ソケットを閉じ、goroutine の終了を
   待ってから最終スナップショットを保存する。停止は冪等で、停止済みでも
-  ハングしない。PoC では 1 クライアント 1 ストリームのため、停止後に同じ
+  ハングしない。PoC では 1 コントロールクライアント 1 ストリームのため、停止後に同じ
   制御接続で新しいストリームを開くことは想定しない。
 
 ### 固定疑似入力
@@ -1371,10 +1371,10 @@ PoC 標準経路（クライアント → ワーカーインスタンス）の�
   影響しない。ストリーム停止後も最終スナップショットは次のストリーム開始まで
   取得できる。
 - `Client.WaitPseudoOutput(ctx, frames)` は `frames` フレーム以上の疑似出力が
-  蓄積されるか、`ctx` の終了、クライアント終了まで待つ。負の `frames` は
-  `ErrInvalidPseudoFrames`、蓄積が目標未満のままクライアントが終了した場合は
-  `ErrPseudoOutputIncomplete`（クライアントの終了エラーがある場合は併記）を返す。
-- `cmd/plugwith-net-client` / `runtime/network-client` は既存の CLI フラグと
+  蓄積されるか、`ctx` の終了、コントロールクライアント終了まで待つ。負の `frames` は
+  `ErrInvalidPseudoFrames`、蓄積が目標未満のままコントロールクライアントが終了した場合は
+  `ErrPseudoOutputIncomplete`（コントロールクライアントの終了エラーがある場合は併記）を返す。
+- `cmd/pwnetctl` / `runtime/pwnetctl` は既存の CLI フラグと
   制御シーケンスを維持し、ストリーム開始後の `-duration` 維持中に上記の
   疑似入出力を実行する。NET-015 では新しい CLI フラグを追加しない（疑似出力
   ファイル用の `-output` は NET-016 で追加、後述）。
@@ -1387,44 +1387,44 @@ Linux ネイティブ環境で 4 プロセスを loopback 上に起動し、PoC 
 
 ### プロセスハーネスとテスト
 
-- `loopback.BuildBinaries` は `cmd/plugwith-net-central` /
-  `cmd/plugwith-net-exec` / `cmd/plugwith-net-worker` /
-  `cmd/plugwith-net-client` を一時ディレクトリへビルドする。テストは Linux
+- `loopback.BuildBinaries` は `cmd/pwnet-daemon` /
+  `cmd/pwnet-agent` / `cmd/pwnet-plugin-host` /
+  `cmd/pwnetctl` を一時ディレクトリへビルドする。テストは Linux
   のみで実行し、`-short` と C コンパイラ利用不可の環境では skip する。
   `network/fixture` のネイティブ CLAP `gain` フィクスチャとゴールデン出力を
   使う。
-- 中央ノード、実行ノードのスーパーバイザ、実行ノードが起動する実ワーカー、
-  クライアントを、それぞれ別の OS プロセスとして起動する。ハーネスは
+- デーモン、エージェント、エージェントが起動する実プラグインホスト、
+  コントロールクライアントを、それぞれ別の OS プロセスとして起動する。ハーネスは
   `/proc` で PID・親子関係・ソケット FD を観測し、4 プロセス（とハーネス
-  自身）の PID がすべて異なること、ワーカーが実行ノードの直接の子プロセスで
+  自身）の PID がすべて異なること、プラグインホストがエージェントの直接の子プロセスで
   あることを検証する。
-- 中央ノードの待ち受けは `127.0.0.1` の空き TCP アドレス、ワーカーと
-  クライアントの UDP は `127.0.0.1` の空き UDP ポート（それぞれ専用の
+- デーモンの待ち受けは `127.0.0.1` の空き TCP アドレス、プラグインホストと
+  コントロールクライアントの UDP は `127.0.0.1` の空き UDP ポート（それぞれ専用の
   単一ポート範囲）をハーネスが割り当てる。ループバック以外のネットワークや
   実 JACK / X11 サーバを必要としない。
-- 実行ノードの登録完了を観測してからクライアントを起動する。登録と
-  クライアント起動が競合し `node_unavailable` になった場合は、期限内に
-  クライアントを再試行して登録完了を待つ。
-- クライアント CLI で `session.create`、`instance.create`（CLAP `gain` を
+- エージェントの登録完了を観測してからコントロールクライアントを起動する。登録と
+  コントロールクライアント起動が競合し `node_unavailable` になった場合は、期限内に
+  コントロールクライアントを再試行して登録完了を待つ。
+- コントロールクライアント CLI で `session.create`、`instance.create`（CLAP `gain` を
   `-plugin` と `-target-node-id` で選択）、`connection.create`、`stream.start`、
   `-duration` 維持、`connection.remove`、`session.close` を順に実行し、正常
   終了コード 0 を確認する。
-- クライアントの `-output` が保存した疑似出力 JSON を読み込み、
+- コントロールクライアントの `-output` が保存した疑似出力 JSON を読み込み、
   `SampleRate` / `Channels` / `FramesPerPacket` / `Packets` / `Frames` /
   `Sent` / `SendErrors` / `Dropped` と、`fixture.CompareSamples` による
   ゴールデン全サンプル（フレーム数・チャンネル数・順序・許容誤差を含む）を
   検証する。
-- クライアント終了後にワーカー PID が消え、ワーカー／クライアントの UDP
-  ポートが解放され、実行ノードの子プロセスが空であることを確認する。続けて
-  実行ノードと中央ノードへ SIGTERM を送り、終了コード 0 で終了して全
+- コントロールクライアント終了後にプラグインホスト PID が消え、プラグインホスト／コントロールクライアントの UDP
+  ポートが解放され、エージェントの子プロセスが空であることを確認する。続けて
+  エージェントとデーモンへ SIGTERM を送り、終了コード 0 で終了して全
   プロセス・TCP 待ち受け・UDP ポートが残らないことを確認する。
 
-### クライアント CLI の疑似出力ファイル
+### コントロールクライアント CLI の疑似出力ファイル
 
-- `config.ClientConfig.OutputPath` とクライアント CLI の `-output`
+- `config.CtlConfig.OutputPath` とコントロールクライアント CLI の `-output`
   フラグ（省略可）を追加する。空ならファイルを書かず、空でない場合は前後
   空白のみや NUL を含むパスを設定エラーで拒否する。
-- `runtime/network-client` は制御シーケンス終了後（成功・失敗・キャンセルの
+- `runtime/pwnetctl` は制御シーケンス終了後（成功・失敗・キャンセルの
   いずれもクリーンアップ後に制御接続を閉じる前）に `Client.PseudoOutput()`
   のスナップショットを JSON で保存する。書き込み失敗はクリーンアップ後に
   実行時エラー（終了コード 1）として報告する。
@@ -1437,76 +1437,76 @@ Linux ネイティブ環境で 4 プロセスを loopback 上に起動し、PoC 
 
 PoC の最小限の異常系と終了処理を loopback 上で検証する結合テストは
 `network/loopback/failure_test.go`、ハング時のタイムアウト強制終了の追加
-ケースは `network/exec/supervisor_worker_test.go` に実装する。外部の JACK /
+ケースは `network/agent/supervisor_pluginhost_test.go` に実装する。外部の JACK /
 X11 サーバや実 LAN を必要とせず、`-short` と C コンパイラ利用不可の環境では
 loopback テストを skip する。
 
 ### プラグインのロード失敗
 
-- 実行ノードの許可カタログに存在しないパス（存在しない `.clap` パス）と、
-  内容が不正な `.clap` ファイルをそれぞれ設定し、クライアント CLI から
+- エージェントの許可カタログに存在しないパス（存在しない `.clap` パス）と、
+  内容が不正な `.clap` ファイルをそれぞれ設定し、コントロールクライアント CLI から
   `instance.create` を要求する。
-- クライアントは終了コード 1 で終了し、stderr に `instance.create` と
-  `plugin_load_failed` を含める。失敗した要求でもワーカーはいったん起動される
-  ため、PID ファイルで起動を観測し、要求後にワーカーが消滅して実行ノードの
-  子プロセスが空になること、ワーカー／クライアントの UDP ポートが解放される
-  ことを確認する。実行ノードと中央ノードは落ちず、後続要求を受け付けられる。
+- コントロールクライアントは終了コード 1 で終了し、stderr に `instance.create` と
+  `plugin_load_failed` を含める。失敗した要求でもプラグインホストはいったん起動される
+  ため、PID ファイルで起動を観測し、要求後にプラグインホストが消滅してエージェントの
+  子プロセスが空になること、プラグインホスト／コントロールクライアントの UDP ポートが解放される
+  ことを確認する。エージェントとデーモンは落ちず、後続要求を受け付けられる。
 
-### ワーカーのクラッシュ
+### プラグインホストのクラッシュ
 
-- 実ワーカーで音声ストリームを開始した後、テストからワーカーへ `SIGKILL` を
-  送る。テスト側の `network/client` は中央ノードへ接続し、
+- 実プラグインホストで音声ストリームを開始した後、テストからプラグインホストへ `SIGKILL` を
+  送る。テスト側の `network/ctl` はデーモンへ接続し、
   `CreateSession` / `CreateInstance` / `CreateConnection` の成功でストリーム
   開始を確定してからクラッシュさせる。
-- 実行ノードは終了を検知し、`event.stream_state`（`state: failed`、
+- エージェントは終了を検知し、`event.stream_state`（`state: failed`、
   `code: node_unavailable`）と `event.instance_lost`（`code: node_unavailable`）
-  を送る。中央ノードはインスタンスを照合してセッションを `failed` にし、
-  両イベントをクライアントへ転送する。クライアントは `Failures()` でエラーを
+  を送る。デーモンはインスタンスを照合してセッションを `failed` にし、
+  両イベントをコントロールクライアントへ転送する。コントロールクライアントは `Failures()` でエラーを
   受け取り、`stream.close` またはクリーンアップでローカルストリームをクリア
   する。
-- クライアントの `Cleanup` 後は接続・セッション・インスタンス・ストリームが
-  クリアされ、ワーカー消滅、実行ノードの子プロセス空、ワーカー／クライアント
-  UDP ポート解放を確認する。ワーカーの自動再起動は行わない。
+- コントロールクライアントの `Cleanup` 後は接続・セッション・インスタンス・ストリームが
+  クリアされ、プラグインホスト消滅、エージェントの子プロセス空、プラグインホスト／コントロールクライアント
+  UDP ポート解放を確認する。プラグインホストの自動再起動は行わない。
 
 ### 不正な制御メッセージ
 
-- 実中央ノード・実行ノードを起動した状態で、クライアント未登録の接続から
+- 実デーモン・エージェントを起動した状態で、コントロールクライアント未登録の接続から
   `heartbeat` を送ると `invalid_message` の構造化エラーが返り、同じ接続での
   `hello` は成功する。`session.create` のサンプルレート不一致は
   `sample_rate_mismatch` を返し、同じ接続で正しい値の `session.create` は
   成功する。
 - raw WebSocket から不正な JSON、未知のメッセージ種別、未対応バージョン、
   binary frame を送ると、該当接続は `StatusPolicyViolation` で閉じられるが、
-  中央ノード・実行ノードのプロセスは生存し、新しい接続の `hello` と制御が
+  デーモン・エージェントのプロセスは生存し、新しい接続の `hello` と制御が
   継続できる。不正メッセージは接続単位で拒否し、他接続やプロセスを落とさない。
 
 ### 制御タイムアウトとハング時の強制終了
 
-- 実中央ノード・実行ノードを起動し、`network/client` の `RequestTimeout` を
-  200ms としてセッション作成後に実行ノードへ `SIGSTOP` を送り、
-  `instance.create` を要求するとクライアントへ `ErrTimeout`（タイムアウト）が
-  返る。中央ノードと実行ノードは生存し、`SIGCONT` 後にセッションを
-  クリーンアップすると、遅れて作成されたインスタンスとワーカーが破棄され、
+- 実デーモン・エージェントを起動し、`network/ctl` の `RequestTimeout` を
+  200ms としてセッション作成後にエージェントへ `SIGSTOP` を送り、
+  `instance.create` を要求するとコントロールクライアントへ `ErrTimeout`（タイムアウト）が
+  返る。デーモンとエージェントは生存し、`SIGCONT` 後にセッションを
+  クリーンアップすると、遅れて作成されたインスタンスとプラグインホストが破棄され、
   UDP ポートとプロセスが残らない。
-- `network/exec` の結合テストでは、実ワーカーを `SIGSTOP` してハングさせ、
+- `network/agent` の結合テストでは、実プラグインホストを `SIGSTOP` してハングさせ、
   短いタイムアウト設定で次を確認する。
   - 起動待ちタイムアウト（`ready` 前）と `instance.create` タイムアウトで、
-    `timeout` エラーを返し、ワーカーを強制終了して子プロセスを残さない。
+    `timeout` エラーを返し、プラグインホストを強制終了して子プロセスを残さない。
   - `stream.open` / `stream.close` の要求タイムアウトで `timeout` エラーと
-    `event.stream_state` / `event.instance_lost` を返し、ワーカーを強制終了して
+    `event.stream_state` / `event.instance_lost` を返し、プラグインホストを強制終了して
     UDP ポートを解放する。
-  - `instance.destroy` とスーパーバイザ終了（`Close`）の停止タイムアウトで、
-    ワーカーを強制終了し、プロセスと UDP ポートを残さない。
+  - `instance.destroy` とエージェント終了（`Close`）の停止タイムアウトで、
+    プラグインホストを強制終了し、プロセスと UDP ポートを残さない。
 - タイムアウト後の遅延応答は破棄され、結果不明のインスタンスはセッション
   終了クリーンアップで破棄する。プロセスは落とさない。
 
 ### 後始末・残留確認の共通方針
 
-- 各ケースでクライアント終了後に実行ノードの子プロセスが空、ワーカーと
-  クライアントの UDP ポートが解放済みであることを確認する。続けて実行ノードと
-  中央ノードを `SIGTERM` で終了し、全プロセス・TCP 待ち受け・UDP ポートが
+- 各ケースでコントロールクライアント終了後にエージェントの子プロセスが空、プラグインホストと
+  コントロールクライアントの UDP ポートが解放済みであることを確認する。続けてエージェントと
+  デーモンを `SIGTERM` で終了し、全プロセス・TCP 待ち受け・UDP ポートが
   残らないことを確認する。
-- テストが用意した作業ディレクトリに、テスト入力（ワーカー PID ファイルなど）
+- テストが用意した作業ディレクトリに、テスト入力（プラグインホスト PID ファイルなど）
   以外の一時ファイルやソケットが残らないことを確認する。ハーネスの一時ビルド
   ディレクトリはテストプロセス終了時に削除する。
 - PoC の自動テストでは UDP パケットの損失・順序入れ替えを意図的に発生させない。
@@ -1514,17 +1514,17 @@ loopback テストを skip する。
 
 ## PoC 実行手順と LAN 手動確認（NET-018 で確定）
 
-PoC のビルド方法、4 プロセスの起動方法、クライアント CLI の操作例、loopback
+PoC のビルド方法、4 プロセスの起動方法、コントロールクライアント CLI の操作例、loopback
 自動テストの実行方法、任意の LAN 2 マシン手動確認手順、既知の制限、実施結果を
 `docs/network/runbook.md` に記載する。第三者はこの文書の手順だけで PoC を
 再現・確認できる。
 
 ### ビルドと実行手順
 
-- 4 実行ファイル（`cmd/plugwith-net-central` / `-exec` / `-worker` /
-  `-client`）と CLAP `gain` フィクスチャをビルドし、中央ノード・実行ノードを
-  手動で起動する。ワーカーは実行ノードが `-worker` に指定された実行ファイルを
-  `instance.create` 時に子プロセスとして起動する。クライアント CLI は
+- 4 実行ファイル（`cmd/pwnet-daemon` / `cmd/pwnet-agent` / `cmd/pwnet-plugin-host` /
+  `cmd/pwnetctl`）と CLAP `gain` フィクスチャをビルドし、デーモン・エージェントを
+  手動で起動する。プラグインホストはエージェントが `-plugin-host` に指定された実行ファイルを
+  `instance.create` 時に子プロセスとして起動する。コントロールクライアント CLI は
   `hello` から `session.close` までを実行し、`-output` に疑似出力 JSON を
   保存する。
 - loopback の自動テストは `CGO_LDFLAGS=-L/lib go test ./network/loopback -count=1 -v`
@@ -1534,11 +1534,11 @@ PoC のビルド方法、4 プロセスの起動方法、クライアント CLI 
 
 ### 任意の LAN 2 マシン手動確認と結果
 
-- マシン A で中央ノード・実行ノード・ワーカー、マシン B でクライアントを動かし、
+- マシン A でデーモン・エージェント・プラグインホスト、マシン B でコントロールクライアントを動かし、
   マシン A への TCP 7070 と UDP 20000–20099、マシン B への UDP 20100–20199 を
   許可する。`-udp-host` に指定した値がそのまま広告されるため、両マシンとも
   相手から到達可能な個別の LAN IP を指定する。
-- クライアントの `-plugin` は実行ノードのカタログ登録パスと完全一致させる。
+- コントロールクライアントの `-plugin` はエージェントのカタログ登録パスと完全一致させる。
   マシン B にプラグインファイル自体は不要である。
 - この手動確認は任意であり、PoC の合否条件には含めない。実施結果（未実施の
   場合はその旨と理由）は `docs/network/runbook.md` の「実施結果」に記録する。
@@ -1547,8 +1547,8 @@ PoC のビルド方法、4 プロセスの起動方法、クライアント CLI 
 
 ### 既知の制限
 
-- Linux ネイティブのみで、Wine / Windows / macOS ワーカーは対象外。
-- 複数中央ノードのフェデレーション、IPC 共有グループは対象外。
+- Linux ネイティブのみで、Wine / Windows / macOS プラグインホストは対象外。
+- 複数デーモンのフェデレーション、IPC 共有グループは対象外。
 - 1 プラグインインスタンス（CLAP `gain` フィクスチャ）、1 ストリームのみで、
   複数インスタンス・複数ストリーム・fan-out・循環グラフは対象外。
 - 認証・暗号化・NAT 越え・永続化・自動再起動・MIDI・パラメータ・state・GUI・
@@ -1572,35 +1572,35 @@ PoC のビルド方法、4 プロセスの起動方法、クライアント CLI 
 
 | 対象 | 状態 | 意味 | 遷移条件 | 次状態 |
 | --- | --- | --- | --- | --- |
-| インスタンス | `created` | ワーカー上に生成された | 開始要求を受けたとき | `started` |
+| インスタンス | `created` | プラグインホスト上に生成された | 開始要求を受けたとき | `started` |
 | インスタンス | `started` | 音声処理可能な状態 | 停止・破棄されたとき | `stopped` |
 | インスタンス | `started` | 同上 | クラッシュ・ロード失敗などが発生したとき | `failed` → `stopped` |
 | ストリーム | `created` | ID と設定が割り当てられた | 送受信準備が完了し開始要求を受けたとき | `started` |
 | ストリーム | `started` | UDP パケットを送受信している | 停止・終了要求を受けたとき | `stopped` |
 | ストリーム | `created` / `started` | 準備または通信中 | エラーが発生したとき | `failed` → `stopped` |
 
-PoC 後の実行環境（Wine prefix、複数中央ノード、IPC 共有グループ）の状態遷移は
+PoC 後の実行環境（Wine prefix、複数デーモン、IPC 共有グループ）の状態遷移は
 未確定とする（第 15 節「未確定事項」参照）。
 
 ## 受け入れ条件
 
 ### PoC（決定）
 
-- 中央ノード、実行ノードのスーパーバイザ、ワーカー、クライアントの 4 プロセスが
+- デーモン、エージェント、プラグインホスト、コントロールクライアントの 4 プロセスが
   別プロセスとして起動し、開発者が CLI からセッションを作成してプラグインを
-  読み込ませると、ワーカー上で CLAP `gain` フィクスチャのインスタンスが
+  読み込ませると、プラグインホスト上で CLAP `gain` フィクスチャのインスタンスが
   生成される。
-- クライアントから接続作成とストリーム開始を要求すると、クライアントと
-  ワーカーの間で UDP 音声ストリームが開始される。
-- クライアントの疑似入力に既知の波形を流すと、クライアントの疑似出力に
+- コントロールクライアントから接続作成とストリーム開始を要求すると、コントロールクライアントと
+  プラグインホストの間で UDP 音声ストリームが開始される。
+- コントロールクライアントの疑似入力に既知の波形を流すと、コントロールクライアントの疑似出力に
   CLAP `gain` フィクスチャの期待変換結果が、テスト対象区間のフレーム数・
   チャンネル数・順序を保って現れ、期待値と一致する。
 - 上記の音声往復テストが、同一マシン内の loopback UDP を使った自動テストとして
   実行できる。実 LAN の 2 マシン間確認は任意の手動確認とし、自動テストの合否
   条件には含めない。
-- セッション終了またはクライアント終了のあと、ワーカープロセス・UDP ソケット・
+- セッション終了またはコントロールクライアント終了のあと、プラグインホストプロセス・UDP ソケット・
   セッション関連リソースが残らず、プロセスが正常終了する。
-- プラグインのロード失敗またはワーカーのクラッシュが発生したとき、クライアントへ
+- プラグインのロード失敗またはプラグインホストのクラッシュが発生したとき、コントロールクライアントへ
   エラーまたは通知が返り、残ったプロセスとリソースが後始末される。
 - 不正な制御メッセージまたは制御タイムアウトが発生したとき、エラーが返り、
   プロセスは落ちない。
@@ -1609,7 +1609,7 @@ PoC 後の実行環境（Wine prefix、複数中央ノード、IPC 共有グル�
 
 ### PoC 後（未確定）
 
-- Wine prefix、複数中央ノード、ネイティブ Windows / macOS、IPC 共有グループ、
+- Wine prefix、複数デーモン、ネイティブ Windows / macOS、IPC 共有グループ、
   MIDI、パラメータ、state、JACK ブリッジ、複数ストリーム・ホスト間接続の
   受け入れ条件は未確定である。各フェーズの着手前に確定する必要がある。
 
@@ -1619,18 +1619,18 @@ PoC 後の実行環境（Wine prefix、複数中央ノード、IPC 共有グル�
 
 | 状況 | 期待される振る舞い | 通知先 |
 | --- | --- | --- |
-| プラグインのロード失敗 | ワーカーはエラーを返して制御ループを継続し、起動済みのワーカーを終了するのは実行ノード（NET-010）。インスタンス作成はエラーとしてクライアントへ返す | 中央ノード経由でクライアント、実行ノードのログ |
-| ワーカーの起動失敗 | インスタンス作成をエラーとして返し、残ったプロセスを後始末する | 中央ノード経由でクライアント、実行ノードのログ |
-| ワーカーのクラッシュ | 実行ノードが終了を検知し、依存するセッション・ストリームを失敗させる。ワーカーを自動再起動しない | 中央ノード経由でクライアント、実行ノードのログ |
-| セッション終了・クライアント終了 | ストリームを閉じ、インスタンスを破棄し、ワーカーを終了する。ソケットとプロセスを残さない | 実行ノード、中央ノードのログ |
+| プラグインのロード失敗 | プラグインホストはエラーを返して制御ループを継続し、起動済みのプラグインホストを終了するのはエージェント（NET-010）。インスタンス作成はエラーとしてコントロールクライアントへ返す | デーモン経由でコントロールクライアント、エージェントのログ |
+| プラグインホストの起動失敗 | インスタンス作成をエラーとして返し、残ったプロセスを後始末する | デーモン経由でコントロールクライアント、エージェントのログ |
+| プラグインホストのクラッシュ | エージェントが終了を検知し、依存するセッション・ストリームを失敗させる。プラグインホストを自動再起動しない | デーモン経由でコントロールクライアント、エージェントのログ |
+| セッション終了・コントロールクライアント終了 | ストリームを閉じ、インスタンスを破棄し、プラグインホストを終了する。ソケットとプロセスを残さない | エージェント、デーモンのログ |
 | 不正な制御メッセージ | エラー応答を返す。プロセスは落とさず、可能なら接続を維持する | 要求元、該当ノードのログ |
 | 制御操作のタイムアウト | タイムアウトエラーを返す。プロセスは落とさない。結果不明のリソースはセッション終了時に破棄する | 要求元、該当ノードのログ |
-| ハングしたワーカーのタイムアウト強制終了 | NET-010 で実装済み。起動待ち・ローカル IPC 要求・停止のタイムアウト超過時にワーカーを強制終了し、インスタンス・ストリームを破棄してエラー／通知を返す（NET-010 節参照） | 要求元、中央ノード（実行ノードのログ） |
+| ハングしたプラグインホストのタイムアウト強制終了 | NET-010 で実装済み。起動待ち・ローカル IPC 要求・停止のタイムアウト超過時にプラグインホストを強制終了し、インスタンス・ストリームを破棄してエラー／通知を返す（NET-010 節参照） | 要求元、デーモン（エージェントのログ） |
 | UDP パケットの損失・順序入れ替え | 未確定（loopback の自動テストでは通常発生しない。厳密な振る舞いは実装時に決定） | — |
 
 ### PoC 後（仮定・未確定）
 
-- Wine / Windows / macOS のワーカー障害、IPC 共有グループの障害、中央ノード間
+- Wine / Windows / macOS のプラグインホスト障害、IPC 共有グループの障害、デーモン間
   ピアの切断、クロスプラットフォームの UDP 到達不能などの扱いは、
   `docs/network/draft.md` に試案があるが、正式な決定は未確定である。
 
@@ -1646,35 +1646,35 @@ WebSocket トランスポート」参照）。UDP 音声パケットのデフォ
 CLI 引数解析・既定値・検証は NET-004 で確定済みであり、下表には含まれない
 （「PoC 設定と CLI 引数」参照）。CLAP `gain` フィクスチャのビルド・入力波形・
 初期パラメータ・期待出力と比較方法は NET-005 で確定済みであり、下表には
-含まれない（「CLAP `gain` フィクスチャと期待出力」参照）。ワーカーのローカル
+含まれない（「CLAP `gain` フィクスチャと期待出力」参照）。プラグインホストのローカル
 制御 IPC のフレーミング・メッセージ型・ライフサイクルは NET-006 で確定済みで
-あり、下表には含まれない（「ワーカープロセスとローカル制御 IPC」参照）。
-ワーカーのプラグイン読み込み境界（`runtime/pluginhost.Hosted`）と音声処理・
+あり、下表には含まれない（「プラグインホストプロセスとローカル制御 IPC」参照）。
+プラグインホストのプラグイン読み込み境界（`runtime/pluginhost.Hosted`）と音声処理・
 インスタンスライフサイクルは NET-007 で確定済みであり、下表には含まれない
-（「ワーカーでの CLAP プラグイン読み込みと音声処理」参照）。ワーカーの
+（「プラグインホストでの CLAP プラグイン読み込みと音声処理」参照）。プラグインホストの
 UDP ソケット・エンドポイント報告・音声ストリーム制御とパケット処理は
-NET-008 で確定済みであり、下表には含まれない（「ワーカーの UDP 音声ストリーム」
-参照）。実行ノードの WebSocket 登録・カタログ公開・ハートビートと切断時の
-後始末は NET-009 で確定済みであり、下表には含まれない（「実行ノードの
-WebSocket 登録とカタログ公開」参照）。実行ノードのワーカー起動・監視・ローカル
+NET-008 で確定済みであり、下表には含まれない（「プラグインホストの UDP 音声ストリーム」
+参照）。エージェントの WebSocket 登録・カタログ公開・ハートビートと切断時の
+後始末は NET-009 で確定済みであり、下表には含まれない（「エージェントの
+WebSocket 登録とカタログ公開」参照）。エージェントのプラグインホスト起動・監視・ローカル
 IPC 中継とハング時のタイムアウト強制終了は NET-010 で確定済みであり、下表には
-含まれない（「実行ノードのワーカー起動・監視とローカル IPC 中継」参照）。
-中央ノードの WebSocket サーバ・ノード登録・死活監視・ノード送信は NET-011 で
-確定済みであり、下表には含まれない（「中央ノードの WebSocket サーバとノード登録」参照）。
-中央ノードのセッション・インスタンス管理と実行ノードへの中継は NET-012 で
-確定済みであり、下表には含まれない（「中央ノードのセッションとインスタンス管理」参照）。
-中央ノードの接続・ストリーム管理、ストリーム ID 割り当て、両端の
+含まれない（「エージェントのプラグインホスト起動・監視とローカル IPC 中継」参照）。
+デーモンの WebSocket サーバ・ノード登録・死活監視・ノード送信は NET-011 で
+確定済みであり、下表には含まれない（「デーモンの WebSocket サーバとノード登録」参照）。
+デーモンのセッション・インスタンス管理とエージェントへの中継は NET-012 で
+確定済みであり、下表には含まれない（「デーモンのセッションとインスタンス管理」参照）。
+デーモンの接続・ストリーム管理、ストリーム ID 割り当て、両端の
 `stream.open` / `stream.start` / `stream.close` 制御とロールバックは NET-013 で
-確定済みであり、下表には含まれない（「中央ノードの接続とストリーム管理」参照）。
-クライアント CLI の制御シーケンス、設定フラグ、エラー終了・クリーンアップ、
+確定済みであり、下表には含まれない（「デーモンの接続とストリーム管理」参照）。
+コントロールクライアント CLI の制御シーケンス、設定フラグ、エラー終了・クリーンアップ、
 接続/ストリーム要求ハンドラは NET-014 で確定済みであり、下表には含まれない
-（「クライアント CLI の制御シーケンス」参照）。クライアントの固定疑似入力、
+（「コントロールクライアント CLI の制御シーケンス」参照）。コントロールクライアントの固定疑似入力、
 UDP 音声送受信、受信検証、疑似出力取得、停止時のソケット・goroutine 解放は
-NET-015 で確定済みであり、下表には含まれない（「クライアントの疑似入出力と
+NET-015 で確定済みであり、下表には含まれない（「コントロールクライアントの疑似入出力と
 UDP 音声送受信」参照）。PoC loopback 結合テストのプロセスハーネス・検証項目と
-クライアントの疑似出力ファイル出力は NET-016 で確定済みであり、下表には
+コントロールクライアントの疑似出力ファイル出力は NET-016 で確定済みであり、下表には
 含まれない（「PoC loopback 結合テスト」参照）。異常系・終了処理の結合テスト
-（ロード失敗、ワーカークラッシュ、不正制御、制御タイムアウト、ハング時の
+（ロード失敗、プラグインホストクラッシュ、不正制御、制御タイムアウト、ハング時の
 強制終了、残留確認）と PoC で UDP パケット損失・順序入れ替えを扱わない判断は
 NET-017 で確定済みであり、下表には含まれない（「異常系・終了処理の結合テスト」
 参照）。PoC 実行手順・既知の制限・任意の LAN 手動確認手順と結果記録方法は
@@ -1684,18 +1684,18 @@ NET-018 で確定済みであり、下表には含まれない（「PoC 実行�
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
 | UDP パケットの損失・順序入れ替え時の扱い（破棄・無音補完・エラーなど） | plugwith 開発者 | データプレーン実装前 | loopback 以外での挙動が未定義になる |
-| UDP ソケットの所有方式（ワーカーごと / ノード共有 / ストリームごと） | plugwith 開発者 | 複数ストリーム・複数インスタンス実装前 | エンドポイントの交換方法とファイアウォール要件が決まらない |
+| UDP ソケットの所有方式（プラグインホストごと / ノード共有 / ストリームごと） | plugwith 開発者 | 複数ストリーム・複数インスタンス実装前 | エンドポイントの交換方法とファイアウォール要件が決まらない |
 | 制御プレーンの state 転送方式（JSON base64 / binary frame chunk） | plugwith 開発者 | state 機能実装前 | 大きな state の上限と転送手順が決まらない |
-| Wine prefix の選択方法とアーキテクチャ対応 | plugwith 開発者 | Wine フェーズ実装前 | Windows 版ワーカーをどの環境へ配置するか決まらない |
-| Wine ワーカーの粒度と IPC 共有（prefix 単位 / インスタンス単位、`shared-process` / `shared-ipc-domain`） | plugwith 開発者 | Wine / IPC 共有フェーズ実装前 | プラグイン間 IPC が必要な Windows プラグインを扱えない |
+| Wine prefix の選択方法とアーキテクチャ対応 | plugwith 開発者 | Wine フェーズ実装前 | Windows 版プラグインホストをどの環境へ配置するか決まらない |
+| Wine プラグインホストの粒度と IPC 共有（prefix 単位 / インスタンス単位、`shared-process` / `shared-ipc-domain`） | plugwith 開発者 | Wine / IPC 共有フェーズ実装前 | プラグイン間 IPC が必要な Windows プラグインを扱えない |
 | IPC 共有グループの構成（セッション内同一ノード限定、ポリシー決定元、グループ内音声エッジ） | plugwith 開発者 | IPC 共有グループ実装前 | IPC 共有の対象と配置制約が実装者ごとにぶれる |
-| Windows / macOS ワーカーのビルド方式とプラットフォーム別ローダ・バンドル対応 | plugwith 開発者 | ネイティブ Windows / macOS フェーズ実装前 | クロスプラットフォームのワーカーをビルド・ロードできない |
-| 複数中央ノードの構成（静的メッシュ、入口中央ノード、セッション・インスタンスの所有権） | plugwith 開発者 | 複数中央ノードフェーズ実装前 | クロス中央ノードのカタログ統合・セッション・ストリーム配布が決まらない |
-| クロスプラットフォームの UDP 到達性（直接 UDP のみ / 中継 / サイト間 VPN 前提） | plugwith 開発者 | クロスプラットフォームセッション実装前 | UDP 到達不能時の扱いと中央ノードの役割が決まらない |
+| Windows / macOS プラグインホストのビルド方式とプラットフォーム別ローダ・バンドル対応 | plugwith 開発者 | ネイティブ Windows / macOS フェーズ実装前 | クロスプラットフォームのプラグインホストをビルド・ロードできない |
+| 複数デーモンの構成（静的メッシュ、入口デーモン、セッション・インスタンスの所有権） | plugwith 開発者 | 複数デーモンフェーズ実装前 | クロスデーモンのカタログ統合・セッション・ストリーム配布が決まらない |
+| クロスプラットフォームの UDP 到達性（直接 UDP のみ / 中継 / サイト間 VPN 前提） | plugwith 開発者 | クロスプラットフォームセッション実装前 | UDP 到達不能時の扱いとデーモンの役割が決まらない |
 | クロックドリフト・ジッタ対策（フレーム挿入・間引き / 適応リサンプラ / 割り切り） | plugwith 開発者 | 長期セッション・LAN 品質フェーズ前 | 長時間動作時の音質・安定性の基準が決まらない |
-| 中央ノードの永続化と障害復旧（メモリのみ + fail-closed / 永続化 + 再接続復元） | plugwith 開発者 | 運用検討・PoC 後設計まで | 中央ノード再起動時のセッション消失と復旧手順が決まらない |
-| クライアント CLI の PoC 後 v1 スコープ（単一プラグイン + JACK ブリッジ / セッションファイルでグラフ全体を記述） | plugwith 開発者 | PoC 後のクライアント v1 実装前 | クライアント CLI のコマンド体系とグラフ記述方法が決まらない |
-| リモート GUI の扱い（制御メッセージ転送 / 実行ノードの画面転送 / 対象外） | plugwith 開発者 | 必要になった時点 | GUI 転送の設計が決まらない。音声経路と独立のため PoC には影響しない |
+| デーモンの永続化と障害復旧（メモリのみ + fail-closed / 永続化 + 再接続復元） | plugwith 開発者 | 運用検討・PoC 後設計まで | デーモン再起動時のセッション消失と復旧手順が決まらない |
+| コントロールクライアント CLI の PoC 後 v1 スコープ（単一プラグイン + JACK ブリッジ / セッションファイルでグラフ全体を記述） | plugwith 開発者 | PoC 後のコントロールクライアント v1 実装前 | コントロールクライアント CLI のコマンド体系とグラフ記述方法が決まらない |
+| リモート GUI の扱い（制御メッセージ転送 / エージェントの画面転送 / 対象外） | plugwith 開発者 | 必要になった時点 | GUI 転送の設計が決まらない。音声経路と独立のため PoC には影響しない |
 | PoC 以降の各フェーズの受け入れ条件 | plugwith 開発者 | 各フェーズ着手前 | 各フェーズの完了判定ができない |
 
 未確定事項の決定者はすべて plugwith 開発者（または実装担当者）とする。

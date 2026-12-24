@@ -18,36 +18,36 @@ const (
 	// DefaultControlPath is the control-plane WebSocket endpoint path.
 	DefaultControlPath = "/v1/control"
 
-	// DefaultCentralListenAddr is the default central-node WebSocket listen
+	// DefaultDaemonListenAddr is the default daemon WebSocket listen
 	// address.
-	DefaultCentralListenAddr = "127.0.0.1:7070"
+	DefaultDaemonListenAddr = "127.0.0.1:7070"
 
-	// DefaultCentralURL is the default control-plane endpoint used by the
-	// execution node supervisor and the client.
-	DefaultCentralURL = "ws://" + DefaultCentralListenAddr + DefaultControlPath
+	// DefaultDaemonURL is the default control-plane endpoint used by the
+	// agent and the control client.
+	DefaultDaemonURL = "ws://" + DefaultDaemonListenAddr + DefaultControlPath
 
-	// DefaultExecNodeID is the default execution-node supervisor node ID.
-	DefaultExecNodeID = "exec-1"
+	// DefaultAgentNodeID is the default agent node ID.
+	DefaultAgentNodeID = "agent-1"
 
-	// DefaultClientNodeID is the default client node ID.
-	DefaultClientNodeID = "client-1"
+	// DefaultCtlNodeID is the default control client node ID.
+	DefaultCtlNodeID = "ctl-1"
 
-	// DefaultWorkerPath is the default worker executable name or path.
-	DefaultWorkerPath = "plugwith-net-worker"
+	// DefaultPluginHostPath is the default plugin host executable name or path.
+	DefaultPluginHostPath = "pwnet-plugin-host"
 
-	// DefaultUDPHost is the default bind host for worker and client UDP
+	// DefaultUDPHost is the default bind host for plugin host and control client UDP
 	// sockets.
 	DefaultUDPHost = "127.0.0.1"
 
-	// DefaultWorkerUDPPortMin and DefaultWorkerUDPPortMax are the default
-	// UDP port range allocated to worker processes.
-	DefaultWorkerUDPPortMin = 20000
-	DefaultWorkerUDPPortMax = 20099
+	// DefaultPluginHostUDPPortMin and DefaultPluginHostUDPPortMax are the default
+	// UDP port range allocated to plugin host processes.
+	DefaultPluginHostUDPPortMin = 20000
+	DefaultPluginHostUDPPortMax = 20099
 
-	// DefaultClientUDPPortMin and DefaultClientUDPPortMax are the default
-	// UDP port range used by the client.
-	DefaultClientUDPPortMin = 20100
-	DefaultClientUDPPortMax = 20199
+	// DefaultCtlUDPPortMin and DefaultCtlUDPPortMax are the default
+	// UDP port range used by the control client.
+	DefaultCtlUDPPortMin = 20100
+	DefaultCtlUDPPortMax = 20199
 
 	// DefaultSampleRate is the default fixed PoC stream sample rate.
 	DefaultSampleRate = audio.SampleRate
@@ -109,35 +109,35 @@ type UDPConfig struct {
 	PortMax  uint16
 }
 
-// CentralConfig configures the central node process.
-type CentralConfig struct {
+// DaemonConfig configures the daemon process.
+type DaemonConfig struct {
 	ListenAddr string
 	Audio      AudioConfig
 }
 
-// ExecConfig configures the execution-node supervisor process.
-type ExecConfig struct {
-	CentralURL  string
-	NodeID      string
-	WorkerPath  string
-	PluginPaths []string
-	UDP         UDPConfig
-	Audio       AudioConfig
+// AgentConfig configures the agent process.
+type AgentConfig struct {
+	DaemonURL      string
+	NodeID         string
+	PluginHostPath string
+	PluginPaths    []string
+	UDP            UDPConfig
+	Audio          AudioConfig
 }
 
-// WorkerConfig configures a worker process.
-type WorkerConfig struct {
+// PluginHostConfig configures a plugin host process.
+type PluginHostConfig struct {
 	PluginPath    string
 	UDP           UDPConfig
 	Audio         AudioConfig
 	MaxFrameBytes int
 }
 
-// ClientConfig configures the client process. The control-selection fields
+// CtlConfig configures the control client process. The control-selection fields
 // (PluginPath, PluginID, TargetNodeID, Duration) are optional in the base
-// configuration and are consumed by the NET-014 client control sequence.
-type ClientConfig struct {
-	CentralURL   string
+// configuration and are consumed by the NET-014 control client control sequence.
+type CtlConfig struct {
+	DaemonURL    string
 	NodeID       string
 	UDP          UDPConfig
 	Audio        AudioConfig
@@ -145,7 +145,7 @@ type ClientConfig struct {
 	PluginID     string
 	TargetNodeID string
 	Duration     time.Duration
-	// OutputPath, when non-empty, is the file to write the final client
+	// OutputPath, when non-empty, is the file to write the final control client
 	// pseudo output JSON snapshot to.
 	OutputPath string
 }
@@ -160,63 +160,63 @@ func DefaultAudioConfig() AudioConfig {
 	}
 }
 
-// DefaultWorkerUDPConfig returns the default UDP bind configuration for
-// worker processes.
-func DefaultWorkerUDPConfig() UDPConfig {
+// DefaultPluginHostUDPConfig returns the default UDP bind configuration for
+// plugin host processes.
+func DefaultPluginHostUDPConfig() UDPConfig {
 	return UDPConfig{
 		BindHost: DefaultUDPHost,
-		PortMin:  DefaultWorkerUDPPortMin,
-		PortMax:  DefaultWorkerUDPPortMax,
+		PortMin:  DefaultPluginHostUDPPortMin,
+		PortMax:  DefaultPluginHostUDPPortMax,
 	}
 }
 
-// DefaultClientUDPConfig returns the default UDP bind configuration for the
-// client process.
-func DefaultClientUDPConfig() UDPConfig {
+// DefaultCtlUDPConfig returns the default UDP bind configuration for the
+// control client process.
+func DefaultCtlUDPConfig() UDPConfig {
 	return UDPConfig{
 		BindHost: DefaultUDPHost,
-		PortMin:  DefaultClientUDPPortMin,
-		PortMax:  DefaultClientUDPPortMax,
+		PortMin:  DefaultCtlUDPPortMin,
+		PortMax:  DefaultCtlUDPPortMax,
 	}
 }
 
-// DefaultCentralConfig returns the central node defaults.
-func DefaultCentralConfig() CentralConfig {
-	return CentralConfig{
-		ListenAddr: DefaultCentralListenAddr,
+// DefaultDaemonConfig returns the daemon defaults.
+func DefaultDaemonConfig() DaemonConfig {
+	return DaemonConfig{
+		ListenAddr: DefaultDaemonListenAddr,
 		Audio:      DefaultAudioConfig(),
 	}
 }
 
-// DefaultExecConfig returns the execution-node supervisor defaults. The
+// DefaultAgentConfig returns the agent defaults. The
 // plugin allowlist is empty and must be supplied with at least one -plugin
 // flag before the configuration is valid.
-func DefaultExecConfig() ExecConfig {
-	return ExecConfig{
-		CentralURL: DefaultCentralURL,
-		NodeID:     DefaultExecNodeID,
-		WorkerPath: DefaultWorkerPath,
-		UDP:        DefaultWorkerUDPConfig(),
-		Audio:      DefaultAudioConfig(),
+func DefaultAgentConfig() AgentConfig {
+	return AgentConfig{
+		DaemonURL:      DefaultDaemonURL,
+		NodeID:         DefaultAgentNodeID,
+		PluginHostPath: DefaultPluginHostPath,
+		UDP:            DefaultPluginHostUDPConfig(),
+		Audio:          DefaultAudioConfig(),
 	}
 }
 
-// DefaultWorkerConfig returns the worker defaults. PluginPath is empty and
+// DefaultPluginHostConfig returns the plugin host defaults. PluginPath is empty and
 // must be supplied before the configuration is valid.
-func DefaultWorkerConfig() WorkerConfig {
-	return WorkerConfig{
-		UDP:   DefaultWorkerUDPConfig(),
+func DefaultPluginHostConfig() PluginHostConfig {
+	return PluginHostConfig{
+		UDP:   DefaultPluginHostUDPConfig(),
 		Audio: DefaultAudioConfig(),
 	}
 }
 
-// DefaultClientConfig returns the client defaults.
-func DefaultClientConfig() ClientConfig {
-	return ClientConfig{
-		CentralURL: DefaultCentralURL,
-		NodeID:     DefaultClientNodeID,
-		UDP:        DefaultClientUDPConfig(),
-		Audio:      DefaultAudioConfig(),
+// DefaultCtlConfig returns the control client defaults.
+func DefaultCtlConfig() CtlConfig {
+	return CtlConfig{
+		DaemonURL: DefaultDaemonURL,
+		NodeID:    DefaultCtlNodeID,
+		UDP:       DefaultCtlUDPConfig(),
+		Audio:     DefaultAudioConfig(),
 	}
 }
 
@@ -266,8 +266,8 @@ func (u UDPConfig) Validate() error {
 	return nil
 }
 
-// Validate checks the central-node configuration.
-func (c CentralConfig) Validate() error {
+// Validate checks the daemon configuration.
+func (c DaemonConfig) Validate() error {
 	if err := validateListenAddr(c.ListenAddr); err != nil {
 		return err
 	}
@@ -277,15 +277,15 @@ func (c CentralConfig) Validate() error {
 	return nil
 }
 
-// Validate checks the execution-node supervisor configuration.
-func (e ExecConfig) Validate() error {
-	if err := validateControlURL(e.CentralURL); err != nil {
+// Validate checks the agent configuration.
+func (e AgentConfig) Validate() error {
+	if err := validateControlURL(e.DaemonURL); err != nil {
 		return err
 	}
 	if err := validateRequiredID("node-id", e.NodeID); err != nil {
 		return err
 	}
-	if err := validateRequiredPath("worker", e.WorkerPath); err != nil {
+	if err := validateRequiredPath("plugin host", e.PluginHostPath); err != nil {
 		return err
 	}
 	if len(e.PluginPaths) == 0 {
@@ -305,8 +305,8 @@ func (e ExecConfig) Validate() error {
 	return nil
 }
 
-// Validate checks the worker configuration.
-func (w WorkerConfig) Validate() error {
+// Validate checks the plugin host configuration.
+func (w PluginHostConfig) Validate() error {
 	if err := validateRequiredPath("plugin", w.PluginPath); err != nil {
 		return err
 	}
@@ -322,9 +322,9 @@ func (w WorkerConfig) Validate() error {
 	return nil
 }
 
-// Validate checks the client configuration.
-func (c ClientConfig) Validate() error {
-	if err := validateControlURL(c.CentralURL); err != nil {
+// Validate checks the control client configuration.
+func (c CtlConfig) Validate() error {
+	if err := validateControlURL(c.DaemonURL); err != nil {
 		return err
 	}
 	if err := validateRequiredID("node-id", c.NodeID); err != nil {
@@ -408,44 +408,44 @@ func validateListenAddr(addr string) error {
 
 func validateControlURL(raw string) error {
 	if strings.TrimSpace(raw) == "" {
-		return fmt.Errorf("%w: central URL is required", ErrMissingField)
+		return fmt.Errorf("%w: daemon URL is required", ErrMissingField)
 	}
 	if raw != strings.TrimSpace(raw) {
-		return fmt.Errorf("%w: central URL %q contains leading or trailing whitespace", ErrInvalidAddress, raw)
+		return fmt.Errorf("%w: daemon URL %q contains leading or trailing whitespace", ErrInvalidAddress, raw)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("%w: central URL %q: %v", ErrInvalidAddress, raw, err)
+		return fmt.Errorf("%w: daemon URL %q: %v", ErrInvalidAddress, raw, err)
 	}
 	if u.Scheme != "ws" && u.Scheme != "wss" {
-		return fmt.Errorf("%w: central URL %q must use ws or wss", ErrInvalidAddress, raw)
+		return fmt.Errorf("%w: daemon URL %q must use ws or wss", ErrInvalidAddress, raw)
 	}
 	if u.User != nil {
-		return fmt.Errorf("%w: central URL %q must not contain user info", ErrInvalidAddress, raw)
+		return fmt.Errorf("%w: daemon URL %q must not contain user info", ErrInvalidAddress, raw)
 	}
 	if u.Host == "" {
-		return fmt.Errorf("%w: central URL %q requires a host and port", ErrInvalidAddress, raw)
+		return fmt.Errorf("%w: daemon URL %q requires a host and port", ErrInvalidAddress, raw)
 	}
 	if u.Path != DefaultControlPath {
-		return fmt.Errorf("%w: central URL %q must use path %s", ErrInvalidAddress, raw, DefaultControlPath)
+		return fmt.Errorf("%w: daemon URL %q must use path %s", ErrInvalidAddress, raw, DefaultControlPath)
 	}
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return fmt.Errorf("%w: central URL %q must not contain a query or fragment", ErrInvalidAddress, raw)
+		return fmt.Errorf("%w: daemon URL %q must not contain a query or fragment", ErrInvalidAddress, raw)
 	}
 	host := u.Hostname()
 	if host == "" {
-		return fmt.Errorf("%w: central URL %q requires a host", ErrInvalidAddress, raw)
+		return fmt.Errorf("%w: daemon URL %q requires a host", ErrInvalidAddress, raw)
 	}
 	portText := u.Port()
 	if portText == "" {
-		return fmt.Errorf("%w: central URL %q requires an explicit port", ErrInvalidAddress, raw)
+		return fmt.Errorf("%w: daemon URL %q requires an explicit port", ErrInvalidAddress, raw)
 	}
 	port, err := parsePort(portText)
 	if err != nil {
-		return fmt.Errorf("%w: central URL %q: %v", ErrInvalidAddress, raw, err)
+		return fmt.Errorf("%w: daemon URL %q: %v", ErrInvalidAddress, raw, err)
 	}
 	if _, err := net.ResolveTCPAddr("tcp", net.JoinHostPort(host, strconv.Itoa(int(port)))); err != nil {
-		return fmt.Errorf("%w: central URL %q is not resolvable: %v", ErrInvalidAddress, raw, err)
+		return fmt.Errorf("%w: daemon URL %q is not resolvable: %v", ErrInvalidAddress, raw, err)
 	}
 	return nil
 }

@@ -1,5 +1,5 @@
 // Package audio defines the UDP audio packet format and codec shared by the
-// network client and worker processes.
+// control client and plugin host processes.
 package audio
 
 import (

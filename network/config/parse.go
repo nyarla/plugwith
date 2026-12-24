@@ -127,135 +127,135 @@ func checkPositionalArgs(fs *flag.FlagSet) error {
 	return fmt.Errorf("%w: %s", ErrUnexpectedArgs, strings.Join(fs.Args(), " "))
 }
 
-// ParseCentral parses central-node command-line flags and validates the
+// ParseDaemon parses daemon command-line flags and validates the
 // resulting configuration. Help requests return flag.ErrHelp.
-func ParseCentral(args []string, output io.Writer) (CentralConfig, error) {
-	cfg := DefaultCentralConfig()
-	fs := newFlagSet("plugwith-net-central", output)
+func ParseDaemon(args []string, output io.Writer) (DaemonConfig, error) {
+	cfg := DefaultDaemonConfig()
+	fs := newFlagSet("pwnet-daemon", output)
 	fs.StringVar(&cfg.ListenAddr, "listen", cfg.ListenAddr, "WebSocket listen address (host:port)")
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
-		return CentralConfig{}, err
+		return DaemonConfig{}, err
 	}
 	if err := checkPositionalArgs(fs); err != nil {
-		return CentralConfig{}, err
+		return DaemonConfig{}, err
 	}
 	audioCfg, err := audio.config()
 	if err != nil {
-		return CentralConfig{}, err
+		return DaemonConfig{}, err
 	}
 	cfg.Audio = audioCfg
 	if err := cfg.Validate(); err != nil {
-		return CentralConfig{}, err
+		return DaemonConfig{}, err
 	}
 	return cfg, nil
 }
 
-// ParseExec parses execution-node supervisor command-line flags and validates
+// ParseAgent parses agent command-line flags and validates
 // the resulting configuration. Help requests return flag.ErrHelp.
-func ParseExec(args []string, output io.Writer) (ExecConfig, error) {
-	cfg := DefaultExecConfig()
-	fs := newFlagSet("plugwith-net-exec", output)
-	fs.StringVar(&cfg.CentralURL, "central-url", cfg.CentralURL, "central node WebSocket URL")
-	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "execution node ID")
-	fs.StringVar(&cfg.WorkerPath, "worker", cfg.WorkerPath, "worker executable path")
+func ParseAgent(args []string, output io.Writer) (AgentConfig, error) {
+	cfg := DefaultAgentConfig()
+	fs := newFlagSet("pwnet-agent", output)
+	fs.StringVar(&cfg.DaemonURL, "daemon-url", cfg.DaemonURL, "daemon WebSocket URL")
+	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "agent node ID")
+	fs.StringVar(&cfg.PluginHostPath, "plugin-host", cfg.PluginHostPath, "plugin host executable path")
 	var plugins stringListFlag
 	fs.Var(&plugins, "plugin", "allowed plugin path (repeatable)")
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
-		return ExecConfig{}, err
+		return AgentConfig{}, err
 	}
 	if err := checkPositionalArgs(fs); err != nil {
-		return ExecConfig{}, err
+		return AgentConfig{}, err
 	}
 	if len(plugins) > 0 {
 		cfg.PluginPaths = []string(plugins)
 	}
 	udpCfg, err := udp.config()
 	if err != nil {
-		return ExecConfig{}, err
+		return AgentConfig{}, err
 	}
 	audioCfg, err := audio.config()
 	if err != nil {
-		return ExecConfig{}, err
+		return AgentConfig{}, err
 	}
 	cfg.UDP = udpCfg
 	cfg.Audio = audioCfg
 	if err := cfg.Validate(); err != nil {
-		return ExecConfig{}, err
+		return AgentConfig{}, err
 	}
 	return cfg, nil
 }
 
-// ParseWorker parses worker command-line flags and validates the resulting
+// ParsePluginHost parses plugin host command-line flags and validates the resulting
 // configuration. Help requests return flag.ErrHelp.
-func ParseWorker(args []string, output io.Writer) (WorkerConfig, error) {
-	cfg := DefaultWorkerConfig()
-	fs := newFlagSet("plugwith-net-worker", output)
+func ParsePluginHost(args []string, output io.Writer) (PluginHostConfig, error) {
+	cfg := DefaultPluginHostConfig()
+	fs := newFlagSet("pwnet-plugin-host", output)
 	fs.StringVar(&cfg.PluginPath, "plugin", cfg.PluginPath, "plugin path to load")
 	var maxFrameBytes uint64
 	fs.Uint64Var(&maxFrameBytes, "max-frame-bytes", 0, "maximum local IPC frame bytes (0 uses the default)")
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
-		return WorkerConfig{}, err
+		return PluginHostConfig{}, err
 	}
 	if err := checkPositionalArgs(fs); err != nil {
-		return WorkerConfig{}, err
+		return PluginHostConfig{}, err
 	}
 	if maxFrameBytes > uint64(maxInt()) {
-		return WorkerConfig{}, fmt.Errorf("%w: max-frame-bytes %d exceeds %d", ErrInvalidConfig, maxFrameBytes, maxInt())
+		return PluginHostConfig{}, fmt.Errorf("%w: max-frame-bytes %d exceeds %d", ErrInvalidConfig, maxFrameBytes, maxInt())
 	}
 	cfg.MaxFrameBytes = int(maxFrameBytes)
 	udpCfg, err := udp.config()
 	if err != nil {
-		return WorkerConfig{}, err
+		return PluginHostConfig{}, err
 	}
 	audioCfg, err := audio.config()
 	if err != nil {
-		return WorkerConfig{}, err
+		return PluginHostConfig{}, err
 	}
 	cfg.UDP = udpCfg
 	cfg.Audio = audioCfg
 	if err := cfg.Validate(); err != nil {
-		return WorkerConfig{}, err
+		return PluginHostConfig{}, err
 	}
 	return cfg, nil
 }
 
-// ParseClient parses client command-line flags and validates the resulting
+// ParseCtl parses control client command-line flags and validates the resulting
 // configuration. Help requests return flag.ErrHelp.
-func ParseClient(args []string, output io.Writer) (ClientConfig, error) {
-	cfg := DefaultClientConfig()
-	fs := newFlagSet("plugwith-net-client", output)
-	fs.StringVar(&cfg.CentralURL, "central-url", cfg.CentralURL, "central node WebSocket URL")
-	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "client node ID")
+func ParseCtl(args []string, output io.Writer) (CtlConfig, error) {
+	cfg := DefaultCtlConfig()
+	fs := newFlagSet("pwnetctl", output)
+	fs.StringVar(&cfg.DaemonURL, "daemon-url", cfg.DaemonURL, "daemon WebSocket URL")
+	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "control client node ID")
 	fs.StringVar(&cfg.PluginPath, "plugin", cfg.PluginPath, "plugin path to select for instance.create")
 	fs.StringVar(&cfg.PluginID, "plugin-id", cfg.PluginID, "plugin ID to select for instance.create")
-	fs.StringVar(&cfg.TargetNodeID, "target-node-id", cfg.TargetNodeID, "target execution node ID or name")
+	fs.StringVar(&cfg.TargetNodeID, "target-node-id", cfg.TargetNodeID, "target agent node ID or name")
 	fs.DurationVar(&cfg.Duration, "duration", cfg.Duration, "time to keep the stream running before stopping")
 	fs.StringVar(&cfg.OutputPath, "output", cfg.OutputPath, "path to write the final pseudo output JSON snapshot")
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
-		return ClientConfig{}, err
+		return CtlConfig{}, err
 	}
 	if err := checkPositionalArgs(fs); err != nil {
-		return ClientConfig{}, err
+		return CtlConfig{}, err
 	}
 	udpCfg, err := udp.config()
 	if err != nil {
-		return ClientConfig{}, err
+		return CtlConfig{}, err
 	}
 	audioCfg, err := audio.config()
 	if err != nil {
-		return ClientConfig{}, err
+		return CtlConfig{}, err
 	}
 	cfg.UDP = udpCfg
 	cfg.Audio = audioCfg
 	if err := cfg.Validate(); err != nil {
-		return ClientConfig{}, err
+		return CtlConfig{}, err
 	}
 	return cfg, nil
 }

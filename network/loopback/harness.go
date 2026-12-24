@@ -26,13 +26,13 @@ var ErrTimeout = errors.New("loopback: timeout")
 
 // Binaries holds the built paths of the four PoC process executables.
 type Binaries struct {
-	Central string
-	Exec    string
-	Worker  string
-	Client  string
+	Daemon     string
+	Agent      string
+	PluginHost string
+	Ctl        string
 }
 
-// BuildBinaries builds the central-node, execution-node, worker, and client
+// BuildBinaries builds the daemon, agent, plugin-host, and control-client
 // executables into dir.
 func BuildBinaries(dir string) (Binaries, error) {
 	if strings.TrimSpace(dir) == "" {
@@ -53,10 +53,10 @@ func BuildBinaries(dir string) (Binaries, error) {
 		path string
 		pkg  string
 	}{
-		{path: "plugwith-net-central", pkg: "./cmd/plugwith-net-central"},
-		{path: "plugwith-net-exec", pkg: "./cmd/plugwith-net-exec"},
-		{path: "plugwith-net-worker", pkg: "./cmd/plugwith-net-worker"},
-		{path: "plugwith-net-client", pkg: "./cmd/plugwith-net-client"},
+		{path: "pwnet-daemon", pkg: "./cmd/pwnet-daemon"},
+		{path: "pwnet-agent", pkg: "./cmd/pwnet-agent"},
+		{path: "pwnet-plugin-host", pkg: "./cmd/pwnet-plugin-host"},
+		{path: "pwnetctl", pkg: "./cmd/pwnetctl"},
 	}
 	built := make([]string, len(targets))
 	for index, target := range targets {
@@ -69,10 +69,10 @@ func BuildBinaries(dir string) (Binaries, error) {
 		built[index] = out
 	}
 	return Binaries{
-		Central: built[0],
-		Exec:    built[1],
-		Worker:  built[2],
-		Client:  built[3],
+		Daemon:     built[0],
+		Agent:      built[1],
+		PluginHost: built[2],
+		Ctl:        built[3],
 	}, nil
 }
 
@@ -105,10 +105,10 @@ func isModuleRoot(dir string) bool {
 		return false
 	}
 	for _, pkg := range []string{
-		"cmd/plugwith-net-central",
-		"cmd/plugwith-net-exec",
-		"cmd/plugwith-net-worker",
-		"cmd/plugwith-net-client",
+		"cmd/pwnet-daemon",
+		"cmd/pwnet-agent",
+		"cmd/pwnet-plugin-host",
+		"cmd/pwnetctl",
 	} {
 		if info, err := os.Stat(filepath.Join(dir, pkg)); err != nil || !info.IsDir() {
 			return false

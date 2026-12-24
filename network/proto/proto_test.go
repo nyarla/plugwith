@@ -70,8 +70,8 @@ func assertProtoError(t *testing.T, err error, code ErrorCode) *Error {
 func TestRoundTripAllMessages(t *testing.T) {
 	sessionID := "s-1"
 	hello := mustRequest(t, "req-hello", TypeHello, "", &Hello{
-		Role:         RoleExec,
-		Name:         "exec-1",
+		Role:         RoleAgent,
+		Name:         "agent-1",
 		Capabilities: []string{"clap"},
 		UDPEndpoint:  &UDPEndpoint{Host: "127.0.0.1", Port: 19000},
 		Catalog: []CatalogEntry{{
@@ -108,7 +108,7 @@ func TestRoundTripAllMessages(t *testing.T) {
 		InstanceID: "inst-1",
 	})
 	connectionCreate := mustRequest(t, "req-connection-create", TypeConnectionCreate, sessionID, &ConnectionCreate{
-		Source:          EndpointRef{NodeID: "client-1", Port: "audio_out"},
+		Source:          EndpointRef{NodeID: "ctl-1", Port: "audio_out"},
 		Destination:     EndpointRef{InstanceID: "inst-1", Port: "audio_in"},
 		Channels:        2,
 		SampleRate:      48000,
@@ -142,7 +142,7 @@ func TestRoundTripAllMessages(t *testing.T) {
 		{name: "hello", msg: hello},
 		{name: "welcome", msg: mustSuccess(t, hello, "res-hello", &Welcome{
 			NodeID:       "node-1",
-			CentralID:    "central-1",
+			DaemonID:     "daemon-1",
 			Capabilities: []string{"clap"},
 		})},
 		{name: "heartbeat", msg: heartbeat},
@@ -207,7 +207,7 @@ func TestRoundTripAllMessages(t *testing.T) {
 		{name: "event.instance_lost", msg: mustEvent(t, "evt-instance", TypeEventInstanceLost, sessionID, &EventInstanceLost{
 			InstanceID: "inst-1",
 			Code:       ErrorCodePluginLoadFailed,
-			Message:    "worker exited",
+			Message:    "plugin host exited",
 		})},
 		{name: "event.stream_state", msg: mustEvent(t, "evt-stream", TypeEventStreamState, sessionID, &EventStreamState{
 			StreamID:        42,
@@ -425,20 +425,20 @@ func TestDecodeInvalidJSON(t *testing.T) {
 		"null",
 		`"text"`,
 		"1",
-		`{"v":1,"type":"hello","id":"1","payload":{"role":"client"}} {}`,
-		`{"v":"1","type":"hello","id":"1","payload":{"role":"client"}}`,
-		`{"v":1,"type":123,"id":"1","payload":{"role":"client"}}`,
-		`{"v":1,"type":"hello","id":123,"payload":{"role":"client"}}`,
-		`{"v":1,"type":"hello","id":"1","payload":{"role":"client"},"ok":"yes"}`,
-		`{"v":1,"type":"hello","id":"1","payload":{"role":"client"},"error":"oops"}`,
+		`{"v":1,"type":"hello","id":"1","payload":{"role":"ctl"}} {}`,
+		`{"v":"1","type":"hello","id":"1","payload":{"role":"ctl"}}`,
+		`{"v":1,"type":123,"id":"1","payload":{"role":"ctl"}}`,
+		`{"v":1,"type":"hello","id":123,"payload":{"role":"ctl"}}`,
+		`{"v":1,"type":"hello","id":"1","payload":{"role":"ctl"},"ok":"yes"}`,
+		`{"v":1,"type":"hello","id":"1","payload":{"role":"ctl"},"error":"oops"}`,
 		`{"v":1,"type":"hello","id":"1","payload":[]}`,
 		`{"v":1,"type":"hello","id":"1","payload":null}`,
 		`{"v":1,"type":"session.create","id":"1","payload":{"sampleRate":48000},"ok":true,"replyTo":"r","result":[]}`,
 		`{"v":1,"type":"session.create","id":"1","payload":{"sampleRate":48000},"ok":true,"replyTo":"r","result":null}`,
-		`{"v":1,"type":"hello","id":"1","payload":{"role":"client"},"ok":null}`,
-		`{"v":1,"type":"hello","id":"1","payload":{"role":"client"},"replyTo":null}`,
-		`{"v":1,"type":"hello","id":"1","payload":{"role":"client"},"error":null}`,
-		`{"v":1,"type":"hello","id":"1","payload":"client"}`,
+		`{"v":1,"type":"hello","id":"1","payload":{"role":"ctl"},"ok":null}`,
+		`{"v":1,"type":"hello","id":"1","payload":{"role":"ctl"},"replyTo":null}`,
+		`{"v":1,"type":"hello","id":"1","payload":{"role":"ctl"},"error":null}`,
+		`{"v":1,"type":"hello","id":"1","payload":"ctl"}`,
 	}
 	for _, input := range cases {
 		t.Run(input, func(t *testing.T) {
@@ -449,12 +449,12 @@ func TestDecodeInvalidJSON(t *testing.T) {
 }
 
 func TestDecodeVersionAndUnknownType(t *testing.T) {
-	_, err := Decode([]byte(`{"type":"hello","id":"1","payload":{"role":"client"}}`))
+	_, err := Decode([]byte(`{"type":"hello","id":"1","payload":{"role":"ctl"}}`))
 	assertProtoError(t, err, ErrorCodeInvalidMessage)
 
 	for _, version := range []string{"0", "2", "-1"} {
 		t.Run("v="+version, func(t *testing.T) {
-			input := `{"v":` + version + `,"type":"hello","id":"1","payload":{"role":"client"}}`
+			input := `{"v":` + version + `,"type":"hello","id":"1","payload":{"role":"ctl"}}`
 			_, err := Decode([]byte(input))
 			assertProtoError(t, err, ErrorCodeUnsupportedVersion)
 		})
@@ -478,12 +478,12 @@ func TestDecodeMissingRequiredFields(t *testing.T) {
 	}{
 		{
 			name:  "missing id",
-			input: `{"v":1,"type":"hello","payload":{"role":"client"}}`,
+			input: `{"v":1,"type":"hello","payload":{"role":"ctl"}}`,
 			want:  ErrorCodeInvalidMessage,
 		},
 		{
 			name:  "blank id",
-			input: `{"v":1,"type":"hello","id":"  ","payload":{"role":"client"}}`,
+			input: `{"v":1,"type":"hello","id":"  ","payload":{"role":"ctl"}}`,
 			want:  ErrorCodeInvalidMessage,
 		},
 		{
@@ -498,32 +498,32 @@ func TestDecodeMissingRequiredFields(t *testing.T) {
 		},
 		{
 			name:  "hello invalid role",
-			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"central"}}`,
+			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"bogus"}}`,
 			want:  ErrorCodeInvalidMessage,
 		},
 		{
 			name:  "hello endpoint missing host",
-			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"client","udpEndpoint":{"port":1234}}}`,
+			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"ctl","udpEndpoint":{"port":1234}}}`,
 			want:  ErrorCodeInvalidMessage,
 		},
 		{
 			name:  "hello endpoint zero port",
-			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"client","udpEndpoint":{"host":"127.0.0.1","port":0}}}`,
+			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"ctl","udpEndpoint":{"host":"127.0.0.1","port":0}}}`,
 			want:  ErrorCodeInvalidMessage,
 		},
 		{
 			name:  "hello endpoint port overflow",
-			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"client","udpEndpoint":{"host":"127.0.0.1","port":70000}}}`,
+			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"ctl","udpEndpoint":{"host":"127.0.0.1","port":70000}}}`,
 			want:  ErrorCodeInvalidMessage,
 		},
 		{
 			name:  "hello endpoint negative port",
-			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"client","udpEndpoint":{"host":"127.0.0.1","port":-1}}}`,
+			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"ctl","udpEndpoint":{"host":"127.0.0.1","port":-1}}}`,
 			want:  ErrorCodeInvalidMessage,
 		},
 		{
 			name:  "hello invalid catalog entry",
-			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"exec","catalog":[{"format":"clap"}]}}`,
+			input: `{"v":1,"type":"hello","id":"1","payload":{"role":"agent","catalog":[{"format":"clap"}]}}`,
 			want:  ErrorCodeInvalidMessage,
 		},
 		{
@@ -593,7 +593,7 @@ func TestDecodeMissingRequiredFields(t *testing.T) {
 		},
 		{
 			name:  "connection.create endpoint without node or instance",
-			input: `{"v":1,"type":"connection.create","id":"1","sessionId":"s-1","payload":{"source":{"port":"out"},"destination":{"nodeId":"client-1"}}}`,
+			input: `{"v":1,"type":"connection.create","id":"1","sessionId":"s-1","payload":{"source":{"port":"out"},"destination":{"nodeId":"ctl-1"}}}`,
 			want:  ErrorCodeInvalidMessage,
 		},
 		{
@@ -801,7 +801,7 @@ func TestDecodeMissingRequiredFields(t *testing.T) {
 }
 
 func TestConstructorsAndTypeMismatch(t *testing.T) {
-	hello, err := NewRequest("req-1", TypeHello, "", &Hello{Role: RoleClient})
+	hello, err := NewRequest("req-1", TypeHello, "", &Hello{Role: RoleCtl})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -838,7 +838,7 @@ func TestConstructorsAndTypeMismatch(t *testing.T) {
 	if ack.Type != TypeHeartbeatAck {
 		t.Fatalf("heartbeat ack type = %q, want %q", ack.Type, TypeHeartbeatAck)
 	}
-	if _, err := NewEvent("evt-1", TypeHello, "", &Hello{Role: RoleClient}); err == nil {
+	if _, err := NewEvent("evt-1", TypeHello, "", &Hello{Role: RoleCtl}); err == nil {
 		t.Fatal("NewEvent accepted non-event type")
 	} else {
 		assertProtoError(t, err, ErrorCodeInvalidMessage)
@@ -932,7 +932,7 @@ func TestUint64BoundaryRoundTrip(t *testing.T) {
 
 func TestNilMessageJSONMethods(t *testing.T) {
 	var msg *Message
-	if err := msg.UnmarshalJSON([]byte(`{"v":1,"type":"hello","id":"1","payload":{"role":"client"}}`)); err == nil {
+	if err := msg.UnmarshalJSON([]byte(`{"v":1,"type":"hello","id":"1","payload":{"role":"ctl"}}`)); err == nil {
 		t.Fatal("nil Message.UnmarshalJSON returned nil")
 	} else {
 		assertProtoError(t, err, ErrorCodeInvalidMessage)
@@ -1035,7 +1035,7 @@ func TestTypeHelpers(t *testing.T) {
 
 func FuzzDecode(f *testing.F) {
 	seeds := []string{
-		`{"v":1,"type":"hello","id":"1","payload":{"role":"client"}}`,
+		`{"v":1,"type":"hello","id":"1","payload":{"role":"ctl"}}`,
 		`{"v":1,"type":"session.create","id":"1","payload":{"sampleRate":48000}}`,
 		`{"v":1,"type":"session.create","id":"2","replyTo":"1","ok":true,"result":{"sessionId":"s-1"}}`,
 		`{"v":1,"type":"session.create","id":"2","replyTo":"1","ok":false,"error":{"code":"timeout","message":"x"}}`,
