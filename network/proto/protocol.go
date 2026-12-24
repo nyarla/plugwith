@@ -201,12 +201,12 @@ func unsupportedMessage(typ MessageType) *Error {
 type NodeRole string
 
 const (
-	RoleClient NodeRole = "client"
-	RoleExec   NodeRole = "exec"
+	RoleCtl   NodeRole = "ctl"
+	RoleAgent NodeRole = "agent"
 )
 
 func (r NodeRole) valid() bool {
-	return r == RoleClient || r == RoleExec
+	return r == RoleCtl || r == RoleAgent
 }
 
 // PluginFormat identifies a plugin format in catalog and instance messages.

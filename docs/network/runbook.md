@@ -5,8 +5,8 @@
 - 最終更新: 2026-12-24
 - 対応項目: `docs/tasks/network.md` NET-018
 
-この文書は、Linux 上で 4 プロセス（中央ノード、実行ノードのスーパーバイザ、
-ワーカー、クライアント）からなる PoC をビルド・実行し、loopback の自動テストと
+この文書は、Linux 上で 4 プロセス（デーモン、エージェント、
+プラグインホスト、コントロールクライアント）からなる PoC をビルド・実行し、loopback の自動テストと
 任意の LAN 手動確認を再現するための手順をまとめる。実 LAN の 2 マシン間確認は
 任意の手動確認であり、PoC の合否条件には含めない。
 
@@ -31,10 +31,10 @@
 $ cd /path/to/plugwith
 $ POC=/tmp/plugwith-poc
 $ mkdir -p "$POC"
-$ go build -o "$POC/plugwith-net-central" ./cmd/plugwith-net-central
-$ go build -o "$POC/plugwith-net-exec" ./cmd/plugwith-net-exec
-$ go build -o "$POC/plugwith-net-worker" ./cmd/plugwith-net-worker
-$ go build -o "$POC/plugwith-net-client" ./cmd/plugwith-net-client
+$ go build -o "$POC/pwnet-daemon" ./cmd/pwnet-daemon
+$ go build -o "$POC/pwnet-agent" ./cmd/pwnet-agent
+$ go build -o "$POC/pwnet-plugin-host" ./cmd/pwnet-plugin-host
+$ go build -o "$POC/pwnetctl" ./cmd/pwnetctl
 $ cc -std=c11 -shared -fPIC -O0 -Wall -Wextra -Werror \
     -I lib/clap/include \
     -o "$POC/gain.clap" lib/clap/testdata/gain.c -lm
@@ -50,56 +50,56 @@ $ cc -std=c11 -shared -fPIC -O0 -Wall -Wextra -Werror \
 
 | プロセス | 実行ファイル | 起動方法 | 役割 |
 | --- | --- | --- | --- |
-| 中央ノード | `plugwith-net-central` | 手動で起動する | WebSocket を待ち受け、ノード登録・セッション・接続を管理する。音声は中継しない |
-| 実行ノード | `plugwith-net-exec` | 手動で起動する | 中央ノードへ登録し、許可プラグインのカタログを公開する。`instance.create` を受けてワーカーを起動する |
-| ワーカー | `plugwith-net-worker` | 実行ノードが `-worker` の設定に従って子プロセスとして起動する | stdin/stdout のローカル IPC で制御を受け、プラグインを読み込んで UDP 音声を処理する |
-| クライアント | `plugwith-net-client` | 手動で起動する | 中央ノードへ制御要求を送り、固定波形を UDP で送受信して疑似出力を保存する |
+| デーモン | `pwnet-daemon` | 手動で起動する | WebSocket を待ち受け、ノード登録・セッション・接続を管理する。音声は中継しない |
+| エージェント | `pwnet-agent` | 手動で起動する | デーモンへ登録し、許可プラグインのカタログを公開する。`instance.create` を受けてプラグインホストを起動する |
+| プラグインホスト | `pwnet-plugin-host` | エージェントが `-plugin-host` の設定に従って子プロセスとして起動する | stdin/stdout のローカル IPC で制御を受け、プラグインを読み込んで UDP 音声を処理する |
+| コントロールクライアント | `pwnetctl` | 手動で起動する | デーモンへ制御要求を送り、固定波形を UDP で送受信して疑似出力を保存する |
 
-通常の PoC 実行ではワーカーを手動で起動しない。実行ノードの `-worker` に
-ワーカー実行ファイルのパスを渡す。ワーカー単体の CLI フラグ
+通常の PoC 実行ではプラグインホストを手動で起動しない。エージェントの `-plugin-host` に
+プラグインホスト実行ファイルのパスを渡す。プラグインホスト単体の CLI フラグ
 （`-plugin` / `-max-frame-bytes` / UDP / 音声フラグ）はローカル IPC のテストや
 直接起動の確認に使う。
 
-### 1. 中央ノードを起動する（端末 1）
+### 1. デーモンを起動する（端末 1）
 
 ```console
-$ /tmp/plugwith-poc/plugwith-net-central -listen 127.0.0.1:7070
+$ /tmp/plugwith-poc/pwnet-daemon -listen 127.0.0.1:7070
 ```
 
 既定の待ち受けアドレスは `127.0.0.1:7070`、制御 WebSocket のパスは
 `/v1/control` 固定である。停止は `Ctrl-C`（SIGINT）または SIGTERM で行う。
 
-### 2. 実行ノードを起動する（端末 2）
+### 2. エージェントを起動する（端末 2）
 
-中央ノードが待ち受けを開始してから起動する。
+デーモンが待ち受けを開始してから起動する。
 
 ```console
-$ /tmp/plugwith-poc/plugwith-net-exec \
-    -central-url ws://127.0.0.1:7070/v1/control \
-    -node-id exec-1 \
-    -worker /tmp/plugwith-poc/plugwith-net-worker \
+$ /tmp/plugwith-poc/pwnet-agent \
+    -daemon-url ws://127.0.0.1:7070/v1/control \
+    -node-id agent-1 \
+    -plugin-host /tmp/plugwith-poc/pwnet-plugin-host \
     -plugin /tmp/plugwith-poc/gain.clap \
     -udp-host 127.0.0.1 \
     -udp-port-min 20000 \
     -udp-port-max 20099
 ```
 
-`-plugin` は実行ノードが許可するプラグインのカタログであり、複数回指定できる。
-PoC では CLAP `gain` フィクスチャのパスを指定する。ワーカーは
+`-plugin` はエージェントが許可するプラグインのカタログであり、複数回指定できる。
+PoC では CLAP `gain` フィクスチャのパスを指定する。プラグインホストは
 `instance.create` を受けたときに初めて起動され、`instance.destroy` または
 セッション終了で終了する。停止は `Ctrl-C`（SIGINT）または SIGTERM で行う。
 
-### 3. クライアントを実行する（端末 3）
+### 3. コントロールクライアントを実行する（端末 3）
 
-実行ノードの登録完了を待ってから起動する（目安として 1 秒程度待つ。登録前に
+エージェントの登録完了を待ってから起動する（目安として 1 秒程度待つ。登録前に
 実行すると `node_unavailable` になることがあるため、その場合は再実行する）。
 
 ```console
-$ /tmp/plugwith-poc/plugwith-net-client \
-    -central-url ws://127.0.0.1:7070/v1/control \
-    -node-id client-1 \
+$ /tmp/plugwith-poc/pwnetctl \
+    -daemon-url ws://127.0.0.1:7070/v1/control \
+    -node-id ctl-1 \
     -plugin /tmp/plugwith-poc/gain.clap \
-    -target-node-id exec-1 \
+    -target-node-id agent-1 \
     -duration 500ms \
     -output /tmp/plugwith-poc/pseudo-output.json \
     -udp-host 127.0.0.1 \
@@ -107,11 +107,11 @@ $ /tmp/plugwith-poc/plugwith-net-client \
     -udp-port-max 20199
 ```
 
-クライアントは `hello`、`session.create`、`instance.create`、
+コントロールクライアントは `hello`、`session.create`、`instance.create`、
 `connection.create`、`-duration` の維持、`connection.remove`、`session.close` を
 順に実行する。成功時は終了コード 0 で終了し、stderr には何も出力しない。
-`-plugin` の値は実行ノードのカタログに登録されたパス文字列と完全一致させる
-必要がある（クライアント側でプラグインファイルを開くわけではない）。
+`-plugin` の値はエージェントのカタログに登録されたパス文字列と完全一致させる
+必要がある（コントロールクライアント側でプラグインファイルを開くわけではない）。
 
 `-duration` を `0` にすると開始直後に停止する。疑似入出力は 4 パケット
 （48000 Hz、2 チャンネル、128 フレーム、合計 512 フレーム）を 1 回送信し、
@@ -137,12 +137,12 @@ $ /tmp/plugwith-poc/plugwith-net-client \
 
 ### 4. 終了と後始末
 
-クライアント終了後にワーカーは実行ノードによって終了され、UDP ポートも
+コントロールクライアント終了後にプラグインホストはエージェントによって終了され、UDP ポートも
 解放される。続けて端末 1・2 で `Ctrl-C`（SIGINT）または SIGTERM を送り、
-中央ノードと実行ノードを終了する。終了後は次で残留プロセスがないことを確認できる。
+デーモンとエージェントを終了する。終了後は次で残留プロセスがないことを確認できる。
 
 ```console
-$ pgrep -a 'plugwith-net-' || true
+$ pgrep -a 'pwnet' || true
 ```
 
 ## 自動テストの実行方法
@@ -164,7 +164,7 @@ $ CGO_LDFLAGS=-L/lib go test ./network/loopback -count=1 -v
 - `TestPoCLoopbackPluginLoadFailureAndCleanup`: プラグインのロード失敗と後始末
 - `TestPoCLoopbackInvalidControlMessagesAndSurvival`: 不正な制御メッセージと
   プロセスの生存
-- `TestPoCLoopbackWorkerCrashNotifiesClientAndCleansUp`: ワーカークラッシュの
+- `TestPoCLoopbackPluginHostCrashNotifiesCtlAndCleansUp`: プラグインホストクラッシュの
   通知・失敗状態・後始末
 - `TestPoCLoopbackControlTimeoutAndCleanup`: 制御タイムアウトと遅延作成された
   インスタンスの後始末
@@ -191,12 +191,12 @@ loopback の結果で判定する。
 
 ### 構成と準備
 
-- マシン A: 中央ノード、実行ノード、ワーカー（`exec` が起動）を動かす。
-- マシン B: クライアントを動かす。
+- マシン A: デーモン、エージェント、プラグインホスト（`pwnet-agent` が起動）を動かす。
+- マシン B: コントロールクライアントを動かす。
 - 両方のマシンで同じリポジトリのビルド成果物を使う。少なくともマシン A に
-  `plugwith-net-central` / `plugwith-net-exec` / `plugwith-net-worker` と
-  `gain.clap`、マシン B に `plugwith-net-client` を用意する。
-- マシン A の `gain.clap` のパスは、後述するクライアントの `-plugin` に指定する
+  `pwnet-daemon` / `pwnet-agent` / `pwnet-plugin-host` と
+  `gain.clap`、マシン B に `pwnetctl` を用意する。
+- マシン A の `gain.clap` のパスは、後述するコントロールクライアントの `-plugin` に指定する
   文字列と完全に同じにする（マシン B にプラグインファイル自体は不要）。
 - 到達可能な LAN の IP アドレスをマシン A は `A_IP`、マシン B は `B_IP` とする
   （例: `192.0.2.10` / `192.0.2.11` は実際の値に置き換える）。
@@ -205,39 +205,39 @@ loopback の結果で判定する。
 - ファイアウォールでは、マシン A への TCP 7070 と UDP 20000–20099 の受信、
   マシン B への UDP 20100–20199 の受信を許可する。
 
-### マシン A で中央ノードと実行ノードを起動する
+### マシン A でデーモンとエージェントを起動する
 
 マシン A で、リポジトリのビルド手順に従って `POC=/tmp/plugwith-poc` に
-実行ファイルと `gain.clap` を用意する。まず中央ノードを起動する。
+実行ファイルと `gain.clap` を用意する。まずデーモンを起動する。
 
 ```console
-$ /tmp/plugwith-poc/plugwith-net-central -listen 0.0.0.0:7070
+$ /tmp/plugwith-poc/pwnet-daemon -listen 0.0.0.0:7070
 ```
 
-別の端末で実行ノードを起動する。ここでは `A_IP=192.0.2.10` の例を示す。
+別の端末でエージェントを起動する。ここでは `A_IP=192.0.2.10` の例を示す。
 
 ```console
-$ /tmp/plugwith-poc/plugwith-net-exec \
-    -central-url ws://127.0.0.1:7070/v1/control \
-    -node-id exec-lan \
-    -worker /tmp/plugwith-poc/plugwith-net-worker \
+$ /tmp/plugwith-poc/pwnet-agent \
+    -daemon-url ws://127.0.0.1:7070/v1/control \
+    -node-id agent-lan \
+    -plugin-host /tmp/plugwith-poc/pwnet-plugin-host \
     -plugin /tmp/plugwith-poc/gain.clap \
     -udp-host 192.0.2.10 \
     -udp-port-min 20000 \
     -udp-port-max 20099
 ```
 
-### マシン B でクライアントを実行する
+### マシン B でコントロールクライアントを実行する
 
-マシン A の実行ノードが登録されたことを確認してから、マシン B でクライアントを
+マシン A のエージェントが登録されたことを確認してから、マシン B でコントロールクライアントを
 起動する。`B_IP=192.0.2.11`、`A_IP=192.0.2.10` の例を示す。
 
 ```console
-$ /tmp/plugwith-poc/plugwith-net-client \
-    -central-url ws://192.0.2.10:7070/v1/control \
-    -node-id client-lan \
+$ /tmp/plugwith-poc/pwnetctl \
+    -daemon-url ws://192.0.2.10:7070/v1/control \
+    -node-id ctl-lan \
     -plugin /tmp/plugwith-poc/gain.clap \
-    -target-node-id exec-lan \
+    -target-node-id agent-lan \
     -duration 500ms \
     -output /tmp/plugwith-poc/pseudo-output.json \
     -udp-host 192.0.2.11 \
@@ -248,8 +248,8 @@ $ /tmp/plugwith-poc/plugwith-net-client \
 成功時は loopback の実行例と同じ終了コード 0、空の stderr、同じメタデータの
 `/tmp/plugwith-poc/pseudo-output.json` が得られる。マシン A とマシン B の
 ファイアウォールや IP 設定が正しいことを確認する。終了後はマシン B の
-クライアントが終了し、マシン A の実行ノードがワーカーを終了させる。最後に
-マシン A の実行ノードと中央ノードへ `Ctrl-C`（SIGINT）または SIGTERM を送る。
+コントロールクライアントが終了し、マシン A のエージェントがプラグインホストを終了させる。最後に
+マシン A のエージェントとデーモンへ `Ctrl-C`（SIGINT）または SIGTERM を送る。
 
 ## 実施結果
 
@@ -276,9 +276,9 @@ $ /tmp/plugwith-poc/plugwith-net-client \
 PoC では次を対象外とする（詳細は `docs/network/0000-poc.md` と
 `docs/network/spec.md` の非目標・制限を参照）。
 
-- Linux ネイティブ環境のみ。Wine、Windows / macOS ワーカー、ネイティブ
-  Windows / macOS クライアントの音声バックエンドは対象外。
-- 複数中央ノードのフェデレーション、IPC 共有グループは対象外。
+- Linux ネイティブ環境のみ。Wine、Windows / macOS プラグインホスト、ネイティブ
+  Windows / macOS コントロールクライアントの音声バックエンドは対象外。
+- 複数デーモンのフェデレーション、IPC 共有グループは対象外。
 - 1 プラグインインスタンス、1 音声ストリーム、CLAP `gain` フィクスチャ 1 つ
   のみ。複数インスタンス・複数ストリーム・fan-out・循環グラフは対象外。
 - 制御は WebSocket 上の JSON、音声は UDP。認証・暗号化・NAT 越え・永続化・
@@ -288,8 +288,8 @@ PoC では次を対象外とする（詳細は `docs/network/0000-poc.md` と
   時の補正は対象外。loopback の自動テストでは損失・順序入れ替えを意図的に
   発生させない。連続 60 秒再生や実時間レイテンシのしきい値も合否条件に含めない。
 - 実 LAN の 2 マシン間確認は任意の手動確認であり、自動テストの合否には含めない。
-- クライアントの `-plugin` は実行ノードのカタログ登録パスと完全一致する文字列
-  が必要で、クライアント側にプラグインファイルが存在しなくてもよい。LAN では
+- コントロールクライアントの `-plugin` はエージェントのカタログ登録パスと完全一致する文字列
+  が必要で、コントロールクライアント側にプラグインファイルが存在しなくてもよい。LAN では
   `-udp-host` に広告する到達可能な IP アドレスを明示する必要がある。
-- ワーカーとクライアントの UDP ポート範囲は固定の既定値を持ち、複数の同時
+- プラグインホストとコントロールクライアントの UDP ポート範囲は固定の既定値を持ち、複数の同時
   セッションや既存のポート使用と衝突しない範囲を設定する必要がある。

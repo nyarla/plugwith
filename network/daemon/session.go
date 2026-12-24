@@ -1,0 +1,962 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nyarla/plugwith/network/proto"
+	"github.com/nyarla/plugwith/network/transport"
+)
+
+// Session is a snapshot of a daemon-node session and its instances.
+type Session struct {
+	ID          string
+	OwnerNodeID string
+	Name        string
+	SampleRate  uint32
+	State       proto.SessionState
+	Instances   []Instance
+	Connections []Connection
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+// Instance is a snapshot of a plugin instance managed by a session.
+type Instance struct {
+	ID          string
+	SessionID   string
+	NodeID      string
+	Plugin      proto.PluginSelection
+	Environment *proto.Environment
+	UDPEndpoint *proto.UDPEndpoint
+	Ports       proto.AudioPorts
+	State       proto.InstanceState
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type sessionState struct {
+	id          string
+	seq         uint64
+	ownerNodeID string
+	name        string
+	sampleRate  uint32
+	state       proto.SessionState
+	instances   map[string]*instanceState
+	nodes       map[string]struct{}
+	createdAt   time.Time
+	updatedAt   time.Time
+	opMu        sync.Mutex
+}
+
+type instanceState struct {
+	id             string
+	seq            uint64
+	nodeInstanceID string
+	sessionID      string
+	nodeID         string
+	plugin         proto.PluginSelection
+	environment    *proto.Environment
+	udpEndpoint    *proto.UDPEndpoint
+	ports          proto.AudioPorts
+	state          proto.InstanceState
+	createdAt      time.Time
+	updatedAt      time.Time
+}
+
+// Sessions returns snapshots of all sessions in creation order.
+func (s *Server) Sessions() []Session {
+	if s == nil {
+		return nil
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	states := make([]*sessionState, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		states = append(states, sess)
+	}
+	sort.Slice(states, func(i, j int) bool { return states[i].seq < states[j].seq })
+	out := make([]Session, 0, len(states))
+	for _, sess := range states {
+		out = append(out, s.sessionSnapshotLocked(sess))
+	}
+	return out
+}
+
+// Session returns a snapshot of the session with id.
+func (s *Server) Session(id string) (Session, bool) {
+	if s == nil {
+		return Session{}, false
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	sess := s.sessions[id]
+	if sess == nil {
+		return Session{}, false
+	}
+	return s.sessionSnapshotLocked(sess), true
+}
+
+func (s *Server) sessionSnapshotLocked(sess *sessionState) Session {
+	instances := make([]*instanceState, 0, len(sess.instances))
+	for _, inst := range sess.instances {
+		instances = append(instances, inst)
+	}
+	sort.Slice(instances, func(i, j int) bool { return instances[i].seq < instances[j].seq })
+	out := Session{
+		ID:          sess.id,
+		OwnerNodeID: sess.ownerNodeID,
+		Name:        sess.name,
+		SampleRate:  sess.sampleRate,
+		State:       sess.state,
+		CreatedAt:   sess.createdAt,
+		UpdatedAt:   sess.updatedAt,
+		Instances:   make([]Instance, 0, len(instances)),
+		Connections: s.connectionSnapshotsForSessionLocked(sess.id),
+	}
+	for _, inst := range instances {
+		out.Instances = append(out.Instances, Instance{
+			ID:          inst.id,
+			SessionID:   inst.sessionID,
+			NodeID:      inst.nodeID,
+			Plugin:      inst.plugin,
+			Environment: cloneEnvironment(inst.environment),
+			UDPEndpoint: cloneEndpoint(inst.udpEndpoint),
+			Ports:       inst.ports,
+			State:       inst.state,
+			CreatedAt:   inst.createdAt,
+			UpdatedAt:   inst.updatedAt,
+		})
+	}
+	return out
+}
+
+func (s *Server) handleSessionCreate(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.SessionCreate)
+	if !ok || payload == nil {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "session.create payload is required")
+	}
+	if node.Role != proto.RoleCtl {
+		return nil, sessionProtoError(proto.ErrorCodePermissionDenied, "only control clients may create sessions")
+	}
+	if payload.SampleRate != s.opts.Audio.SampleRate {
+		return nil, sessionProtoError(proto.ErrorCodeSampleRateMismatch,
+			"session sample rate %d does not match configured %d", payload.SampleRate, s.opts.Audio.SampleRate)
+	}
+	now := time.Now()
+	s.sessionMu.Lock()
+	s.nextSessionID++
+	id := s.opts.SessionIDPrefix + strconv.FormatUint(s.nextSessionID, 10)
+	sess := &sessionState{
+		id:          id,
+		seq:         s.nextSessionID,
+		ownerNodeID: node.ID,
+		name:        payload.Name,
+		sampleRate:  payload.SampleRate,
+		state:       proto.SessionConfiguring,
+		instances:   make(map[string]*instanceState),
+		nodes:       make(map[string]struct{}),
+		createdAt:   now,
+		updatedAt:   now,
+	}
+	s.sessions[id] = sess
+	s.sessionMu.Unlock()
+	return &proto.SessionCreated{SessionID: id, State: proto.SessionConfiguring}, nil
+}
+
+func (s *Server) handleSessionClose(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.SessionClose)
+	if !ok || payload == nil {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "session.close payload is required")
+	}
+	sess, perr := s.lookupOwnedSession(node, req.SessionID)
+	if perr != nil {
+		return nil, perr
+	}
+	sess.opMu.Lock()
+	defer sess.opMu.Unlock()
+
+	s.sessionMu.Lock()
+	if sess.ownerNodeID != node.ID {
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodePermissionDenied, "session %q belongs to another control client", req.SessionID)
+	}
+	state := sess.state
+	s.sessionMu.Unlock()
+	if state == proto.SessionStopped {
+		return &proto.SessionClosed{SessionID: sess.id, State: proto.SessionStopped}, nil
+	}
+	if perr := s.closeSessionSerialized(sess, payload.Reason); perr != nil {
+		return nil, perr
+	}
+	return &proto.SessionClosed{SessionID: sess.id, State: proto.SessionStopped}, nil
+}
+
+func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.InstanceCreate)
+	if !ok || payload == nil {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create payload is required")
+	}
+	sess, perr := s.lookupOwnedSession(node, req.SessionID)
+	if perr != nil {
+		return nil, perr
+	}
+	sess.opMu.Lock()
+	defer sess.opMu.Unlock()
+
+	s.sessionMu.Lock()
+	if sess.ownerNodeID != node.ID {
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodePermissionDenied, "session %q belongs to another control client", req.SessionID)
+	}
+	if sess.state == proto.SessionStopped || sess.state == proto.SessionFailed {
+		state := sess.state
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodeUnknownSession, "session %q is %s", req.SessionID, state)
+	}
+	sampleRate := sess.sampleRate
+	s.sessionMu.Unlock()
+
+	if payload.SampleRate != 0 && payload.SampleRate != sampleRate {
+		return nil, sessionProtoError(proto.ErrorCodeSampleRateMismatch,
+			"instance sample rate %d does not match session %d", payload.SampleRate, sampleRate)
+	}
+	channels := int(s.opts.Audio.Channels)
+	if (payload.Channels.AudioIn != 0 && payload.Channels.AudioIn != channels) ||
+		(payload.Channels.AudioOut != 0 && payload.Channels.AudioOut != channels) {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance channels %d in / %d out do not match configured %d / %d",
+			payload.Channels.AudioIn, payload.Channels.AudioOut, channels, channels)
+	}
+	if payload.Channels.MidiIn != 0 || payload.Channels.MidiOut != 0 {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "MIDI channels are not supported in the PoC")
+	}
+
+	target, perr := s.selectAgentNodeForPlugin(payload)
+	if perr != nil {
+		return nil, perr
+	}
+	forward := *payload
+	if forward.SampleRate == 0 {
+		forward.SampleRate = sampleRate
+	}
+
+	s.sessionMu.Lock()
+	if sess.state == proto.SessionStopped || sess.state == proto.SessionFailed {
+		state := sess.state
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodeUnknownSession, "session %q is %s", req.SessionID, state)
+	}
+	s.sessionMu.Unlock()
+
+	reqCtx, cancel := s.nodeContext(s.opts.RequestTimeout)
+	msg, err := s.Request(reqCtx, target.ID, proto.TypeInstanceCreate, req.SessionID, &forward)
+	cancel()
+	if err != nil {
+		if _, isProto := proto.AsError(err); !isProto {
+			s.cleanupAmbiguousInstanceCreate(target.ID, req.SessionID)
+		}
+		return nil, s.mapNodeError(err, "instance.create")
+	}
+	info, ok := msg.Result.(*proto.InstanceInfo)
+	if !ok || info == nil {
+		s.cleanupAmbiguousInstanceCreate(target.ID, req.SessionID)
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create returned an unexpected result")
+	}
+	if info.NodeID != "" && info.NodeID != target.ID {
+		s.cleanupAmbiguousInstanceCreate(target.ID, req.SessionID)
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance.create returned nodeId %q for target %q", info.NodeID, target.ID)
+	}
+	if info.State != "" && info.State != proto.InstanceCreated {
+		s.cleanupAmbiguousInstanceCreate(target.ID, req.SessionID)
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance.create returned state %q, want %q", info.State, proto.InstanceCreated)
+	}
+
+	now := time.Now()
+	s.sessionMu.Lock()
+	if sess.state == proto.SessionStopped || sess.state == proto.SessionFailed {
+		state := sess.state
+		s.sessionMu.Unlock()
+		s.cleanupAmbiguousInstanceCreate(target.ID, req.SessionID)
+		return nil, sessionProtoError(proto.ErrorCodeUnknownSession, "session %q is %s", req.SessionID, state)
+	}
+	s.nextInstanceID++
+	daemonID := s.opts.InstanceIDPrefix + strconv.FormatUint(s.nextInstanceID, 10)
+	inst := &instanceState{
+		id:             daemonID,
+		seq:            s.nextInstanceID,
+		nodeInstanceID: info.InstanceID,
+		sessionID:      sess.id,
+		nodeID:         target.ID,
+		plugin:         payload.Plugin,
+		environment:    cloneEnvironment(info.Environment),
+		udpEndpoint:    cloneEndpoint(info.UDPEndpoint),
+		ports:          info.Ports,
+		state:          proto.InstanceCreated,
+		createdAt:      now,
+		updatedAt:      now,
+	}
+	sess.instances[daemonID] = inst
+	sess.nodes[target.ID] = struct{}{}
+	sess.updatedAt = now
+	s.sessionMu.Unlock()
+
+	return &proto.InstanceInfo{
+		InstanceID:  daemonID,
+		NodeID:      target.ID,
+		Environment: cloneEnvironment(info.Environment),
+		UDPEndpoint: cloneEndpoint(info.UDPEndpoint),
+		Ports:       info.Ports,
+		State:       proto.InstanceCreated,
+	}, nil
+}
+
+func (s *Server) handleInstanceDestroy(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.InstanceDestroy)
+	if !ok || payload == nil {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.destroy payload is required")
+	}
+	sess, perr := s.lookupOwnedSession(node, req.SessionID)
+	if perr != nil {
+		return nil, perr
+	}
+	sess.opMu.Lock()
+	defer sess.opMu.Unlock()
+
+	s.sessionMu.Lock()
+	if sess.ownerNodeID != node.ID {
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodePermissionDenied, "session %q belongs to another control client", req.SessionID)
+	}
+	if sess.state == proto.SessionStopped {
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodeUnknownSession, "session %q is stopped", req.SessionID)
+	}
+	inst := sess.instances[payload.InstanceID]
+	if inst == nil || inst.state == proto.InstanceStopped {
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodeUnknownInstance, "unknown instance %q", payload.InstanceID)
+	}
+	nodeID := inst.nodeID
+	nodeInstanceID := inst.nodeInstanceID
+	s.sessionMu.Unlock()
+
+	if perr := s.closeInstanceConnections(sess.id, payload.InstanceID, "instance destroy"); perr != nil {
+		return nil, perr
+	}
+
+	reqCtx, cancel := s.nodeContext(s.opts.RequestTimeout)
+	msg, err := s.Request(reqCtx, nodeID, proto.TypeInstanceDestroy, req.SessionID, &proto.InstanceDestroy{InstanceID: nodeInstanceID})
+	cancel()
+	if err != nil {
+		perr := s.mapNodeError(err, "instance.destroy")
+		switch perr.Code {
+		case proto.ErrorCodeUnknownInstance:
+			s.setInstanceState(sess.id, payload.InstanceID, proto.InstanceStopped)
+		case proto.ErrorCodeTimeout, proto.ErrorCodeNodeUnavailable:
+			s.setInstanceState(sess.id, payload.InstanceID, proto.InstanceFailed)
+		}
+		return nil, perr
+	}
+	destroyed, ok := msg.Result.(*proto.InstanceDestroyed)
+	if !ok || destroyed == nil {
+		s.setInstanceState(sess.id, payload.InstanceID, proto.InstanceFailed)
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.destroy returned an unexpected result")
+	}
+	if destroyed.InstanceID != "" && destroyed.InstanceID != nodeInstanceID {
+		s.setInstanceState(sess.id, payload.InstanceID, proto.InstanceFailed)
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance.destroy returned instanceId %q for %q", destroyed.InstanceID, nodeInstanceID)
+	}
+	if destroyed.State != "" && destroyed.State != proto.InstanceStopped {
+		s.setInstanceState(sess.id, payload.InstanceID, proto.InstanceFailed)
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance.destroy returned state %q, want %q", destroyed.State, proto.InstanceStopped)
+	}
+
+	s.setInstanceState(sess.id, payload.InstanceID, proto.InstanceStopped)
+	return &proto.InstanceDestroyed{InstanceID: payload.InstanceID, State: proto.InstanceStopped}, nil
+}
+
+func (s *Server) lookupOwnedSession(node Node, sessionID string) (*sessionState, *proto.Error) {
+	if node.Role != proto.RoleCtl {
+		return nil, sessionProtoError(proto.ErrorCodePermissionDenied, "only control clients may operate sessions")
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, sessionProtoError(proto.ErrorCodeUnknownSession, "session ID is required")
+	}
+	s.sessionMu.Lock()
+	sess := s.sessions[sessionID]
+	if sess == nil {
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodeUnknownSession, "unknown session %q", sessionID)
+	}
+	owner := sess.ownerNodeID
+	s.sessionMu.Unlock()
+	if owner != node.ID {
+		return nil, sessionProtoError(proto.ErrorCodePermissionDenied, "session %q belongs to another control client", sessionID)
+	}
+	return sess, nil
+}
+
+func (s *Server) selectAgentNodeForPlugin(payload *proto.InstanceCreate) (Node, *proto.Error) {
+	if payload.Target != nil && payload.Target.Environment != nil {
+		return Node{}, sessionProtoError(proto.ErrorCodeEnvironmentUnavailable, "execution environments are not supported in the PoC")
+	}
+	nodes := s.liveAgentNodes()
+	if payload.Target != nil && strings.TrimSpace(payload.Target.NodeID) != "" {
+		want := payload.Target.NodeID
+		var target *Node
+		for i := range nodes {
+			if nodes[i].ID == want {
+				target = &nodes[i]
+				break
+			}
+		}
+		if target == nil {
+			for i := range nodes {
+				if nodes[i].Name == want {
+					target = &nodes[i]
+					break
+				}
+			}
+		}
+		if target == nil {
+			return Node{}, sessionProtoError(proto.ErrorCodeNodeUnavailable, "agent %q is not available", want)
+		}
+		if !catalogContainsPlugin(target.Catalog, payload.Plugin) {
+			return Node{}, sessionProtoError(proto.ErrorCodePluginNotFound,
+				"plugin %s %q is not in agent %q catalog",
+				payload.Plugin.Format, firstPluginRef(payload.Plugin), target.ID)
+		}
+		return *target, nil
+	}
+	if len(nodes) == 0 {
+		return Node{}, sessionProtoError(proto.ErrorCodeNodeUnavailable, "no agent is available")
+	}
+	for i := range nodes {
+		if catalogContainsPlugin(nodes[i].Catalog, payload.Plugin) {
+			return nodes[i], nil
+		}
+	}
+	return Node{}, sessionProtoError(proto.ErrorCodePluginNotFound,
+		"plugin %s %q is not in any agent catalog",
+		payload.Plugin.Format, firstPluginRef(payload.Plugin))
+}
+
+func (s *Server) liveAgentNodes() []Node {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	states := make([]*nodeState, 0, len(s.nodes))
+	for _, st := range s.nodes {
+		if st.role != proto.RoleAgent {
+			continue
+		}
+		select {
+		case <-st.conn.Done():
+			continue
+		default:
+		}
+		states = append(states, st)
+	}
+	sort.Slice(states, func(i, j int) bool { return states[i].seq < states[j].seq })
+	out := make([]Node, 0, len(states))
+	for _, st := range states {
+		out = append(out, st.snapshotLocked())
+	}
+	return out
+}
+
+func catalogContainsPlugin(catalog []proto.CatalogEntry, selection proto.PluginSelection) bool {
+	for _, entry := range catalog {
+		if entry.Format != selection.Format {
+			continue
+		}
+		if selection.Path != "" && selection.Path != entry.Path {
+			continue
+		}
+		if selection.ID != "" && selection.ID != entry.ID {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func firstPluginRef(selection proto.PluginSelection) string {
+	if selection.Path != "" {
+		return selection.Path
+	}
+	return selection.ID
+}
+
+func (s *Server) markSessionFailed(sess *sessionState) {
+	if sess == nil {
+		return
+	}
+	now := time.Now()
+	s.sessionMu.Lock()
+	if sess.state != proto.SessionStopped {
+		sess.state = proto.SessionFailed
+		sess.updatedAt = now
+		for _, inst := range sess.instances {
+			if inst.state != proto.InstanceStopped {
+				inst.state = proto.InstanceFailed
+				inst.updatedAt = now
+			}
+		}
+	}
+	s.sessionMu.Unlock()
+}
+
+func (s *Server) closeSessionSerialized(sess *sessionState, reason string) *proto.Error {
+	s.sessionMu.Lock()
+	nodeIDs := make([]string, 0, len(sess.nodes))
+	for id := range sess.nodes {
+		nodeIDs = append(nodeIDs, id)
+	}
+	sort.Strings(nodeIDs)
+	s.sessionMu.Unlock()
+
+	if perr := s.closeSessionConnections(sess.id, reason); perr != nil {
+		s.markSessionFailed(sess)
+		return perr
+	}
+	var firstErr *proto.Error
+	for _, nodeID := range nodeIDs {
+		reqCtx, cancel := s.nodeContext(s.opts.RequestTimeout)
+		msg, err := s.Request(reqCtx, nodeID, proto.TypeSessionClose, sess.id, &proto.SessionClose{Reason: reason})
+		cancel()
+		if err == nil {
+			closed, ok := msg.Result.(*proto.SessionClosed)
+			if !ok || closed == nil {
+				if firstErr == nil {
+					firstErr = sessionProtoError(proto.ErrorCodeInvalidMessage, "session.close returned an unexpected result")
+				}
+				continue
+			}
+			if closed.SessionID != "" && closed.SessionID != sess.id {
+				if firstErr == nil {
+					firstErr = sessionProtoError(proto.ErrorCodeInvalidMessage,
+						"session.close returned sessionId %q for %q", closed.SessionID, sess.id)
+				}
+				continue
+			}
+			if closed.State != "" && closed.State != proto.SessionStopped {
+				if firstErr == nil {
+					firstErr = sessionProtoError(proto.ErrorCodeInvalidMessage,
+						"session.close returned state %q, want %q", closed.State, proto.SessionStopped)
+				}
+				continue
+			}
+			continue
+		}
+		if isNodeGoneError(err) {
+			continue
+		}
+		if perr := s.mapNodeError(err, "session.close"); firstErr == nil {
+			firstErr = perr
+		}
+	}
+	now := time.Now()
+	s.sessionMu.Lock()
+	if firstErr != nil {
+		if sess.state != proto.SessionStopped {
+			sess.state = proto.SessionFailed
+			sess.updatedAt = now
+			for _, inst := range sess.instances {
+				if inst.state != proto.InstanceStopped {
+					inst.state = proto.InstanceFailed
+					inst.updatedAt = now
+				}
+			}
+		}
+		s.sessionMu.Unlock()
+		return firstErr
+	}
+	for _, inst := range sess.instances {
+		if inst.state != proto.InstanceStopped {
+			inst.state = proto.InstanceStopped
+			inst.updatedAt = now
+		}
+	}
+	sess.state = proto.SessionStopped
+	sess.updatedAt = now
+	s.sessionMu.Unlock()
+	return nil
+}
+
+func (s *Server) cleanupAmbiguousInstanceCreate(nodeID, sessionID string) {
+	reqCtx, cancel := s.nodeContext(s.opts.CleanupTimeout)
+	_, err := s.Request(reqCtx, nodeID, proto.TypeSessionClose, sessionID, &proto.SessionClose{Reason: "instance.create result unknown"})
+	cancel()
+	if err != nil && !isNodeGoneError(err) {
+		s.trackSessionNode(sessionID, nodeID)
+	}
+}
+
+func (s *Server) trackSessionNode(sessionID, nodeID string) {
+	now := time.Now()
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	sess := s.sessions[sessionID]
+	if sess == nil || sess.state == proto.SessionStopped {
+		return
+	}
+	sess.nodes[nodeID] = struct{}{}
+	sess.updatedAt = now
+}
+
+func (s *Server) nodeContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	s.mu.Lock()
+	base := s.ctx
+	s.mu.Unlock()
+	if base == nil {
+		base = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = DefaultRequestTimeout
+	}
+	return context.WithTimeout(base, timeout)
+}
+
+func (s *Server) mapNodeError(err error, action string) *proto.Error {
+	if err == nil {
+		return nil
+	}
+	if perr, ok := proto.AsError(err); ok && perr != nil {
+		return perr
+	}
+	if errors.Is(err, transport.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		return sessionProtoError(proto.ErrorCodeTimeout, "%s: %v", action, err)
+	}
+	return sessionProtoError(proto.ErrorCodeNodeUnavailable, "%s: %v", action, err)
+}
+
+func isNodeGoneError(err error) bool {
+	return errors.Is(err, ErrUnknownNode) ||
+		errors.Is(err, ErrNodeDisconnected) ||
+		errors.Is(err, transport.ErrDisconnected) ||
+		errors.Is(err, context.Canceled)
+}
+
+func (s *Server) setInstanceState(sessionID, instanceID string, state proto.InstanceState) {
+	now := time.Now()
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	sess := s.sessions[sessionID]
+	if sess == nil {
+		return
+	}
+	inst := sess.instances[instanceID]
+	if inst == nil {
+		return
+	}
+	inst.state = state
+	inst.updatedAt = now
+	sess.updatedAt = now
+}
+
+func (s *Server) handleNodeRemoved(st *nodeState) {
+	if st == nil {
+		return
+	}
+	switch st.role {
+	case proto.RoleCtl:
+		s.closeSessionsForOwner(st.id, "control client disconnected")
+	case proto.RoleAgent:
+		s.handleAgentNodeRemoved(st.id)
+	}
+}
+
+func (s *Server) closeSessionsForOwner(ownerNodeID, reason string) {
+	var sessions []*sessionState
+	s.sessionMu.Lock()
+	for _, sess := range s.sessions {
+		if sess.ownerNodeID == ownerNodeID && sess.state != proto.SessionStopped {
+			sessions = append(sessions, sess)
+		}
+	}
+	s.sessionMu.Unlock()
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].seq < sessions[j].seq })
+	for _, sess := range sessions {
+		sess.opMu.Lock()
+		s.sessionMu.Lock()
+		state := sess.state
+		s.sessionMu.Unlock()
+		if state != proto.SessionStopped {
+			_ = s.closeSessionSerialized(sess, reason)
+		}
+		sess.opMu.Unlock()
+	}
+}
+
+type lostEventNotice struct {
+	ownerNodeID string
+	sessionID   string
+	instanceID  string
+	message     string
+}
+
+type lostStreamNotice struct {
+	ownerNodeID       string
+	sessionID         string
+	streamID          uint64
+	sourceNodeID      string
+	destinationNodeID string
+	message           string
+}
+
+func (s *Server) handleAgentNodeRemoved(agentNodeID string) {
+	now := time.Now()
+	var notices []lostEventNotice
+	var streamNotices []lostStreamNotice
+	s.sessionMu.Lock()
+	for _, sess := range s.sessions {
+		delete(sess.nodes, agentNodeID)
+		for _, inst := range sess.instances {
+			if inst.nodeID != agentNodeID || inst.state == proto.InstanceStopped || inst.state == proto.InstanceFailed {
+				continue
+			}
+			inst.state = proto.InstanceFailed
+			inst.updatedAt = now
+			sess.updatedAt = now
+			if sess.state != proto.SessionStopped && sess.state != proto.SessionFailed {
+				sess.state = proto.SessionFailed
+				sess.updatedAt = now
+			}
+			notices = append(notices, lostEventNotice{
+				ownerNodeID: sess.ownerNodeID,
+				sessionID:   sess.id,
+				instanceID:  inst.id,
+				message:     fmt.Sprintf("agent %q disconnected", agentNodeID),
+			})
+		}
+	}
+	for _, conn := range s.connections {
+		if conn.sourceNodeID != agentNodeID && conn.destinationNodeID != agentNodeID {
+			continue
+		}
+		if conn.state == proto.StreamStopped || conn.state == proto.StreamFailed {
+			continue
+		}
+		conn.state = proto.StreamFailed
+		conn.lastErr = &proto.Error{
+			Code:    proto.ErrorCodeNodeUnavailable,
+			Message: fmt.Sprintf("agent %q disconnected", agentNodeID),
+		}
+		conn.updatedAt = now
+		var ownerNodeID string
+		if sess := s.sessions[conn.sessionID]; sess != nil {
+			ownerNodeID = sess.ownerNodeID
+			if sess.state != proto.SessionStopped && sess.state != proto.SessionFailed {
+				sess.state = proto.SessionFailed
+				sess.updatedAt = now
+			}
+		}
+		streamNotices = append(streamNotices, lostStreamNotice{
+			ownerNodeID:       ownerNodeID,
+			sessionID:         conn.sessionID,
+			streamID:          conn.streamID,
+			sourceNodeID:      conn.sourceNodeID,
+			destinationNodeID: conn.destinationNodeID,
+			message:           fmt.Sprintf("agent %q disconnected", agentNodeID),
+		})
+	}
+	s.sessionMu.Unlock()
+	for _, notice := range streamNotices {
+		s.forwardEventToNode(notice.ownerNodeID, proto.TypeEventStreamState, notice.sessionID, &proto.EventStreamState{
+			StreamID: notice.streamID,
+			State:    proto.StreamFailed,
+			Error: &proto.Error{
+				Code:    proto.ErrorCodeNodeUnavailable,
+				Message: notice.message,
+			},
+		})
+		if notice.sourceNodeID != agentNodeID && notice.sourceNodeID != "" {
+			s.bestEffortStreamClose(notice.sourceNodeID, notice.sessionID, notice.streamID, "agent node disconnected")
+		}
+		if notice.destinationNodeID != agentNodeID && notice.destinationNodeID != notice.sourceNodeID && notice.destinationNodeID != "" {
+			s.bestEffortStreamClose(notice.destinationNodeID, notice.sessionID, notice.streamID, "agent node disconnected")
+		}
+	}
+	for _, notice := range notices {
+		s.forwardEventToNode(notice.ownerNodeID, proto.TypeEventInstanceLost, notice.sessionID, &proto.EventInstanceLost{
+			InstanceID: notice.instanceID,
+			Code:       proto.ErrorCodeNodeUnavailable,
+			Message:    notice.message,
+		})
+	}
+}
+
+func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
+	if msg == nil {
+		return
+	}
+	switch msg.Type {
+	case proto.TypeEventInstanceLost:
+		payload, ok := msg.Payload.(*proto.EventInstanceLost)
+		if !ok || payload == nil {
+			return
+		}
+		forward := *payload
+		now := time.Now()
+		var ownerNodeID string
+		var shouldForward bool
+		var streamNotices []lostStreamNotice
+		s.sessionMu.Lock()
+		sess := s.sessions[msg.SessionID]
+		if sess != nil {
+			ownerNodeID = sess.ownerNodeID
+			var matched *instanceState
+			for _, inst := range sess.instances {
+				if inst.nodeID == nodeID && inst.nodeInstanceID == payload.InstanceID {
+					matched = inst
+					break
+				}
+			}
+			if matched != nil && matched.state != proto.InstanceStopped {
+				forward.InstanceID = matched.id
+				matched.state = proto.InstanceFailed
+				matched.updatedAt = now
+				sess.updatedAt = now
+				if sess.state == proto.SessionConfiguring || sess.state == proto.SessionRunning {
+					sess.state = proto.SessionFailed
+					sess.updatedAt = now
+				}
+				for _, conn := range s.connections {
+					if conn.sessionID != sess.id {
+						continue
+					}
+					if !((conn.sourceNodeID == nodeID && conn.sourceInstanceID == matched.id) ||
+						(conn.destinationNodeID == nodeID && conn.destinationInstance == matched.id)) {
+						continue
+					}
+					if conn.state == proto.StreamStopped {
+						continue
+					}
+					conn.state = proto.StreamFailed
+					errCode := forward.Code
+					if errCode == "" {
+						errCode = proto.ErrorCodeNodeUnavailable
+					}
+					message := forward.Message
+					if message == "" {
+						message = "instance lost"
+					}
+					conn.lastErr = &proto.Error{Code: errCode, Message: message}
+					conn.updatedAt = now
+					streamNotices = append(streamNotices, lostStreamNotice{
+						ownerNodeID:       ownerNodeID,
+						sessionID:         sess.id,
+						streamID:          conn.streamID,
+						sourceNodeID:      conn.sourceNodeID,
+						destinationNodeID: conn.destinationNodeID,
+						message:           message,
+					})
+				}
+				shouldForward = true
+			}
+		}
+		s.sessionMu.Unlock()
+		if shouldForward {
+			s.forwardEventToNode(ownerNodeID, msg.Type, msg.SessionID, &forward)
+		}
+		for _, notice := range streamNotices {
+			if notice.sourceNodeID != "" {
+				s.bestEffortStreamClose(notice.sourceNodeID, notice.sessionID, notice.streamID, "instance lost")
+			}
+			if notice.destinationNodeID != notice.sourceNodeID && notice.destinationNodeID != "" {
+				s.bestEffortStreamClose(notice.destinationNodeID, notice.sessionID, notice.streamID, "instance lost")
+			}
+		}
+	case proto.TypeEventStreamState:
+		payload, ok := msg.Payload.(*proto.EventStreamState)
+		if !ok || payload == nil {
+			return
+		}
+		forward := *payload
+		if payload.Error != nil {
+			errCopy := *payload.Error
+			forward.Error = &errCopy
+		}
+		now := time.Now()
+		var ownerNodeID string
+		var hasSession bool
+		s.sessionMu.Lock()
+		sess := s.sessions[msg.SessionID]
+		if sess != nil {
+			hasSession = true
+			ownerNodeID = sess.ownerNodeID
+			connectionMatched := false
+			if conn := s.connectionByStreamLocked(msg.SessionID, payload.StreamID); conn != nil {
+				if nodeID != "" && (nodeID == conn.sourceNodeID || nodeID == conn.destinationNodeID) {
+					s.markConnectionStreamStateLocked(conn, payload.State, payload.Error, now)
+					connectionMatched = true
+				}
+			}
+			if payload.State == proto.StreamStarted && (sess.state == proto.SessionConfiguring || sess.state == proto.SessionRunning) {
+				if sess.state == proto.SessionConfiguring {
+					sess.state = proto.SessionRunning
+					sess.updatedAt = now
+				}
+				for _, inst := range sess.instances {
+					if inst.nodeID == nodeID && inst.state == proto.InstanceCreated {
+						inst.state = proto.InstanceStarted
+						inst.updatedAt = now
+						sess.updatedAt = now
+					}
+				}
+			}
+			if connectionMatched && payload.State == proto.StreamFailed && (sess.state == proto.SessionConfiguring || sess.state == proto.SessionRunning) {
+				sess.state = proto.SessionFailed
+				sess.updatedAt = now
+			}
+		}
+		s.sessionMu.Unlock()
+		if hasSession {
+			s.forwardEventToNode(ownerNodeID, msg.Type, msg.SessionID, &forward)
+		}
+	default:
+		var ownerNodeID string
+		var hasSession bool
+		s.sessionMu.Lock()
+		if sess := s.sessions[msg.SessionID]; sess != nil {
+			hasSession = true
+			ownerNodeID = sess.ownerNodeID
+		}
+		s.sessionMu.Unlock()
+		if hasSession {
+			s.forwardEventToNode(ownerNodeID, msg.Type, msg.SessionID, msg.Payload)
+		}
+	}
+}
+
+func (s *Server) forwardEventToNode(nodeID string, typ proto.MessageType, sessionID string, payload any) {
+	if strings.TrimSpace(nodeID) == "" {
+		return
+	}
+	ctx, cancel := s.nodeContext(s.opts.RequestTimeout)
+	_ = s.SendEvent(ctx, nodeID, typ, sessionID, payload)
+	cancel()
+}
+
+func cloneEnvironment(env *proto.Environment) *proto.Environment {
+	if env == nil {
+		return nil
+	}
+	cloned := *env
+	return &cloned
+}
+
+func sessionProtoError(code proto.ErrorCode, format string, args ...any) *proto.Error {
+	return &proto.Error{Code: code, Message: fmt.Sprintf(format, args...)}
+}

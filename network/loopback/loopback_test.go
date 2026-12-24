@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/nyarla/plugwith/internal/clapfixture"
-	netclient "github.com/nyarla/plugwith/network/client"
+	netctl "github.com/nyarla/plugwith/network/ctl"
 	"github.com/nyarla/plugwith/network/fixture"
 	"github.com/nyarla/plugwith/network/loopback"
 	"github.com/nyarla/plugwith/network/transport"
@@ -70,12 +70,12 @@ func nativeGainFixture(t *testing.T) string {
 	return path
 }
 
-func writeWorkerWrapper(t *testing.T, worker, pidFile string) string {
+func writePluginHostWrapper(t *testing.T, pluginHost, pidFile string) string {
 	t.Helper()
-	scriptPath := filepath.Join(t.TempDir(), "worker-wrapper.sh")
-	content := fmt.Sprintf("#!/bin/sh\necho $$ > %q\nexec %q \"$@\"\n", pidFile, worker)
+	scriptPath := filepath.Join(t.TempDir(), "plugin-host-wrapper.sh")
+	content := fmt.Sprintf("#!/bin/sh\necho $$ > %q\nexec %q \"$@\"\n", pidFile, pluginHost)
 	if err := os.WriteFile(scriptPath, []byte(content), 0o755); err != nil {
-		t.Fatalf("write worker wrapper: %v", err)
+		t.Fatalf("write plugin host wrapper: %v", err)
 	}
 	return scriptPath
 }
@@ -92,22 +92,22 @@ func readPositivePID(path string) int {
 	return pid
 }
 
-func clientArgs(url, pluginPath string, clientPort uint16, outputPath string) []string {
-	port := strconv.Itoa(int(clientPort))
+func ctlArgs(url, pluginPath string, ctlPort uint16, outputPath string) []string {
+	port := strconv.Itoa(int(ctlPort))
 	return []string{
-		"-central-url", url,
-		"-node-id", "client-poc",
+		"-daemon-url", url,
+		"-node-id", "ctl-poc",
 		"-udp-host", "127.0.0.1",
 		"-udp-port-min", port,
 		"-udp-port-max", port,
 		"-plugin", pluginPath,
-		"-target-node-id", "exec-poc",
+		"-target-node-id", "agent-poc",
 		"-duration", "500ms",
 		"-output", outputPath,
 	}
 }
 
-func startClientAndWorker(t *testing.T, bins loopback.Binaries, args []string, runDir, pidFile, outputPath string) (*loopback.Process, int) {
+func startCtlAndPluginHost(t *testing.T, bins loopback.Binaries, args []string, runDir, pidFile, outputPath string) (*loopback.Process, int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	var lastStderr string
@@ -115,9 +115,9 @@ attemptLoop:
 	for attempt := 1; ; attempt++ {
 		_ = os.Remove(pidFile)
 		_ = os.Remove(outputPath)
-		proc, err := loopback.Start("client", bins.Client, args, runDir)
+		proc, err := loopback.Start("ctl", bins.Ctl, args, runDir)
 		if err != nil {
-			t.Fatalf("start client attempt %d: %v", attempt, err)
+			t.Fatalf("start control client attempt %d: %v", attempt, err)
 		}
 		for {
 			if pid := readPositivePID(pidFile); pid > 0 {
@@ -132,13 +132,13 @@ attemptLoop:
 					time.Sleep(20 * time.Millisecond)
 					continue attemptLoop
 				}
-				t.Fatalf("client attempt %d exited before starting worker: %v (stderr: %s)",
+				t.Fatalf("control client attempt %d exited before starting plugin host: %v (stderr: %s)",
 					attempt, waitErr, lastStderr)
 			default:
 			}
 			if time.Now().After(deadline) {
 				proc.Cleanup()
-				t.Fatalf("timed out waiting for worker PID file; last client stderr: %s", lastStderr)
+				t.Fatalf("timed out waiting for plugin host PID file; last control client stderr: %s", lastStderr)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -154,78 +154,78 @@ func TestPoCLoopbackAudioRoundTripAndCleanup(t *testing.T) {
 	}
 
 	runDir := t.TempDir()
-	workerPIDFile := filepath.Join(runDir, "worker.pid")
+	pluginHostPIDFile := filepath.Join(runDir, "plugin-host.pid")
 	outputPath := filepath.Join(runDir, "pseudo-output.json")
-	wrapper := writeWorkerWrapper(t, bins.Worker, workerPIDFile)
+	wrapper := writePluginHostWrapper(t, bins.PluginHost, pluginHostPIDFile)
 
-	centralAddr, err := loopback.ReserveTCPAddress()
+	daemonAddr, err := loopback.ReserveTCPAddress()
 	if err != nil {
-		t.Fatalf("reserve central address: %v", err)
+		t.Fatalf("reserve daemon address: %v", err)
 	}
 	udpPorts, err := loopback.ReserveUDPPorts(2)
 	if err != nil {
 		t.Fatalf("reserve UDP ports: %v", err)
 	}
-	workerPort, clientPort := udpPorts[0], udpPorts[1]
+	pluginHostPort, ctlPort := udpPorts[0], udpPorts[1]
 
-	central, err := loopback.Start("central", bins.Central, []string{
-		"-listen", centralAddr,
+	daemon, err := loopback.Start("daemon", bins.Daemon, []string{
+		"-listen", daemonAddr,
 	}, runDir)
 	if err != nil {
-		t.Fatalf("start central: %v", err)
+		t.Fatalf("start daemon: %v", err)
 	}
-	t.Cleanup(central.Cleanup)
-	if err := loopback.WaitTCPReady(centralAddr, 3*time.Second); err != nil {
-		t.Fatalf("central ready: %v (stderr: %s)", err, central.Stderr())
+	t.Cleanup(daemon.Cleanup)
+	if err := loopback.WaitTCPReady(daemonAddr, 3*time.Second); err != nil {
+		t.Fatalf("daemon ready: %v (stderr: %s)", err, daemon.Stderr())
 	}
 
-	centralURL := "ws://" + centralAddr + transport.DefaultPath
-	execProc, err := loopback.Start("exec", bins.Exec, []string{
-		"-central-url", centralURL,
-		"-node-id", "exec-poc",
-		"-worker", wrapper,
+	daemonURL := "ws://" + daemonAddr + transport.DefaultPath
+	agentProc, err := loopback.Start("agent", bins.Agent, []string{
+		"-daemon-url", daemonURL,
+		"-node-id", "agent-poc",
+		"-plugin-host", wrapper,
 		"-plugin", pluginPath,
 		"-udp-host", "127.0.0.1",
-		"-udp-port-min", strconv.Itoa(int(workerPort)),
-		"-udp-port-max", strconv.Itoa(int(workerPort)),
+		"-udp-port-min", strconv.Itoa(int(pluginHostPort)),
+		"-udp-port-max", strconv.Itoa(int(pluginHostPort)),
 	}, runDir)
 	if err != nil {
-		t.Fatalf("start exec: %v", err)
+		t.Fatalf("start agent: %v", err)
 	}
-	t.Cleanup(execProc.Cleanup)
-	if err := loopback.WaitForSocketFDS(central.PID(), 2, 3*time.Second); err != nil {
-		t.Fatalf("exec did not register with central: %v (exec stderr: %s, central stderr: %s)",
-			err, execProc.Stderr(), central.Stderr())
+	t.Cleanup(agentProc.Cleanup)
+	if err := loopback.WaitForSocketFDS(daemon.PID(), 2, 3*time.Second); err != nil {
+		t.Fatalf("agent did not register with daemon: %v (agent stderr: %s, daemon stderr: %s)",
+			err, agentProc.Stderr(), daemon.Stderr())
 	}
-	if err := loopback.WaitForSocketFDS(execProc.PID(), 1, 3*time.Second); err != nil {
-		t.Fatalf("exec control socket not open: %v (exec stderr: %s)", err, execProc.Stderr())
+	if err := loopback.WaitForSocketFDS(agentProc.PID(), 1, 3*time.Second); err != nil {
+		t.Fatalf("agent control socket not open: %v (agent stderr: %s)", err, agentProc.Stderr())
 	}
 
-	args := clientArgs(centralURL, pluginPath, clientPort, outputPath)
-	clientProc, workerPID := startClientAndWorker(t, bins, args, runDir, workerPIDFile, outputPath)
-	if err := loopback.WaitProcessChild(execProc.PID(), workerPID, 1, 3*time.Second); err != nil {
-		t.Fatalf("worker is not the sole child of exec: %v", err)
+	args := ctlArgs(daemonURL, pluginPath, ctlPort, outputPath)
+	ctlProc, pluginHostPID := startCtlAndPluginHost(t, bins, args, runDir, pluginHostPIDFile, outputPath)
+	if err := loopback.WaitProcessChild(agentProc.PID(), pluginHostPID, 1, 3*time.Second); err != nil {
+		t.Fatalf("plugin host is not the sole child of agent: %v", err)
 	}
-	parentPID, err := loopback.ProcessParent(workerPID)
+	parentPID, err := loopback.ProcessParent(pluginHostPID)
 	if err != nil {
-		t.Fatalf("worker parent: %v", err)
+		t.Fatalf("plugin host parent: %v", err)
 	}
-	if parentPID != execProc.PID() {
-		t.Fatalf("worker parent PID = %d, want exec PID %d", parentPID, execProc.PID())
+	if parentPID != agentProc.PID() {
+		t.Fatalf("plugin host parent PID = %d, want agent PID %d", parentPID, agentProc.PID())
 	}
-	if err := loopback.WaitUDPPortBound(workerPort, 3*time.Second); err != nil {
-		t.Fatalf("worker UDP port not bound while active: %v", err)
+	if err := loopback.WaitUDPPortBound(pluginHostPort, 3*time.Second); err != nil {
+		t.Fatalf("plugin host UDP port not bound while active: %v", err)
 	}
-	if err := loopback.WaitUDPPortBound(clientPort, 3*time.Second); err != nil {
-		t.Fatalf("client UDP port not bound while active: %v", err)
+	if err := loopback.WaitUDPPortBound(ctlPort, 3*time.Second); err != nil {
+		t.Fatalf("control client UDP port not bound while active: %v", err)
 	}
 
 	processes := map[string]int{
-		"harness": os.Getpid(),
-		"central": central.PID(),
-		"exec":    execProc.PID(),
-		"worker":  workerPID,
-		"client":  clientProc.PID(),
+		"harness":     os.Getpid(),
+		"daemon":      daemon.PID(),
+		"agent":       agentProc.PID(),
+		"plugin-host": pluginHostPID,
+		"ctl":         ctlProc.PID(),
 	}
 	seen := make(map[int]string, len(processes))
 	for name, pid := range processes {
@@ -237,32 +237,32 @@ func TestPoCLoopbackAudioRoundTripAndCleanup(t *testing.T) {
 		}
 		seen[pid] = name
 	}
-	if !central.Alive() || !execProc.Alive() || !clientProc.Alive() {
-		t.Fatalf("process exited during active stream: central=%v exec=%v client=%v",
-			central.Alive(), execProc.Alive(), clientProc.Alive())
+	if !daemon.Alive() || !agentProc.Alive() || !ctlProc.Alive() {
+		t.Fatalf("process exited during active stream: daemon=%v agent=%v control client=%v",
+			daemon.Alive(), agentProc.Alive(), ctlProc.Alive())
 	}
-	if !loopback.ProcessAlive(workerPID) {
-		t.Fatalf("worker PID %d is not alive during active stream", workerPID)
+	if !loopback.ProcessAlive(pluginHostPID) {
+		t.Fatalf("plugin host PID %d is not alive during active stream", pluginHostPID)
 	}
 
-	if err := clientProc.Wait(10 * time.Second); err != nil {
+	if err := ctlProc.Wait(10 * time.Second); err != nil {
 		if errors.Is(err, loopback.ErrTimeout) {
-			clientProc.Cleanup()
-			t.Fatalf("client did not finish: stderr=%s", clientProc.Stderr())
+			ctlProc.Cleanup()
+			t.Fatalf("control client did not finish: stderr=%s", ctlProc.Stderr())
 		}
-		t.Fatalf("client exit: %v (stderr: %s)", err, clientProc.Stderr())
+		t.Fatalf("control client exit: %v (stderr: %s)", err, ctlProc.Stderr())
 	}
-	if stderrText := clientProc.Stderr(); strings.TrimSpace(stderrText) != "" {
-		t.Fatalf("client wrote stderr on success: %q", stderrText)
+	if stderrText := ctlProc.Stderr(); strings.TrimSpace(stderrText) != "" {
+		t.Fatalf("control client wrote stderr on success: %q", stderrText)
 	}
 
 	data, err := os.ReadFile(outputPath)
 	if err != nil {
-		t.Fatalf("read client pseudo output: %v", err)
+		t.Fatalf("read control client pseudo output: %v", err)
 	}
-	var got netclient.PseudoOutput
+	var got netctl.PseudoOutput
 	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("decode client pseudo output: %v", err)
+		t.Fatalf("decode control client pseudo output: %v", err)
 	}
 	if got.StreamID == 0 ||
 		got.SampleRate != fixture.SampleRate ||
@@ -279,45 +279,45 @@ func TestPoCLoopbackAudioRoundTripAndCleanup(t *testing.T) {
 		t.Fatalf("pseudo output does not match golden fixture: %v", err)
 	}
 
-	if err := loopback.WaitProcessGone(workerPID, 3*time.Second); err != nil {
-		t.Fatalf("worker not cleaned up after client exit: %v", err)
+	if err := loopback.WaitProcessGone(pluginHostPID, 3*time.Second); err != nil {
+		t.Fatalf("plugin host not cleaned up after control client exit: %v", err)
 	}
-	if err := loopback.WaitProcessChild(execProc.PID(), 0, 0, 3*time.Second); err != nil {
-		t.Fatalf("exec child not cleaned up after client exit: %v", err)
+	if err := loopback.WaitProcessChild(agentProc.PID(), 0, 0, 3*time.Second); err != nil {
+		t.Fatalf("agent child not cleaned up after control client exit: %v", err)
 	}
-	if err := loopback.WaitUDPPortFree(workerPort, 3*time.Second); err != nil {
-		t.Fatalf("worker UDP port after client exit: %v", err)
+	if err := loopback.WaitUDPPortFree(pluginHostPort, 3*time.Second); err != nil {
+		t.Fatalf("plugin host UDP port after control client exit: %v", err)
 	}
-	if err := loopback.WaitUDPPortFree(clientPort, 3*time.Second); err != nil {
-		t.Fatalf("client UDP port after client exit: %v", err)
+	if err := loopback.WaitUDPPortFree(ctlPort, 3*time.Second); err != nil {
+		t.Fatalf("control client UDP port after control client exit: %v", err)
 	}
-	if !central.Alive() || !execProc.Alive() {
-		t.Fatalf("central/exec exited prematurely: central=%v exec=%v", central.Alive(), execProc.Alive())
+	if !daemon.Alive() || !agentProc.Alive() {
+		t.Fatalf("daemon/agent exited prematurely: daemon=%v agent=%v", daemon.Alive(), agentProc.Alive())
 	}
 
-	if err := execProc.Terminate(3 * time.Second); err != nil {
-		t.Fatalf("terminate exec: %v (stderr: %s)", err, execProc.Stderr())
+	if err := agentProc.Terminate(3 * time.Second); err != nil {
+		t.Fatalf("terminate agent: %v (stderr: %s)", err, agentProc.Stderr())
 	}
-	if err := central.Terminate(3 * time.Second); err != nil {
-		t.Fatalf("terminate central: %v (stderr: %s)", err, central.Stderr())
+	if err := daemon.Terminate(3 * time.Second); err != nil {
+		t.Fatalf("terminate daemon: %v (stderr: %s)", err, daemon.Stderr())
 	}
 	for name, pid := range map[string]int{
-		"central": central.PID(),
-		"exec":    execProc.PID(),
-		"worker":  workerPID,
-		"client":  clientProc.PID(),
+		"daemon":      daemon.PID(),
+		"agent":       agentProc.PID(),
+		"plugin-host": pluginHostPID,
+		"ctl":         ctlProc.PID(),
 	} {
 		if err := loopback.WaitProcessGone(pid, 3*time.Second); err != nil {
 			t.Fatalf("%s process remained after shutdown: %v", name, err)
 		}
 	}
-	if err := loopback.WaitUDPPortFree(workerPort, 3*time.Second); err != nil {
-		t.Fatalf("worker UDP port after shutdown: %v", err)
+	if err := loopback.WaitUDPPortFree(pluginHostPort, 3*time.Second); err != nil {
+		t.Fatalf("plugin host UDP port after shutdown: %v", err)
 	}
-	if err := loopback.WaitUDPPortFree(clientPort, 3*time.Second); err != nil {
-		t.Fatalf("client UDP port after shutdown: %v", err)
+	if err := loopback.WaitUDPPortFree(ctlPort, 3*time.Second); err != nil {
+		t.Fatalf("control client UDP port after shutdown: %v", err)
 	}
-	if !loopback.TCPAddressFree(centralAddr) {
-		t.Fatalf("central TCP address %s is still bound after shutdown", centralAddr)
+	if !loopback.TCPAddressFree(daemonAddr) {
+		t.Fatalf("daemon TCP address %s is still bound after shutdown", daemonAddr)
 	}
 }

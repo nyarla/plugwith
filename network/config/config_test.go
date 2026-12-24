@@ -16,11 +16,11 @@ func TestDefaultConfigs(t *testing.T) {
 	if DefaultControlPath != "/v1/control" {
 		t.Fatalf("DefaultControlPath = %q", DefaultControlPath)
 	}
-	if DefaultCentralListenAddr != "127.0.0.1:7070" {
-		t.Fatalf("DefaultCentralListenAddr = %q", DefaultCentralListenAddr)
+	if DefaultDaemonListenAddr != "127.0.0.1:7070" {
+		t.Fatalf("DefaultDaemonListenAddr = %q", DefaultDaemonListenAddr)
 	}
-	if DefaultCentralURL != "ws://127.0.0.1:7070/v1/control" {
-		t.Fatalf("DefaultCentralURL = %q", DefaultCentralURL)
+	if DefaultDaemonURL != "ws://127.0.0.1:7070/v1/control" {
+		t.Fatalf("DefaultDaemonURL = %q", DefaultDaemonURL)
 	}
 	wantAudio := AudioConfig{SampleRate: 48000, Channels: 2, FramesPerPacket: 128}
 	if got := DefaultAudioConfig(); got != wantAudio {
@@ -29,56 +29,56 @@ func TestDefaultConfigs(t *testing.T) {
 	if DefaultSampleRate != 48000 || DefaultChannels != 2 || DefaultFramesPerPacket != 128 {
 		t.Fatalf("audio defaults = %d/%d/%d", DefaultSampleRate, DefaultChannels, DefaultFramesPerPacket)
 	}
-	wantWorkerUDP := UDPConfig{BindHost: "127.0.0.1", PortMin: 20000, PortMax: 20099}
-	if got := DefaultWorkerUDPConfig(); got != wantWorkerUDP {
-		t.Fatalf("DefaultWorkerUDPConfig() = %+v, want %+v", got, wantWorkerUDP)
+	wantPluginHostUDP := UDPConfig{BindHost: "127.0.0.1", PortMin: 20000, PortMax: 20099}
+	if got := DefaultPluginHostUDPConfig(); got != wantPluginHostUDP {
+		t.Fatalf("DefaultPluginHostUDPConfig() = %+v, want %+v", got, wantPluginHostUDP)
 	}
-	wantClientUDP := UDPConfig{BindHost: "127.0.0.1", PortMin: 20100, PortMax: 20199}
-	if got := DefaultClientUDPConfig(); got != wantClientUDP {
-		t.Fatalf("DefaultClientUDPConfig() = %+v, want %+v", got, wantClientUDP)
-	}
-
-	central := DefaultCentralConfig()
-	if central.ListenAddr != DefaultCentralListenAddr || central.Audio != wantAudio {
-		t.Fatalf("DefaultCentralConfig() = %+v", central)
-	}
-	if err := central.Validate(); err != nil {
-		t.Fatalf("DefaultCentralConfig().Validate() = %v", err)
+	wantCtlUDP := UDPConfig{BindHost: "127.0.0.1", PortMin: 20100, PortMax: 20199}
+	if got := DefaultCtlUDPConfig(); got != wantCtlUDP {
+		t.Fatalf("DefaultCtlUDPConfig() = %+v, want %+v", got, wantCtlUDP)
 	}
 
-	exec := DefaultExecConfig()
-	if exec.CentralURL != DefaultCentralURL || exec.NodeID != DefaultExecNodeID ||
-		exec.WorkerPath != DefaultWorkerPath || exec.UDP != wantWorkerUDP ||
-		exec.Audio != wantAudio || len(exec.PluginPaths) != 0 {
-		t.Fatalf("DefaultExecConfig() = %+v", exec)
+	daemon := DefaultDaemonConfig()
+	if daemon.ListenAddr != DefaultDaemonListenAddr || daemon.Audio != wantAudio {
+		t.Fatalf("DefaultDaemonConfig() = %+v", daemon)
 	}
-	if err := exec.Validate(); !errors.Is(err, ErrMissingField) {
-		t.Fatalf("DefaultExecConfig().Validate() = %v, want ErrMissingField", err)
-	}
-	exec.PluginPaths = []string{"/plugins/gain.so"}
-	if err := exec.Validate(); err != nil {
-		t.Fatalf("exec with plugin Validate() = %v", err)
+	if err := daemon.Validate(); err != nil {
+		t.Fatalf("DefaultDaemonConfig().Validate() = %v", err)
 	}
 
-	worker := DefaultWorkerConfig()
-	if worker.PluginPath != "" || worker.UDP != wantWorkerUDP || worker.Audio != wantAudio {
-		t.Fatalf("DefaultWorkerConfig() = %+v", worker)
+	agent := DefaultAgentConfig()
+	if agent.DaemonURL != DefaultDaemonURL || agent.NodeID != DefaultAgentNodeID ||
+		agent.PluginHostPath != DefaultPluginHostPath || agent.UDP != wantPluginHostUDP ||
+		agent.Audio != wantAudio || len(agent.PluginPaths) != 0 {
+		t.Fatalf("DefaultAgentConfig() = %+v", agent)
 	}
-	if err := worker.Validate(); !errors.Is(err, ErrMissingField) {
-		t.Fatalf("DefaultWorkerConfig().Validate() = %v, want ErrMissingField", err)
+	if err := agent.Validate(); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("DefaultAgentConfig().Validate() = %v, want ErrMissingField", err)
 	}
-	worker.PluginPath = "/plugins/gain.so"
-	if err := worker.Validate(); err != nil {
-		t.Fatalf("worker with plugin Validate() = %v", err)
+	agent.PluginPaths = []string{"/plugins/gain.so"}
+	if err := agent.Validate(); err != nil {
+		t.Fatalf("agent with plugin Validate() = %v", err)
 	}
 
-	client := DefaultClientConfig()
-	if client.CentralURL != DefaultCentralURL || client.NodeID != DefaultClientNodeID ||
-		client.UDP != wantClientUDP || client.Audio != wantAudio {
-		t.Fatalf("DefaultClientConfig() = %+v", client)
+	pluginHost := DefaultPluginHostConfig()
+	if pluginHost.PluginPath != "" || pluginHost.UDP != wantPluginHostUDP || pluginHost.Audio != wantAudio {
+		t.Fatalf("DefaultPluginHostConfig() = %+v", pluginHost)
 	}
-	if err := client.Validate(); err != nil {
-		t.Fatalf("DefaultClientConfig().Validate() = %v", err)
+	if err := pluginHost.Validate(); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("DefaultPluginHostConfig().Validate() = %v, want ErrMissingField", err)
+	}
+	pluginHost.PluginPath = "/plugins/gain.so"
+	if err := pluginHost.Validate(); err != nil {
+		t.Fatalf("pluginHost with plugin Validate() = %v", err)
+	}
+
+	ctl := DefaultCtlConfig()
+	if ctl.DaemonURL != DefaultDaemonURL || ctl.NodeID != DefaultCtlNodeID ||
+		ctl.UDP != wantCtlUDP || ctl.Audio != wantAudio {
+		t.Fatalf("DefaultCtlConfig() = %+v", ctl)
+	}
+	if err := ctl.Validate(); err != nil {
+		t.Fatalf("DefaultCtlConfig().Validate() = %v", err)
 	}
 }
 
@@ -110,8 +110,8 @@ func TestAudioConfigValidate(t *testing.T) {
 
 func TestUDPConfigValidate(t *testing.T) {
 	valid := []UDPConfig{
-		DefaultWorkerUDPConfig(),
-		DefaultClientUDPConfig(),
+		DefaultPluginHostUDPConfig(),
+		DefaultCtlUDPConfig(),
 		{BindHost: "127.0.0.1", PortMin: 20000, PortMax: 20000},
 		{BindHost: "::1", PortMin: 30000, PortMax: 30010},
 		{BindHost: "localhost", PortMin: 30000, PortMax: 30010},
@@ -147,34 +147,34 @@ func TestUDPConfigValidate(t *testing.T) {
 	}
 }
 
-func TestCentralConfigValidate(t *testing.T) {
-	valid := []CentralConfig{
-		DefaultCentralConfig(),
+func TestDaemonConfigValidate(t *testing.T) {
+	valid := []DaemonConfig{
+		DefaultDaemonConfig(),
 		{ListenAddr: "[::1]:8080", Audio: DefaultAudioConfig()},
 		{ListenAddr: "localhost:7070", Audio: DefaultAudioConfig()},
 		{ListenAddr: "0.0.0.0:7070", Audio: DefaultAudioConfig()},
 	}
 	for _, cfg := range valid {
 		if err := cfg.Validate(); err != nil {
-			t.Errorf("CentralConfig%+v.Validate() = %v", cfg, err)
+			t.Errorf("DaemonConfig%+v.Validate() = %v", cfg, err)
 		}
 	}
 
 	tests := []struct {
 		name string
-		cfg  CentralConfig
+		cfg  DaemonConfig
 		want error
 	}{
-		{name: "empty listen", cfg: CentralConfig{Audio: DefaultAudioConfig()}, want: ErrMissingField},
-		{name: "whitespace listen", cfg: CentralConfig{ListenAddr: "  ", Audio: DefaultAudioConfig()}, want: ErrMissingField},
-		{name: "leading whitespace", cfg: CentralConfig{ListenAddr: " 127.0.0.1:7070", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
-		{name: "missing port", cfg: CentralConfig{ListenAddr: "127.0.0.1", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
-		{name: "empty host", cfg: CentralConfig{ListenAddr: ":7070", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
-		{name: "port zero", cfg: CentralConfig{ListenAddr: "127.0.0.1:0", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
-		{name: "port too high", cfg: CentralConfig{ListenAddr: "127.0.0.1:65536", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
-		{name: "nonnumeric port", cfg: CentralConfig{ListenAddr: "127.0.0.1:http", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
-		{name: "unresolvable host", cfg: CentralConfig{ListenAddr: "bad host:7070", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
-		{name: "invalid audio", cfg: CentralConfig{ListenAddr: "127.0.0.1:7070", Audio: AudioConfig{SampleRate: 0, Channels: 2, FramesPerPacket: 128}}, want: ErrInvalidAudio},
+		{name: "empty listen", cfg: DaemonConfig{Audio: DefaultAudioConfig()}, want: ErrMissingField},
+		{name: "whitespace listen", cfg: DaemonConfig{ListenAddr: "  ", Audio: DefaultAudioConfig()}, want: ErrMissingField},
+		{name: "leading whitespace", cfg: DaemonConfig{ListenAddr: " 127.0.0.1:7070", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
+		{name: "missing port", cfg: DaemonConfig{ListenAddr: "127.0.0.1", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
+		{name: "empty host", cfg: DaemonConfig{ListenAddr: ":7070", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
+		{name: "port zero", cfg: DaemonConfig{ListenAddr: "127.0.0.1:0", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
+		{name: "port too high", cfg: DaemonConfig{ListenAddr: "127.0.0.1:65536", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
+		{name: "nonnumeric port", cfg: DaemonConfig{ListenAddr: "127.0.0.1:http", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
+		{name: "unresolvable host", cfg: DaemonConfig{ListenAddr: "bad host:7070", Audio: DefaultAudioConfig()}, want: ErrInvalidAddress},
+		{name: "invalid audio", cfg: DaemonConfig{ListenAddr: "127.0.0.1:7070", Audio: AudioConfig{SampleRate: 0, Channels: 2, FramesPerPacket: 128}}, want: ErrInvalidAudio},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -186,15 +186,15 @@ func TestCentralConfigValidate(t *testing.T) {
 }
 
 func TestControlURLValidation(t *testing.T) {
-	exec := func(raw string) error {
-		cfg := DefaultExecConfig()
-		cfg.CentralURL = raw
+	agent := func(raw string) error {
+		cfg := DefaultAgentConfig()
+		cfg.DaemonURL = raw
 		cfg.PluginPaths = []string{"/plugins/gain.so"}
 		return cfg.Validate()
 	}
-	client := func(raw string) error {
-		cfg := DefaultClientConfig()
-		cfg.CentralURL = raw
+	ctl := func(raw string) error {
+		cfg := DefaultCtlConfig()
+		cfg.DaemonURL = raw
 		return cfg.Validate()
 	}
 	valid := []string{
@@ -203,11 +203,11 @@ func TestControlURLValidation(t *testing.T) {
 		"ws://[::1]:7070/v1/control",
 	}
 	for _, raw := range valid {
-		if err := exec(raw); err != nil {
-			t.Errorf("exec URL %q: %v", raw, err)
+		if err := agent(raw); err != nil {
+			t.Errorf("agent URL %q: %v", raw, err)
 		}
-		if err := client(raw); err != nil {
-			t.Errorf("client URL %q: %v", raw, err)
+		if err := ctl(raw); err != nil {
+			t.Errorf("ctl URL %q: %v", raw, err)
 		}
 	}
 
@@ -235,39 +235,39 @@ func TestControlURLValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := exec(tt.raw); !errors.Is(err, tt.want) {
-				t.Errorf("exec Validate() = %v, want %v", err, tt.want)
+			if err := agent(tt.raw); !errors.Is(err, tt.want) {
+				t.Errorf("agent Validate() = %v, want %v", err, tt.want)
 			}
-			if err := client(tt.raw); !errors.Is(err, tt.want) {
-				t.Errorf("client Validate() = %v, want %v", err, tt.want)
+			if err := ctl(tt.raw); !errors.Is(err, tt.want) {
+				t.Errorf("ctl Validate() = %v, want %v", err, tt.want)
 			}
 		})
 	}
 }
 
-func TestExecConfigValidate(t *testing.T) {
-	base := func() ExecConfig {
-		cfg := DefaultExecConfig()
+func TestAgentConfigValidate(t *testing.T) {
+	base := func() AgentConfig {
+		cfg := DefaultAgentConfig()
 		cfg.PluginPaths = []string{"/plugins/gain.so"}
 		return cfg
 	}
 	tests := []struct {
 		name   string
-		mutate func(*ExecConfig)
+		mutate func(*AgentConfig)
 		want   error
 	}{
-		{name: "empty node id", mutate: func(c *ExecConfig) { c.NodeID = "" }, want: ErrMissingField},
-		{name: "whitespace node id", mutate: func(c *ExecConfig) { c.NodeID = "  " }, want: ErrMissingField},
-		{name: "node id newline", mutate: func(c *ExecConfig) { c.NodeID = "exec\n1" }, want: ErrInvalidConfig},
-		{name: "empty worker path", mutate: func(c *ExecConfig) { c.WorkerPath = "" }, want: ErrMissingField},
-		{name: "whitespace worker path", mutate: func(c *ExecConfig) { c.WorkerPath = "   " }, want: ErrMissingField},
-		{name: "worker path NUL", mutate: func(c *ExecConfig) { c.WorkerPath = "/bin/worker\x00" }, want: ErrInvalidConfig},
-		{name: "no plugins", mutate: func(c *ExecConfig) { c.PluginPaths = nil }, want: ErrMissingField},
-		{name: "empty plugin list entry", mutate: func(c *ExecConfig) { c.PluginPaths = []string{""} }, want: ErrMissingField},
-		{name: "empty plugin later entry", mutate: func(c *ExecConfig) { c.PluginPaths = []string{"/a", " "} }, want: ErrMissingField},
-		{name: "plugin path NUL", mutate: func(c *ExecConfig) { c.PluginPaths = []string{"/a\x00"} }, want: ErrInvalidConfig},
-		{name: "bad UDP range", mutate: func(c *ExecConfig) { c.UDP.PortMin = 0 }, want: ErrInvalidPortRange},
-		{name: "bad audio", mutate: func(c *ExecConfig) { c.Audio.Channels = 0 }, want: ErrInvalidAudio},
+		{name: "empty node id", mutate: func(c *AgentConfig) { c.NodeID = "" }, want: ErrMissingField},
+		{name: "whitespace node id", mutate: func(c *AgentConfig) { c.NodeID = "  " }, want: ErrMissingField},
+		{name: "node id newline", mutate: func(c *AgentConfig) { c.NodeID = "agent\n1" }, want: ErrInvalidConfig},
+		{name: "empty pluginHost path", mutate: func(c *AgentConfig) { c.PluginHostPath = "" }, want: ErrMissingField},
+		{name: "whitespace pluginHost path", mutate: func(c *AgentConfig) { c.PluginHostPath = "   " }, want: ErrMissingField},
+		{name: "pluginHost path NUL", mutate: func(c *AgentConfig) { c.PluginHostPath = "/bin/pluginHost\x00" }, want: ErrInvalidConfig},
+		{name: "no plugins", mutate: func(c *AgentConfig) { c.PluginPaths = nil }, want: ErrMissingField},
+		{name: "empty plugin list entry", mutate: func(c *AgentConfig) { c.PluginPaths = []string{""} }, want: ErrMissingField},
+		{name: "empty plugin later entry", mutate: func(c *AgentConfig) { c.PluginPaths = []string{"/a", " "} }, want: ErrMissingField},
+		{name: "plugin path NUL", mutate: func(c *AgentConfig) { c.PluginPaths = []string{"/a\x00"} }, want: ErrInvalidConfig},
+		{name: "bad UDP range", mutate: func(c *AgentConfig) { c.UDP.PortMin = 0 }, want: ErrInvalidPortRange},
+		{name: "bad audio", mutate: func(c *AgentConfig) { c.Audio.Channels = 0 }, want: ErrInvalidAudio},
 	}
 	if err := base().Validate(); err != nil {
 		t.Fatalf("base Validate() = %v", err)
@@ -283,23 +283,23 @@ func TestExecConfigValidate(t *testing.T) {
 	}
 }
 
-func TestWorkerConfigValidate(t *testing.T) {
-	base := func() WorkerConfig {
-		cfg := DefaultWorkerConfig()
+func TestPluginHostConfigValidate(t *testing.T) {
+	base := func() PluginHostConfig {
+		cfg := DefaultPluginHostConfig()
 		cfg.PluginPath = "/plugins/gain.so"
 		return cfg
 	}
 	tests := []struct {
 		name   string
-		mutate func(*WorkerConfig)
+		mutate func(*PluginHostConfig)
 		want   error
 	}{
-		{name: "empty plugin", mutate: func(c *WorkerConfig) { c.PluginPath = "" }, want: ErrMissingField},
-		{name: "whitespace plugin", mutate: func(c *WorkerConfig) { c.PluginPath = "  " }, want: ErrMissingField},
-		{name: "plugin NUL", mutate: func(c *WorkerConfig) { c.PluginPath = "/a\x00" }, want: ErrInvalidConfig},
-		{name: "bad UDP host", mutate: func(c *WorkerConfig) { c.UDP.BindHost = "" }, want: ErrMissingField},
-		{name: "bad UDP range", mutate: func(c *WorkerConfig) { c.UDP.PortMax = 0 }, want: ErrInvalidPortRange},
-		{name: "bad audio", mutate: func(c *WorkerConfig) { c.Audio.FramesPerPacket = 0 }, want: ErrInvalidAudio},
+		{name: "empty plugin", mutate: func(c *PluginHostConfig) { c.PluginPath = "" }, want: ErrMissingField},
+		{name: "whitespace plugin", mutate: func(c *PluginHostConfig) { c.PluginPath = "  " }, want: ErrMissingField},
+		{name: "plugin NUL", mutate: func(c *PluginHostConfig) { c.PluginPath = "/a\x00" }, want: ErrInvalidConfig},
+		{name: "bad UDP host", mutate: func(c *PluginHostConfig) { c.UDP.BindHost = "" }, want: ErrMissingField},
+		{name: "bad UDP range", mutate: func(c *PluginHostConfig) { c.UDP.PortMax = 0 }, want: ErrInvalidPortRange},
+		{name: "bad audio", mutate: func(c *PluginHostConfig) { c.Audio.FramesPerPacket = 0 }, want: ErrInvalidAudio},
 	}
 	if err := base().Validate(); err != nil {
 		t.Fatalf("base Validate() = %v", err)
@@ -315,18 +315,18 @@ func TestWorkerConfigValidate(t *testing.T) {
 	}
 }
 
-func TestClientConfigValidate(t *testing.T) {
-	base := DefaultClientConfig
+func TestCtlConfigValidate(t *testing.T) {
+	base := DefaultCtlConfig
 	tests := []struct {
 		name   string
-		mutate func(*ClientConfig)
+		mutate func(*CtlConfig)
 		want   error
 	}{
-		{name: "empty node id", mutate: func(c *ClientConfig) { c.NodeID = "" }, want: ErrMissingField},
-		{name: "node id newline", mutate: func(c *ClientConfig) { c.NodeID = "client\n1" }, want: ErrInvalidConfig},
-		{name: "bad UDP host", mutate: func(c *ClientConfig) { c.UDP.BindHost = "bad host" }, want: ErrInvalidAddress},
-		{name: "bad UDP range", mutate: func(c *ClientConfig) { c.UDP.PortMin = 30000; c.UDP.PortMax = 29999 }, want: ErrInvalidPortRange},
-		{name: "bad audio", mutate: func(c *ClientConfig) { c.Audio.SampleRate = 0 }, want: ErrInvalidAudio},
+		{name: "empty node id", mutate: func(c *CtlConfig) { c.NodeID = "" }, want: ErrMissingField},
+		{name: "node id newline", mutate: func(c *CtlConfig) { c.NodeID = "ctl\n1" }, want: ErrInvalidConfig},
+		{name: "bad UDP host", mutate: func(c *CtlConfig) { c.UDP.BindHost = "bad host" }, want: ErrInvalidAddress},
+		{name: "bad UDP range", mutate: func(c *CtlConfig) { c.UDP.PortMin = 30000; c.UDP.PortMax = 29999 }, want: ErrInvalidPortRange},
+		{name: "bad audio", mutate: func(c *CtlConfig) { c.Audio.SampleRate = 0 }, want: ErrInvalidAudio},
 	}
 	if err := base().Validate(); err != nil {
 		t.Fatalf("base Validate() = %v", err)
@@ -343,69 +343,69 @@ func TestClientConfigValidate(t *testing.T) {
 }
 
 func TestParseDefaults(t *testing.T) {
-	central, err := ParseCentral(nil, io.Discard)
+	daemon, err := ParseDaemon(nil, io.Discard)
 	if err != nil {
-		t.Fatalf("ParseCentral(nil) = %v", err)
+		t.Fatalf("ParseDaemon(nil) = %v", err)
 	}
-	if !reflect.DeepEqual(central, DefaultCentralConfig()) {
-		t.Fatalf("ParseCentral(nil) = %+v, want %+v", central, DefaultCentralConfig())
+	if !reflect.DeepEqual(daemon, DefaultDaemonConfig()) {
+		t.Fatalf("ParseDaemon(nil) = %+v, want %+v", daemon, DefaultDaemonConfig())
 	}
 
-	client, err := ParseClient(nil, nil)
+	ctl, err := ParseCtl(nil, nil)
 	if err != nil {
-		t.Fatalf("ParseClient(nil) = %v", err)
+		t.Fatalf("ParseCtl(nil) = %v", err)
 	}
-	if !reflect.DeepEqual(client, DefaultClientConfig()) {
-		t.Fatalf("ParseClient(nil) = %+v, want %+v", client, DefaultClientConfig())
+	if !reflect.DeepEqual(ctl, DefaultCtlConfig()) {
+		t.Fatalf("ParseCtl(nil) = %+v, want %+v", ctl, DefaultCtlConfig())
 	}
 
-	exec, err := ParseExec([]string{"-plugin", "/plugins/gain.so"}, io.Discard)
+	agent, err := ParseAgent([]string{"-plugin", "/plugins/gain.so"}, io.Discard)
 	if err != nil {
-		t.Fatalf("ParseExec(default plugin) = %v", err)
+		t.Fatalf("ParseAgent(default plugin) = %v", err)
 	}
-	wantExec := DefaultExecConfig()
+	wantExec := DefaultAgentConfig()
 	wantExec.PluginPaths = []string{"/plugins/gain.so"}
-	if !reflect.DeepEqual(exec, wantExec) {
-		t.Fatalf("ParseExec() = %+v, want %+v", exec, wantExec)
+	if !reflect.DeepEqual(agent, wantExec) {
+		t.Fatalf("ParseAgent() = %+v, want %+v", agent, wantExec)
 	}
 
-	worker, err := ParseWorker([]string{"-plugin", "/plugins/gain.so"}, io.Discard)
+	pluginHost, err := ParsePluginHost([]string{"-plugin", "/plugins/gain.so"}, io.Discard)
 	if err != nil {
-		t.Fatalf("ParseWorker(default plugin) = %v", err)
+		t.Fatalf("ParsePluginHost(default plugin) = %v", err)
 	}
-	wantWorker := DefaultWorkerConfig()
-	wantWorker.PluginPath = "/plugins/gain.so"
-	if !reflect.DeepEqual(worker, wantWorker) {
-		t.Fatalf("ParseWorker() = %+v, want %+v", worker, wantWorker)
+	wantPluginHost := DefaultPluginHostConfig()
+	wantPluginHost.PluginPath = "/plugins/gain.so"
+	if !reflect.DeepEqual(pluginHost, wantPluginHost) {
+		t.Fatalf("ParsePluginHost() = %+v, want %+v", pluginHost, wantPluginHost)
 	}
 
-	if _, err := ParseExec(nil, io.Discard); !errors.Is(err, ErrMissingField) {
-		t.Fatalf("ParseExec(nil) = %v, want ErrMissingField", err)
+	if _, err := ParseAgent(nil, io.Discard); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("ParseAgent(nil) = %v, want ErrMissingField", err)
 	}
-	if _, err := ParseWorker(nil, io.Discard); !errors.Is(err, ErrMissingField) {
-		t.Fatalf("ParseWorker(nil) = %v, want ErrMissingField", err)
+	if _, err := ParsePluginHost(nil, io.Discard); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("ParsePluginHost(nil) = %v, want ErrMissingField", err)
 	}
 }
 
 func TestParseCustomFlags(t *testing.T) {
-	central, err := ParseCentral([]string{
+	daemon, err := ParseDaemon([]string{
 		"-listen", "127.0.0.1:18080",
 		"-sample-rate", "44100",
 		"-channels", "1",
 		"-frames-per-packet", "64",
 	}, io.Discard)
 	if err != nil {
-		t.Fatalf("ParseCentral(custom) = %v", err)
+		t.Fatalf("ParseDaemon(custom) = %v", err)
 	}
-	if central.ListenAddr != "127.0.0.1:18080" ||
-		central.Audio != (AudioConfig{SampleRate: 44100, Channels: 1, FramesPerPacket: 64}) {
-		t.Fatalf("ParseCentral(custom) = %+v", central)
+	if daemon.ListenAddr != "127.0.0.1:18080" ||
+		daemon.Audio != (AudioConfig{SampleRate: 44100, Channels: 1, FramesPerPacket: 64}) {
+		t.Fatalf("ParseDaemon(custom) = %+v", daemon)
 	}
 
-	exec, err := ParseExec([]string{
-		"-central-url", "ws://localhost:18080/v1/control",
-		"-node-id", "exec-test",
-		"-worker", "/opt/plugwith-net-worker",
+	agent, err := ParseAgent([]string{
+		"-daemon-url", "ws://localhost:18080/v1/control",
+		"-node-id", "agent-test",
+		"-plugin-host", "/opt/pwnet-plugin-host",
 		"-plugin", "/plugins/a.clap",
 		"-plugin", "/plugins/b.so",
 		"-udp-host", "127.0.0.1",
@@ -416,18 +416,18 @@ func TestParseCustomFlags(t *testing.T) {
 		"-frames-per-packet", "64",
 	}, io.Discard)
 	if err != nil {
-		t.Fatalf("ParseExec(custom) = %v", err)
+		t.Fatalf("ParseAgent(custom) = %v", err)
 	}
-	if exec.CentralURL != "ws://localhost:18080/v1/control" ||
-		exec.NodeID != "exec-test" ||
-		exec.WorkerPath != "/opt/plugwith-net-worker" ||
-		!reflect.DeepEqual(exec.PluginPaths, []string{"/plugins/a.clap", "/plugins/b.so"}) ||
-		exec.UDP != (UDPConfig{BindHost: "127.0.0.1", PortMin: 21000, PortMax: 21009}) ||
-		exec.Audio != (AudioConfig{SampleRate: 48000, Channels: 2, FramesPerPacket: 64}) {
-		t.Fatalf("ParseExec(custom) = %+v", exec)
+	if agent.DaemonURL != "ws://localhost:18080/v1/control" ||
+		agent.NodeID != "agent-test" ||
+		agent.PluginHostPath != "/opt/pwnet-plugin-host" ||
+		!reflect.DeepEqual(agent.PluginPaths, []string{"/plugins/a.clap", "/plugins/b.so"}) ||
+		agent.UDP != (UDPConfig{BindHost: "127.0.0.1", PortMin: 21000, PortMax: 21009}) ||
+		agent.Audio != (AudioConfig{SampleRate: 48000, Channels: 2, FramesPerPacket: 64}) {
+		t.Fatalf("ParseAgent(custom) = %+v", agent)
 	}
 
-	worker, err := ParseWorker([]string{
+	pluginHost, err := ParsePluginHost([]string{
 		"--plugin=/plugins/gain.so",
 		"-udp-host=127.0.0.1",
 		"-udp-port-min=22000",
@@ -437,17 +437,17 @@ func TestParseCustomFlags(t *testing.T) {
 		"-frames-per-packet=32",
 	}, io.Discard)
 	if err != nil {
-		t.Fatalf("ParseWorker(custom) = %v", err)
+		t.Fatalf("ParsePluginHost(custom) = %v", err)
 	}
-	if worker.PluginPath != "/plugins/gain.so" ||
-		worker.UDP != (UDPConfig{BindHost: "127.0.0.1", PortMin: 22000, PortMax: 22000}) ||
-		worker.Audio != (AudioConfig{SampleRate: 96000, Channels: 1, FramesPerPacket: 32}) {
-		t.Fatalf("ParseWorker(custom) = %+v", worker)
+	if pluginHost.PluginPath != "/plugins/gain.so" ||
+		pluginHost.UDP != (UDPConfig{BindHost: "127.0.0.1", PortMin: 22000, PortMax: 22000}) ||
+		pluginHost.Audio != (AudioConfig{SampleRate: 96000, Channels: 1, FramesPerPacket: 32}) {
+		t.Fatalf("ParsePluginHost(custom) = %+v", pluginHost)
 	}
 
-	client, err := ParseClient([]string{
-		"-central-url", "ws://127.0.0.1:19090/v1/control",
-		"-node-id", "client-test",
+	ctl, err := ParseCtl([]string{
+		"-daemon-url", "ws://127.0.0.1:19090/v1/control",
+		"-node-id", "ctl-test",
 		"-udp-host", "::1",
 		"-udp-port-min", "23000",
 		"-udp-port-max", "23010",
@@ -456,13 +456,13 @@ func TestParseCustomFlags(t *testing.T) {
 		"-frames-per-packet", "128",
 	}, io.Discard)
 	if err != nil {
-		t.Fatalf("ParseClient(custom) = %v", err)
+		t.Fatalf("ParseCtl(custom) = %v", err)
 	}
-	if client.CentralURL != "ws://127.0.0.1:19090/v1/control" ||
-		client.NodeID != "client-test" ||
-		client.UDP != (UDPConfig{BindHost: "::1", PortMin: 23000, PortMax: 23010}) ||
-		client.Audio != (AudioConfig{SampleRate: 44100, Channels: 2, FramesPerPacket: 128}) {
-		t.Fatalf("ParseClient(custom) = %+v", client)
+	if ctl.DaemonURL != "ws://127.0.0.1:19090/v1/control" ||
+		ctl.NodeID != "ctl-test" ||
+		ctl.UDP != (UDPConfig{BindHost: "::1", PortMin: 23000, PortMax: 23010}) ||
+		ctl.Audio != (AudioConfig{SampleRate: 44100, Channels: 2, FramesPerPacket: 128}) {
+		t.Fatalf("ParseCtl(custom) = %+v", ctl)
 	}
 }
 
@@ -473,113 +473,113 @@ func TestParseErrors(t *testing.T) {
 		want  error
 	}{
 		{
-			name: "central unexpected arg",
+			name: "daemon unexpected arg",
 			parse: func(out io.Writer) error {
-				_, err := ParseCentral([]string{"extra"}, out)
+				_, err := ParseDaemon([]string{"extra"}, out)
 				return err
 			},
 			want: ErrUnexpectedArgs,
 		},
 		{
-			name: "exec unexpected arg",
+			name: "agent unexpected arg",
 			parse: func(out io.Writer) error {
-				_, err := ParseExec([]string{"-plugin", "/a", "extra"}, out)
+				_, err := ParseAgent([]string{"-plugin", "/a", "extra"}, out)
 				return err
 			},
 			want: ErrUnexpectedArgs,
 		},
 		{
-			name: "worker unexpected arg",
+			name: "pluginHost unexpected arg",
 			parse: func(out io.Writer) error {
-				_, err := ParseWorker([]string{"-plugin", "/a", "extra"}, out)
+				_, err := ParsePluginHost([]string{"-plugin", "/a", "extra"}, out)
 				return err
 			},
 			want: ErrUnexpectedArgs,
 		},
 		{
-			name: "client unexpected arg",
+			name: "ctl unexpected arg",
 			parse: func(out io.Writer) error {
-				_, err := ParseClient([]string{"extra"}, out)
+				_, err := ParseCtl([]string{"extra"}, out)
 				return err
 			},
 			want: ErrUnexpectedArgs,
 		},
 		{
-			name: "central invalid listen",
+			name: "daemon invalid listen",
 			parse: func(out io.Writer) error {
-				_, err := ParseCentral([]string{"-listen", "127.0.0.1"}, out)
+				_, err := ParseDaemon([]string{"-listen", "127.0.0.1"}, out)
 				return err
 			},
 			want: ErrInvalidAddress,
 		},
 		{
-			name: "central sample-rate overflow",
+			name: "daemon sample-rate overflow",
 			parse: func(out io.Writer) error {
-				_, err := ParseCentral([]string{"-sample-rate", "4294967296"}, out)
+				_, err := ParseDaemon([]string{"-sample-rate", "4294967296"}, out)
 				return err
 			},
 			want: ErrInvalidAudio,
 		},
 		{
-			name: "central channels overflow",
+			name: "daemon channels overflow",
 			parse: func(out io.Writer) error {
-				_, err := ParseCentral([]string{"-channels", "65536"}, out)
+				_, err := ParseDaemon([]string{"-channels", "65536"}, out)
 				return err
 			},
 			want: ErrInvalidAudio,
 		},
 		{
-			name: "exec missing plugin",
+			name: "agent missing plugin",
 			parse: func(out io.Writer) error {
-				_, err := ParseExec(nil, out)
+				_, err := ParseAgent(nil, out)
 				return err
 			},
 			want: ErrMissingField,
 		},
 		{
-			name: "exec port overflow",
+			name: "agent port overflow",
 			parse: func(out io.Writer) error {
-				_, err := ParseExec([]string{"-plugin", "/a", "-udp-port-min", "65536"}, out)
+				_, err := ParseAgent([]string{"-plugin", "/a", "-udp-port-min", "65536"}, out)
 				return err
 			},
 			want: ErrInvalidPortRange,
 		},
 		{
-			name: "exec port range reversed",
+			name: "agent port range reversed",
 			parse: func(out io.Writer) error {
-				_, err := ParseExec([]string{"-plugin", "/a", "-udp-port-min", "30000", "-udp-port-max", "29999"}, out)
+				_, err := ParseAgent([]string{"-plugin", "/a", "-udp-port-min", "30000", "-udp-port-max", "29999"}, out)
 				return err
 			},
 			want: ErrInvalidPortRange,
 		},
 		{
-			name: "worker missing plugin",
+			name: "pluginHost missing plugin",
 			parse: func(out io.Writer) error {
-				_, err := ParseWorker(nil, out)
+				_, err := ParsePluginHost(nil, out)
 				return err
 			},
 			want: ErrMissingField,
 		},
 		{
-			name: "worker frames overflow",
+			name: "pluginHost frames overflow",
 			parse: func(out io.Writer) error {
-				_, err := ParseWorker([]string{"-plugin", "/a", "-frames-per-packet", "65536"}, out)
+				_, err := ParsePluginHost([]string{"-plugin", "/a", "-frames-per-packet", "65536"}, out)
 				return err
 			},
 			want: ErrInvalidAudio,
 		},
 		{
-			name: "client invalid URL",
+			name: "ctl invalid URL",
 			parse: func(out io.Writer) error {
-				_, err := ParseClient([]string{"-central-url", "http://127.0.0.1:7070/v1/control"}, out)
+				_, err := ParseCtl([]string{"-daemon-url", "http://127.0.0.1:7070/v1/control"}, out)
 				return err
 			},
 			want: ErrInvalidAddress,
 		},
 		{
-			name: "client empty node id",
+			name: "ctl empty node id",
 			parse: func(out io.Writer) error {
-				_, err := ParseClient([]string{"-node-id", "  "}, out)
+				_, err := ParseCtl([]string{"-node-id", "  "}, out)
 				return err
 			},
 			want: ErrMissingField,
@@ -595,16 +595,16 @@ func TestParseErrors(t *testing.T) {
 		})
 	}
 
-	var zeroCentral CentralConfig
-	cfg, err := ParseCentral([]string{"-unknown"}, io.Discard)
+	var zeroCentral DaemonConfig
+	cfg, err := ParseDaemon([]string{"-unknown"}, io.Discard)
 	if err == nil || !reflect.DeepEqual(cfg, zeroCentral) {
-		t.Fatalf("ParseCentral(unknown) = %+v, %v; want zero, error", cfg, err)
+		t.Fatalf("ParseDaemon(unknown) = %+v, %v; want zero, error", cfg, err)
 	}
-	if _, err := ParseCentral([]string{"-sample-rate", "not-a-number"}, io.Discard); err == nil {
-		t.Fatal("ParseCentral(invalid int) succeeded")
+	if _, err := ParseDaemon([]string{"-sample-rate", "not-a-number"}, io.Discard); err == nil {
+		t.Fatal("ParseDaemon(invalid int) succeeded")
 	}
-	if _, err := ParseCentral([]string{"-channels=-1"}, io.Discard); err == nil {
-		t.Fatal("ParseCentral(negative channel) succeeded")
+	if _, err := ParseDaemon([]string{"-channels=-1"}, io.Discard); err == nil {
+		t.Fatal("ParseDaemon(negative channel) succeeded")
 	}
 }
 
@@ -615,36 +615,36 @@ func TestParseHelp(t *testing.T) {
 		want  string
 	}{
 		{
-			name: "central",
+			name: "daemon",
 			parse: func(out io.Writer) error {
-				_, err := ParseCentral([]string{"-h"}, out)
+				_, err := ParseDaemon([]string{"-h"}, out)
 				return err
 			},
 			want: "-listen",
 		},
 		{
-			name: "exec",
+			name: "agent",
 			parse: func(out io.Writer) error {
-				_, err := ParseExec([]string{"--help"}, out)
+				_, err := ParseAgent([]string{"--help"}, out)
 				return err
 			},
 			want: "-plugin",
 		},
 		{
-			name: "worker",
+			name: "pluginHost",
 			parse: func(out io.Writer) error {
-				_, err := ParseWorker([]string{"-h"}, out)
+				_, err := ParsePluginHost([]string{"-h"}, out)
 				return err
 			},
 			want: "-udp-port-min",
 		},
 		{
-			name: "client",
+			name: "ctl",
 			parse: func(out io.Writer) error {
-				_, err := ParseClient([]string{"-h"}, out)
+				_, err := ParseCtl([]string{"-h"}, out)
 				return err
 			},
-			want: "-central-url",
+			want: "-daemon-url",
 		},
 	}
 	for _, tt := range tests {
@@ -661,8 +661,8 @@ func TestParseHelp(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if _, err := ParseCentral([]string{"-unknown"}, &buf); err == nil {
-		t.Fatal("ParseCentral(-unknown) succeeded")
+	if _, err := ParseDaemon([]string{"-unknown"}, &buf); err == nil {
+		t.Fatal("ParseDaemon(-unknown) succeeded")
 	}
 	if !strings.Contains(buf.String(), "flag provided but not defined") {
 		t.Fatalf("unknown flag output %q", buf.String())
@@ -695,8 +695,8 @@ func TestAudioConfigOptionalCodecFields(t *testing.T) {
 	}
 }
 
-func TestParseOptionalAudioAndWorkerFrameFlags(t *testing.T) {
-	worker, err := ParseWorker([]string{
+func TestParseOptionalAudioAndPluginHostFrameFlags(t *testing.T) {
+	pluginHost, err := ParsePluginHost([]string{
 		"-plugin", "/plugins/gain.clap",
 		"-max-packet-size", "2048",
 		"-packet-version", "2",
@@ -704,13 +704,13 @@ func TestParseOptionalAudioAndWorkerFrameFlags(t *testing.T) {
 		"-max-frame-bytes", "4096",
 	}, io.Discard)
 	if err != nil {
-		t.Fatalf("ParseWorker(custom) = %v", err)
+		t.Fatalf("ParsePluginHost(custom) = %v", err)
 	}
-	if worker.Audio.MaxPacketSize != 2048 || worker.Audio.Version != 2 || worker.Audio.Magic != "TEST" {
-		t.Fatalf("worker audio = %+v", worker.Audio)
+	if pluginHost.Audio.MaxPacketSize != 2048 || pluginHost.Audio.Version != 2 || pluginHost.Audio.Magic != "TEST" {
+		t.Fatalf("pluginHost audio = %+v", pluginHost.Audio)
 	}
-	if worker.MaxFrameBytes != 4096 {
-		t.Fatalf("worker MaxFrameBytes = %d, want 4096", worker.MaxFrameBytes)
+	if pluginHost.MaxFrameBytes != 4096 {
+		t.Fatalf("pluginHost MaxFrameBytes = %d, want 4096", pluginHost.MaxFrameBytes)
 	}
 
 	for _, parse := range []struct {
@@ -718,24 +718,24 @@ func TestParseOptionalAudioAndWorkerFrameFlags(t *testing.T) {
 		fn   func([]string, io.Writer) error
 	}{
 		{
-			name: "central",
+			name: "daemon",
 			fn: func(args []string, out io.Writer) error {
-				cfg, err := ParseCentral(args, out)
+				cfg, err := ParseDaemon(args, out)
 				if err == nil {
 					if cfg.Audio.MaxPacketSize != 2048 || cfg.Audio.Version != 2 || cfg.Audio.Magic != "TEST" {
-						return fmt.Errorf("central audio = %+v", cfg.Audio)
+						return fmt.Errorf("daemon audio = %+v", cfg.Audio)
 					}
 				}
 				return err
 			},
 		},
 		{
-			name: "client",
+			name: "ctl",
 			fn: func(args []string, out io.Writer) error {
-				cfg, err := ParseClient(args, out)
+				cfg, err := ParseCtl(args, out)
 				if err == nil {
 					if cfg.Audio.MaxPacketSize != 2048 || cfg.Audio.Version != 2 || cfg.Audio.Magic != "TEST" {
-						return fmt.Errorf("client audio = %+v", cfg.Audio)
+						return fmt.Errorf("ctl audio = %+v", cfg.Audio)
 					}
 				}
 				return err
@@ -761,13 +761,13 @@ func TestParseOptionalAudioAndWorkerFrameFlags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := ParseWorker(tt.args, io.Discard); !errors.Is(err, tt.want) {
-				t.Fatalf("ParseWorker error = %v, want %v", err, tt.want)
+			if _, err := ParsePluginHost(tt.args, io.Discard); !errors.Is(err, tt.want) {
+				t.Fatalf("ParsePluginHost error = %v, want %v", err, tt.want)
 			}
 		})
 	}
 
-	bad := DefaultWorkerConfig()
+	bad := DefaultPluginHostConfig()
 	bad.PluginPath = "/a"
 	bad.MaxFrameBytes = -1
 	if err := bad.Validate(); !errors.Is(err, ErrInvalidConfig) {
@@ -775,50 +775,50 @@ func TestParseOptionalAudioAndWorkerFrameFlags(t *testing.T) {
 	}
 }
 
-func TestClientControlFlagsAndValidation(t *testing.T) {
-	cfg, err := ParseClient([]string{
+func TestCtlControlFlagsAndValidation(t *testing.T) {
+	cfg, err := ParseCtl([]string{
 		"-plugin", "/plugins/gain.clap",
 		"-plugin-id", "jp.nyarla.plugwith.gain",
-		"-target-node-id", "exec-1",
+		"-target-node-id", "agent-1",
 		"-duration", "250ms",
 		"-output", "/tmp/plugwith-output.json",
 	}, io.Discard)
 	if err != nil {
-		t.Fatalf("ParseClient(control flags) = %v", err)
+		t.Fatalf("ParseCtl(control flags) = %v", err)
 	}
 	if cfg.PluginPath != "/plugins/gain.clap" ||
 		cfg.PluginID != "jp.nyarla.plugwith.gain" ||
-		cfg.TargetNodeID != "exec-1" ||
+		cfg.TargetNodeID != "agent-1" ||
 		cfg.Duration != 250*time.Millisecond ||
 		cfg.OutputPath != "/tmp/plugwith-output.json" {
-		t.Fatalf("ParseClient(control flags) = %+v", cfg)
+		t.Fatalf("ParseCtl(control flags) = %+v", cfg)
 	}
 
 	tests := []struct {
 		name   string
-		mutate func(*ClientConfig)
+		mutate func(*CtlConfig)
 		want   error
 	}{
-		{name: "blank plugin path", mutate: func(c *ClientConfig) { c.PluginPath = "  " }, want: ErrMissingField},
-		{name: "plugin path NUL", mutate: func(c *ClientConfig) { c.PluginPath = "/a\x00" }, want: ErrInvalidConfig},
-		{name: "blank plugin id", mutate: func(c *ClientConfig) { c.PluginID = "  " }, want: ErrMissingField},
-		{name: "plugin id newline", mutate: func(c *ClientConfig) { c.PluginID = "a\nb" }, want: ErrInvalidConfig},
-		{name: "blank target node", mutate: func(c *ClientConfig) { c.TargetNodeID = "  " }, want: ErrMissingField},
-		{name: "target node newline", mutate: func(c *ClientConfig) { c.TargetNodeID = "a\nb" }, want: ErrInvalidConfig},
-		{name: "negative duration", mutate: func(c *ClientConfig) { c.Duration = -time.Second }, want: ErrInvalidConfig},
-		{name: "blank output path", mutate: func(c *ClientConfig) { c.OutputPath = "  " }, want: ErrMissingField},
-		{name: "output path NUL", mutate: func(c *ClientConfig) { c.OutputPath = "/tmp/a\x00b" }, want: ErrInvalidConfig},
+		{name: "blank plugin path", mutate: func(c *CtlConfig) { c.PluginPath = "  " }, want: ErrMissingField},
+		{name: "plugin path NUL", mutate: func(c *CtlConfig) { c.PluginPath = "/a\x00" }, want: ErrInvalidConfig},
+		{name: "blank plugin id", mutate: func(c *CtlConfig) { c.PluginID = "  " }, want: ErrMissingField},
+		{name: "plugin id newline", mutate: func(c *CtlConfig) { c.PluginID = "a\nb" }, want: ErrInvalidConfig},
+		{name: "blank target node", mutate: func(c *CtlConfig) { c.TargetNodeID = "  " }, want: ErrMissingField},
+		{name: "target node newline", mutate: func(c *CtlConfig) { c.TargetNodeID = "a\nb" }, want: ErrInvalidConfig},
+		{name: "negative duration", mutate: func(c *CtlConfig) { c.Duration = -time.Second }, want: ErrInvalidConfig},
+		{name: "blank output path", mutate: func(c *CtlConfig) { c.OutputPath = "  " }, want: ErrMissingField},
+		{name: "output path NUL", mutate: func(c *CtlConfig) { c.OutputPath = "/tmp/a\x00b" }, want: ErrInvalidConfig},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := DefaultClientConfig()
+			cfg := DefaultCtlConfig()
 			tt.mutate(&cfg)
 			if err := cfg.Validate(); !errors.Is(err, tt.want) {
 				t.Fatalf("Validate() = %v, want %v", err, tt.want)
 			}
 		})
 	}
-	if _, err := ParseClient([]string{"-plugin", "/a", "-duration", "-1s"}, io.Discard); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("ParseClient(negative duration) = %v, want ErrInvalidConfig", err)
+	if _, err := ParseCtl([]string{"-plugin", "/a", "-duration", "-1s"}, io.Discard); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("ParseCtl(negative duration) = %v, want ErrInvalidConfig", err)
 	}
 }

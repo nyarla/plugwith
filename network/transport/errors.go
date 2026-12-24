@@ -1,5 +1,5 @@
 // Package transport implements the shared WebSocket control-plane transport
-// used by the central node, execution nodes, and clients.
+// used by the daemon, agents, and control clients.
 package transport
 
 import "errors"
