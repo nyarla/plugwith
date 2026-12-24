@@ -22,6 +22,7 @@ type Session struct {
 	SampleRate  uint32
 	State       proto.SessionState
 	Instances   []Instance
+	Connections []Connection
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
@@ -117,6 +118,7 @@ func (s *Server) sessionSnapshotLocked(sess *sessionState) Session {
 		CreatedAt:   sess.createdAt,
 		UpdatedAt:   sess.updatedAt,
 		Instances:   make([]Instance, 0, len(instances)),
+		Connections: s.connectionSnapshotsForSessionLocked(sess.id),
 	}
 	for _, inst := range instances {
 		out.Instances = append(out.Instances, Instance{
@@ -347,6 +349,10 @@ func (s *Server) handleInstanceDestroy(ctx context.Context, node Node, req *prot
 	nodeInstanceID := inst.nodeInstanceID
 	s.sessionMu.Unlock()
 
+	if perr := s.closeInstanceConnections(sess.id, payload.InstanceID, "instance destroy"); perr != nil {
+		return nil, perr
+	}
+
 	reqCtx, cancel := s.nodeContext(s.opts.RequestTimeout)
 	msg, err := s.Request(reqCtx, nodeID, proto.TypeInstanceDestroy, req.SessionID, &proto.InstanceDestroy{InstanceID: nodeInstanceID})
 	cancel()
@@ -492,6 +498,25 @@ func firstPluginRef(selection proto.PluginSelection) string {
 	return selection.ID
 }
 
+func (s *Server) markSessionFailed(sess *sessionState) {
+	if sess == nil {
+		return
+	}
+	now := time.Now()
+	s.sessionMu.Lock()
+	if sess.state != proto.SessionStopped {
+		sess.state = proto.SessionFailed
+		sess.updatedAt = now
+		for _, inst := range sess.instances {
+			if inst.state != proto.InstanceStopped {
+				inst.state = proto.InstanceFailed
+				inst.updatedAt = now
+			}
+		}
+	}
+	s.sessionMu.Unlock()
+}
+
 func (s *Server) closeSessionSerialized(sess *sessionState, reason string) *proto.Error {
 	s.sessionMu.Lock()
 	nodeIDs := make([]string, 0, len(sess.nodes))
@@ -501,6 +526,10 @@ func (s *Server) closeSessionSerialized(sess *sessionState, reason string) *prot
 	sort.Strings(nodeIDs)
 	s.sessionMu.Unlock()
 
+	if perr := s.closeSessionConnections(sess.id, reason); perr != nil {
+		s.markSessionFailed(sess)
+		return perr
+	}
 	var firstErr *proto.Error
 	for _, nodeID := range nodeIDs {
 		reqCtx, cancel := s.nodeContext(s.opts.RequestTimeout)
@@ -677,9 +706,19 @@ type lostEventNotice struct {
 	message     string
 }
 
+type lostStreamNotice struct {
+	ownerNodeID       string
+	sessionID         string
+	streamID          uint64
+	sourceNodeID      string
+	destinationNodeID string
+	message           string
+}
+
 func (s *Server) handleExecNodeRemoved(execNodeID string) {
 	now := time.Now()
 	var notices []lostEventNotice
+	var streamNotices []lostStreamNotice
 	s.sessionMu.Lock()
 	for _, sess := range s.sessions {
 		delete(sess.nodes, execNodeID)
@@ -702,7 +741,53 @@ func (s *Server) handleExecNodeRemoved(execNodeID string) {
 			})
 		}
 	}
+	for _, conn := range s.connections {
+		if conn.sourceNodeID != execNodeID && conn.destinationNodeID != execNodeID {
+			continue
+		}
+		if conn.state == proto.StreamStopped || conn.state == proto.StreamFailed {
+			continue
+		}
+		conn.state = proto.StreamFailed
+		conn.lastErr = &proto.Error{
+			Code:    proto.ErrorCodeNodeUnavailable,
+			Message: fmt.Sprintf("execution node %q disconnected", execNodeID),
+		}
+		conn.updatedAt = now
+		var ownerNodeID string
+		if sess := s.sessions[conn.sessionID]; sess != nil {
+			ownerNodeID = sess.ownerNodeID
+			if sess.state != proto.SessionStopped && sess.state != proto.SessionFailed {
+				sess.state = proto.SessionFailed
+				sess.updatedAt = now
+			}
+		}
+		streamNotices = append(streamNotices, lostStreamNotice{
+			ownerNodeID:       ownerNodeID,
+			sessionID:         conn.sessionID,
+			streamID:          conn.streamID,
+			sourceNodeID:      conn.sourceNodeID,
+			destinationNodeID: conn.destinationNodeID,
+			message:           fmt.Sprintf("execution node %q disconnected", execNodeID),
+		})
+	}
 	s.sessionMu.Unlock()
+	for _, notice := range streamNotices {
+		s.forwardEventToNode(notice.ownerNodeID, proto.TypeEventStreamState, notice.sessionID, &proto.EventStreamState{
+			StreamID: notice.streamID,
+			State:    proto.StreamFailed,
+			Error: &proto.Error{
+				Code:    proto.ErrorCodeNodeUnavailable,
+				Message: notice.message,
+			},
+		})
+		if notice.sourceNodeID != execNodeID && notice.sourceNodeID != "" {
+			s.bestEffortStreamClose(notice.sourceNodeID, notice.sessionID, notice.streamID, "exec node disconnected")
+		}
+		if notice.destinationNodeID != execNodeID && notice.destinationNodeID != notice.sourceNodeID && notice.destinationNodeID != "" {
+			s.bestEffortStreamClose(notice.destinationNodeID, notice.sessionID, notice.streamID, "exec node disconnected")
+		}
+	}
 	for _, notice := range notices {
 		s.forwardEventToNode(notice.ownerNodeID, proto.TypeEventInstanceLost, notice.sessionID, &proto.EventInstanceLost{
 			InstanceID: notice.instanceID,
@@ -726,6 +811,7 @@ func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
 		now := time.Now()
 		var ownerNodeID string
 		var shouldForward bool
+		var streamNotices []lostStreamNotice
 		s.sessionMu.Lock()
 		sess := s.sessions[msg.SessionID]
 		if sess != nil {
@@ -746,12 +832,51 @@ func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
 					sess.state = proto.SessionFailed
 					sess.updatedAt = now
 				}
+				for _, conn := range s.connections {
+					if conn.sessionID != sess.id {
+						continue
+					}
+					if !((conn.sourceNodeID == nodeID && conn.sourceInstanceID == matched.id) ||
+						(conn.destinationNodeID == nodeID && conn.destinationInstance == matched.id)) {
+						continue
+					}
+					if conn.state == proto.StreamStopped {
+						continue
+					}
+					conn.state = proto.StreamFailed
+					errCode := forward.Code
+					if errCode == "" {
+						errCode = proto.ErrorCodeNodeUnavailable
+					}
+					message := forward.Message
+					if message == "" {
+						message = "instance lost"
+					}
+					conn.lastErr = &proto.Error{Code: errCode, Message: message}
+					conn.updatedAt = now
+					streamNotices = append(streamNotices, lostStreamNotice{
+						ownerNodeID:       ownerNodeID,
+						sessionID:         sess.id,
+						streamID:          conn.streamID,
+						sourceNodeID:      conn.sourceNodeID,
+						destinationNodeID: conn.destinationNodeID,
+						message:           message,
+					})
+				}
 				shouldForward = true
 			}
 		}
 		s.sessionMu.Unlock()
 		if shouldForward {
 			s.forwardEventToNode(ownerNodeID, msg.Type, msg.SessionID, &forward)
+		}
+		for _, notice := range streamNotices {
+			if notice.sourceNodeID != "" {
+				s.bestEffortStreamClose(notice.sourceNodeID, notice.sessionID, notice.streamID, "instance lost")
+			}
+			if notice.destinationNodeID != notice.sourceNodeID && notice.destinationNodeID != "" {
+				s.bestEffortStreamClose(notice.destinationNodeID, notice.sessionID, notice.streamID, "instance lost")
+			}
 		}
 	case proto.TypeEventStreamState:
 		payload, ok := msg.Payload.(*proto.EventStreamState)
@@ -771,6 +896,13 @@ func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
 		if sess != nil {
 			hasSession = true
 			ownerNodeID = sess.ownerNodeID
+			connectionMatched := false
+			if conn := s.connectionByStreamLocked(msg.SessionID, payload.StreamID); conn != nil {
+				if nodeID != "" && (nodeID == conn.sourceNodeID || nodeID == conn.destinationNodeID) {
+					s.markConnectionStreamStateLocked(conn, payload.State, payload.Error, now)
+					connectionMatched = true
+				}
+			}
 			if payload.State == proto.StreamStarted && (sess.state == proto.SessionConfiguring || sess.state == proto.SessionRunning) {
 				if sess.state == proto.SessionConfiguring {
 					sess.state = proto.SessionRunning
@@ -783,6 +915,10 @@ func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
 						sess.updatedAt = now
 					}
 				}
+			}
+			if connectionMatched && payload.State == proto.StreamFailed && (sess.state == proto.SessionConfiguring || sess.state == proto.SessionRunning) {
+				sess.state = proto.SessionFailed
+				sess.updatedAt = now
 			}
 		}
 		s.sessionMu.Unlock()

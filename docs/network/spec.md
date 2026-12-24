@@ -1077,8 +1077,135 @@ NET-013 以降で追加する。
   `SessionIDPrefix`、`InstanceIDPrefix`、`Audio` を追加する。負のタイムアウトや
   不正な `Audio` は `ErrInvalidOptions` で拒否し、`Audio` のゼロ値は既定音声
   設定として扱う。
-- 組み込み処理は `hello` / `heartbeat` / `session.*` / `instance.*` に優先し、
-  それ以外の要求だけを `Options.Handler` へ委譲する。
+- 組み込み処理は `hello` / `heartbeat` / `session.*` / `instance.*` /
+  `connection.*` に優先し、それ以外の要求だけを `Options.Handler` へ委譲する。
+
+## 中央ノードの接続とストリーム管理（NET-013 で確定）
+
+中央ノードは `connection.create` / `connection.remove` を組み込みで処理し、
+UDP 音声ストリームの ID 割り当て、両端のエンドポイント解決、`stream.open` /
+`stream.start` / `stream.close` の順序制御、接続状態とクリーンアップを
+`network/central` で管理する。処理はサーバと対象ノードの間で
+`network/transport` の要求 ID 対応付けを使い、クライアントへの応答は元の
+要求の `replyTo` に対応付けて返す。
+
+### 接続とストリームの状態
+
+- 接続は `source`（送信側）と `destination`（受信側）のエンドポイント参照、
+  解決したノード ID・インスタンス ID・UDP エンドポイント、音声パラメータ、
+  状態 `created` / `started` / `stopped` / `failed` を持つ。`stream.open`
+  成功後に `created` として登録し、`stream.start` 成功で `started` にする。
+  失敗時はエラーを保持して `failed` になる。
+- `Server.Connections()` / `Server.Connection(id)` は作成順の接続スナップショット
+  （`Connection`）を返し、`Session` スナップショットの `Connections` にも
+  そのセッションの接続を含める。返却するスライスとエンドポイントはコピーで
+  あり、呼び出し側の変更はサーバ状態へ影響しない。
+- 接続 ID は既定接頭辞 `conn-`（`Options.ConnectionIDPrefix` で変更可）、
+  ストリーム ID は中央ノード内で一意な正の 64 ビット値（1 始まり）を割り当てる。
+  ストリーム ID は作成処理中に予約し、`connection.create` が成立しなかった場合や
+  ロールバックした場合は接続状態を残さず予約を解放する。正常に登録された
+  接続は `connection.remove`、セッション終了、または失敗後のクリーンアップで
+  削除する。`event.stream_state` の `stopped` や失敗イベントで状態が変わった
+  記録は、明示的な削除またはセッション終了までスナップショットに残る。
+
+### `connection.create`
+
+- 所有者クライアントだけがアクティブなセッション（`configuring` / `running`）
+  に対して送れる。実行ノードや他クライアントは `permission_denied`、存在しない・
+  停止済み・失敗済みセッションは `unknown_session` とする。PoC は 1 セッション
+  1 接続のため、アクティブな接続（`created` / `started`）がある状態の作成は
+  `connection_conflict` とする。
+- `sampleRate` は 0 のときセッションの値を使い、非 0 でセッション／中央ノードの
+  音声設定と異なる場合は `sample_rate_mismatch` を返す。`channels` と
+  `framesPerPacket` は 0 のとき中央ノードの音声設定を使い、非 0 で一致しない
+  場合は `invalid_message` を返す。
+- `source` / `destination` の `EndpointRef` は次のように解決する。PoC の標準経路は
+  クライアントを `source`、ワーカー上のインスタンスを `destination` とする
+  client→worker である（逆方向はクライアントが `stream.open` / `stream.start` を
+  受け、実行ノード側も `stream.start` を受けられる場合のみ成立し、PoC の
+  結合テスト対象外とする）。
+  - `instanceId` は同じセッションの未停止インスタンス（`created` / `started`）
+    を参照し、エンドポイントはインスタンス作成結果の `udpEndpoint` を使う。
+    存在しない・停止済み・失敗済みインスタンスは `unknown_instance`、
+    インスタンスに UDP エンドポイントが無い場合は `udp_unreachable` とする。
+    `nodeId` も指定された場合はインスタンスの所有ノードと一致しなければ
+    `invalid_message` とする。
+  - `nodeId` は登録済みの生存ノードをノード ID、次に `hello.name` で照合する。
+    クライアントノードはセッション所有者本人のみ許可し、他クライアントは
+    `permission_denied` とする。実行ノードを指定した場合は同じセッションの
+    未停止インスタンスがあり、そのインスタンスにエンドポイントがあれば使う。
+    インスタンスが無い、またはインスタンスのエンドポイントが無い場合は
+    `hello.udpEndpoint` を使う。
+  - ノードが見つからない・切断済みの場合は `node_unavailable`、ノードまたは
+    インスタンスに UDP エンドポイントが無い場合は `udp_unreachable` を返す。
+    接続失敗時の `port` 文字列は PoC では照合に使わない。
+  - `source` と `destination` が同じノード・インスタンス・エンドポイントを
+    指す場合は `invalid_message` とする。
+- ストリーム ID を予約した後、受信側（`destination`）のノードへ
+  `stream.open` を送る。ペイロードは割り当てた `streamId`、`media: audio`、
+  `channels`、`sampleRate`、`framesPerPacket`、送信側エンドポイント
+  `sendEndpoint`、受信側エンドポイント `receiveEndpoint` を持つ。
+- `stream.open` が構造化エラーを返した場合はそのエラーをそのまま返し、
+  ロールバックの `stream.close` は送らない。タイムアウト・接続断・ノード不在・
+  不正な結果（`streamId` 不一致、`created` 以外の状態）の場合は、受信側へ
+  ベストエフォートの `stream.close` を送って予約を解放し、エラーを返す。
+  状態が空（省略）の結果は指定省略として許容する。いずれの場合も接続状態を
+  登録しない。
+- `stream.open` 成功後、接続を `created` で登録してから送信側（`source`）へ
+  `stream.start` を送る。構造化エラー時は受信側だけへ、タイムアウト・接続断・
+  不正な結果時は両端へベストエフォートの `stream.close` を送り、登録した接続を
+  削除してエラーを返す。開始失敗時にセッションを作成中から実行中へ進めない。
+- `stream.start` 成功時（`state` は空または `started`）は接続を `started` にし、セッションが `configuring` なら
+  `running` へ、接続に関与する中央ノード割り当てインスタンスが `created` なら
+  `started` へ遷移させ、`ConnectionInfo{connectionId, streamId, state: started}`
+  を返す。
+- ロールバックやベストエフォートの `stream.close` は `Options.CleanupTimeout`
+  で区切り、応答の `streamId` と `state` を検証する。通常の
+  `stream.open` / `stream.start` / `stream.close` 要求は
+  `Options.RequestTimeout` で区切る。
+
+### `connection.remove` とクリーンアップ
+
+- `connection.remove` は所有者クライアントがアクティブなセッション内の接続 ID
+  を指定して送る。停止済みセッションは `unknown_session`、存在しない・別
+  セッションの接続 ID は `unknown_instance` とする。
+- 停止時は送信側（`source`）へ `stream.close` を送り、続いて受信側
+  （`destination`）へ `stream.close` を送る。各応答の `streamId` と
+  `state`（空または `stopped`）を検証し、ノード不在・切断・実行ノード側の
+  `unknown_instance` / `unknown_session` はすでに閉じているものとして扱う。
+  片側が成功した場合はその側を閉じ済みとして記録し、再試行では残りの側だけを
+  閉じる。両側が閉じれば接続を削除して `ConnectionRemoved{connectionId}` を返す。
+  失敗時は接続を `failed` にしてエラーを返し、再試行できる。
+- `stream_state` イベントで既に `stopped` になっている接続は、追加の
+  `stream.close` を送らずに削除する。
+- `session.close` とクライアント切断による自動クローズは、実行ノードへ
+  `session.close` を転送する前にそのセッションの接続を閉じる。接続の
+  クローズに失敗した場合は実行ノードへ `session.close` を送らず、セッションと
+  未停止インスタンスを `failed` にしてエラーを返す。再試行では残っている側の
+  接続を閉じてから `session.close` を転送する。
+- `instance.destroy` は対象インスタンスに関与する接続を先に閉じてから実行
+  ノードへ `instance.destroy` を転送する。接続クローズに失敗した場合は
+  インスタンスを破棄せずエラーを返す。
+- `event.instance_lost` は対象インスタンスを使う接続を `failed` にして
+  イベントのエラーを保持し、両端へベストエフォートの `stream.close` を送る。
+  `event.stream_state` は同じセッション・ストリーム ID を持ち、イベント送信元
+  ノード（未登録の空ノード ID は除く）が接続の送信側または受信側ノードと一致
+  する場合に状態を反映する（`started` は `created` から、`failed` はエラー付きで
+  `failed`、`stopped` は `stopped`）。一致する接続の `failed` イベントでは
+  アクティブなセッションも `failed` にする。
+- 実行ノード切断・ハートビートタイムアウトでは、その実行ノードが関与する
+  未失敗・未停止の接続を `failed` にし、セッションを `failed` にする。
+  所有者クライアントへ `event.stream_state`（`failed`、`node_unavailable`）を
+  通知して残っている側へベストエフォートの `stream.close` を送り、続けて
+  既存の `event.instance_lost` 通知とセッション失敗処理を行う。
+
+### オプションとハンドラ
+
+- `Options` に `ConnectionIDPrefix`（既定 `conn-`）を追加する。
+- 組み込み処理は `connection.create` と `connection.remove` を扱い、それ以外の
+  要求（`stream.open` / `stream.start` / `stream.close` を含む）は
+  `Options.Handler` へ委譲する。中央ノードからノードへ送る
+  `stream.open` / `stream.start` / `stream.close` は上記のとおり組み込みで行う。
 
 ## 状態と遷移
 
@@ -1188,6 +1315,9 @@ IPC 中継とハング時のタイムアウト強制終了は NET-010 で確定�
 確定済みであり、下表には含まれない（「中央ノードの WebSocket サーバとノード登録」参照）。
 中央ノードのセッション・インスタンス管理と実行ノードへの中継は NET-012 で
 確定済みであり、下表には含まれない（「中央ノードのセッションとインスタンス管理」参照）。
+中央ノードの接続・ストリーム管理、ストリーム ID 割り当て、両端の
+`stream.open` / `stream.start` / `stream.close` 制御とロールバックは NET-013 で
+確定済みであり、下表には含まれない（「中央ノードの接続とストリーム管理」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |

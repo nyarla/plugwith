@@ -49,6 +49,10 @@ const (
 	// DefaultInstanceIDPrefix is the prefix for instance IDs assigned by the
 	// central node.
 	DefaultInstanceIDPrefix = "inst-"
+
+	// DefaultConnectionIDPrefix is the prefix for connection IDs assigned by
+	// the central node.
+	DefaultConnectionIDPrefix = "conn-"
 )
 
 var (
@@ -106,6 +110,9 @@ type Options struct {
 	// InstanceIDPrefix is prepended to central-assigned instance IDs. Empty uses
 	// DefaultInstanceIDPrefix.
 	InstanceIDPrefix string
+	// ConnectionIDPrefix is prepended to connection IDs. Empty uses
+	// DefaultConnectionIDPrefix.
+	ConnectionIDPrefix string
 	// Audio is the fixed PoC audio configuration used to validate sessions and
 	// instance requests. A zero AudioConfig uses the default audio config in
 	// NewServer and Start uses the CentralConfig audio settings when zero.
@@ -160,6 +167,9 @@ func resolveOptions(opts Options) (Options, error) {
 	if opts.InstanceIDPrefix == "" {
 		opts.InstanceIDPrefix = DefaultInstanceIDPrefix
 	}
+	if opts.ConnectionIDPrefix == "" {
+		opts.ConnectionIDPrefix = DefaultConnectionIDPrefix
+	}
 	return opts, nil
 }
 
@@ -193,10 +203,15 @@ type Server struct {
 	byConn      map[*transport.Conn]*nodeState
 	watchWG     sync.WaitGroup
 
-	sessionMu      sync.Mutex
-	sessions       map[string]*sessionState
-	nextSessionID  uint64
-	nextInstanceID uint64
+	sessionMu          sync.Mutex
+	sessions           map[string]*sessionState
+	connections        map[string]*connectionState
+	streamConnections  map[uint64]string
+	streamReservations map[uint64]struct{}
+	nextSessionID      uint64
+	nextInstanceID     uint64
+	nextConnectionID   uint64
+	nextStreamID       uint64
 }
 
 // NewServer creates a central-node server with resolved options. The returned
@@ -207,11 +222,14 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		opts:     resolved,
-		done:     make(chan struct{}),
-		nodes:    make(map[string]*nodeState),
-		byConn:   make(map[*transport.Conn]*nodeState),
-		sessions: make(map[string]*sessionState),
+		opts:               resolved,
+		done:               make(chan struct{}),
+		nodes:              make(map[string]*nodeState),
+		byConn:             make(map[*transport.Conn]*nodeState),
+		sessions:           make(map[string]*sessionState),
+		connections:        make(map[string]*connectionState),
+		streamConnections:  make(map[uint64]string),
+		streamReservations: make(map[uint64]struct{}),
 	}
 	s.transport = transport.NewServer(transport.ServerOptions{
 		ConnHandler:     s.handleConnRequest,
@@ -595,6 +613,10 @@ func (s *Server) handleConnRequest(ctx context.Context, conn *transport.Conn, re
 		return s.handleInstanceCreate(ctx, node, req)
 	case proto.TypeInstanceDestroy:
 		return s.handleInstanceDestroy(ctx, node, req)
+	case proto.TypeConnectionCreate:
+		return s.handleConnectionCreate(ctx, node, req)
+	case proto.TypeConnectionRemove:
+		return s.handleConnectionRemove(ctx, node, req)
 	}
 	if s.opts.Handler == nil {
 		return nil, &proto.Error{
