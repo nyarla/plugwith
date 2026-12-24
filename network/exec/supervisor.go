@@ -31,6 +31,13 @@ type Supervisor struct {
 
 	mu          sync.Mutex
 	terminalErr error
+
+	stateMu        sync.Mutex
+	registered     bool
+	closing        bool
+	instance       *managedInstance
+	nextInstanceID uint64
+	workerWG       sync.WaitGroup
 }
 
 // Start connects to the configured central node, registers with hello, and
@@ -56,9 +63,21 @@ func Start(ctx context.Context, cfg config.ExecConfig, opts Options) (*Superviso
 
 	lifeCtx, cancel := context.WithCancel(ctx)
 
+	capabilities := catalogCapabilities(catalog)
+	s := &Supervisor{
+		cfg:          cloneConfig(cfg),
+		opts:         resolved,
+		capabilities: capabilities,
+		catalog:      cloneCatalog(catalog),
+		ctx:          lifeCtx,
+		cancel:       cancel,
+		hbErrCh:      make(chan error, 1),
+		done:         make(chan struct{}),
+	}
+
 	dialCtx, dialCancel := context.WithTimeout(lifeCtx, resolved.ConnectTimeout)
 	conn, err := transport.Dial(dialCtx, cfg.CentralURL, transport.ClientOptions{
-		Handler:         resolved.Handler,
+		Handler:         s.handleRequest,
 		EventBuffer:     resolved.EventBuffer,
 		MaxMessageBytes: resolved.MaxMessageBytes,
 		WriteTimeout:    resolved.WriteTimeout,
@@ -69,25 +88,15 @@ func Start(ctx context.Context, cfg config.ExecConfig, opts Options) (*Superviso
 		cancel()
 		return nil, fmt.Errorf("exec: connect central: %w", err)
 	}
+	s.stateMu.Lock()
+	s.conn = conn
+	s.stateMu.Unlock()
 
-	capabilities := catalogCapabilities(catalog)
 	hello := &proto.Hello{
 		Role:         proto.RoleExec,
 		Name:         cfg.NodeID,
 		Capabilities: capabilities,
 		Catalog:      cloneCatalog(catalog),
-	}
-
-	s := &Supervisor{
-		cfg:          cloneConfig(cfg),
-		opts:         resolved,
-		conn:         conn,
-		capabilities: capabilities,
-		catalog:      cloneCatalog(catalog),
-		ctx:          lifeCtx,
-		cancel:       cancel,
-		hbErrCh:      make(chan error, 1),
-		done:         make(chan struct{}),
 	}
 
 	reqCtx, reqCancel := context.WithTimeout(lifeCtx, resolved.RequestTimeout)
@@ -106,6 +115,9 @@ func Start(ctx context.Context, cfg config.ExecConfig, opts Options) (*Superviso
 	}
 	s.nodeID = welcome.NodeID
 	s.centralID = welcome.CentralID
+	s.stateMu.Lock()
+	s.registered = true
+	s.stateMu.Unlock()
 
 	s.wg.Add(2)
 	go s.drainEvents()
@@ -227,6 +239,7 @@ func (s *Supervisor) monitor() {
 
 	s.cancel()
 	_ = s.conn.Close()
+	s.shutdownInstances()
 	s.wg.Wait()
 }
 

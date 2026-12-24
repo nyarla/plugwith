@@ -497,6 +497,10 @@ func TestStartFailuresCleanUp(t *testing.T) {
 			{name: "event buffer", mutate: func(o *exec.Options) { o.EventBuffer = -1 }},
 			{name: "max message bytes", mutate: func(o *exec.Options) { o.MaxMessageBytes = -1 }},
 			{name: "write timeout", mutate: func(o *exec.Options) { o.WriteTimeout = -time.Second }},
+			{name: "worker start timeout", mutate: func(o *exec.Options) { o.WorkerStartTimeout = -time.Second }},
+			{name: "worker request timeout", mutate: func(o *exec.Options) { o.WorkerRequestTimeout = -time.Second }},
+			{name: "instance create timeout", mutate: func(o *exec.Options) { o.InstanceCreateTimeout = -time.Second }},
+			{name: "worker shutdown timeout", mutate: func(o *exec.Options) { o.WorkerShutdownTimeout = -time.Second }},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

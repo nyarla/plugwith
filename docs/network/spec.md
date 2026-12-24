@@ -796,6 +796,88 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   2、登録・接続・ハートビートの実行時エラーは stderr 出力で終了コード 1 と
   する。SIGINT / SIGTERM では接続を閉じて正常終了する。
 
+## 実行ノードのワーカー起動・監視とローカル IPC 中継（NET-010 で確定）
+
+実行ノードのスーパーバイザは `network/exec` の `Supervisor` が中央ノードからの
+`instance.create` / `instance.destroy` / `stream.open` / `stream.start` /
+`stream.close`（およびセッション終了時の `session.close`）を処理し、設定済みの
+ワーカー実行ファイルを子プロセスとして起動・監視する。PoC では 1 スーパーバイザに
+つき 1 インスタンス・1 ストリームのみを扱う。
+
+### インスタンス生成とプラグイン選択
+
+- `instance.create` の `plugin` は、設定 `PluginPaths` から作ったカタログと照合する。
+  `format` が一致し、指定された `path` / `id`（`id` は省略可）がカタログ項目と一致する
+  ものだけを許可する。現在のカタログ `id` は空なので、PoC では許可済みパスの指定に
+  よって選択する。一致しない選択や、ネットワークから届いた任意のパスは
+  `plugin_not_found` として拒否し、ワーカーを起動しない。
+- `sampleRate` が非 0 で設定値と異なる場合は `sample_rate_mismatch`、
+  `channels.audioIn` / `channels.audioOut` が非 0 で設定チャンネル数と異なる場合や
+  MIDI チャンネル指定は `invalid_message` とする。`target.nodeId` は設定 `NodeID`
+  または `welcome` で割り当てられたノード ID のみ許可し、それ以外は
+  `node_unavailable`、`target.environment` は PoC で非対応のため
+  `environment_unavailable` とする。既にアクティブなインスタンスがある状態での
+  `instance.create` は `connection_conflict` とする。
+- 実行ノードは `worker.StartProcess` で `ExecConfig.WorkerPath` を子プロセスとして
+  起動し、`WorkerConfig` に選択した許可パスを `PluginPath`、`ExecConfig.UDP` を
+  `UDP`、`ExecConfig.Audio` を `Audio` として渡す。ワーカーの `ready` 後に
+  `Process.CreateInstance` でローカル IPC の `instance.create` を中継する。
+- 成功時は `InstanceInfo` として、生成した `instanceId`（既定 `inst-<連番>`、
+  `Options.InstanceIDPrefix` で変更可）、登録後の `nodeId`、ワーカーが `ready` /
+  `instance.create` で報告した `udpEndpoint`、プラグインの入出力チャンネル数
+  `ports`、状態 `created` を返す。
+- ワーカー起動失敗、`ready` 前の終了、`instance.create` の失敗は
+  `plugin_load_failed`（タイムアウトは `timeout`）としてエラー応答し、起動途中・
+  読み込み失敗のワーカープロセスを停止して回収する。インスタンスが無い状態へ戻り、
+  後続の要求を受け付けられる。
+
+### ストリーム・破棄の中継
+
+- `stream.open` / `stream.start` / `stream.close` はアクティブなインスタンスの
+  `sessionId` と一致することを確認し、該当ワーカーへローカル IPC で中継する。
+  ワーカーからの構造化エラー（`invalid_message`、`sample_rate_mismatch`、
+  `connection_conflict`、`udp_unreachable` など）はそのまま `proto.Error` として返す。
+- アクティブなインスタンスが無い場合は `unknown_instance`、セッション ID 不一致は
+  `unknown_session` とする。`stream.open` は同時に 1 本のみ開け、既に開いている場合や
+  同じストリーム ID の重複は `connection_conflict`、開いていない・開始済みの
+  ストリームへの `stream.start` / `stream.close` は `invalid_message` とする。
+- 成功応答はワーカーの結果を `StreamOpenResult`（`state: created`）、
+  `StreamStartResult`（`state: started`）、`StreamCloseResult`（`state: stopped`）に
+  変換して返す。`stream.close` 後はワーカーが UDP ソケットを閉じ、実行ノードの
+  ストリーム管理からも削除する。
+- `instance.destroy` は `instanceId` と `sessionId` を照合し、該当ワーカーへ
+  `instance.destroy` を中継した後、`shutdown` でワーカーを正常終了させ、プロセス終了を
+  待って `InstanceDestroyed{state: stopped}` を返す。存在しない・破棄済みの
+  インスタンスは `unknown_instance`、セッション不一致は `unknown_session` とする。
+- 実行ノードが `session.close` を受けた場合、そのセッションのアクティブな
+  インスタンスを同様に破棄・ワーカー終了し、`SessionClosed{state: stopped}` を返す
+  （対象インスタンスが無いセッションでも成功として `stopped` を返す）。
+- スーパーバイザの `Close`、コンテキストキャンセル、中央ノード接続断では、アクティブな
+  ワーカーを `shutdown` で正常終了させ、タイムアウト時は強制終了して子プロセスと
+  UDP ソケットを残さない。
+
+### 監視・クラッシュ通知・タイムアウト
+
+- 実行ノードはインスタンスごとのワーカープロセスの終了を監視する。正常終了を
+  期待していない終了（クラッシュ、シグナル強制終了、想定外の終了）を検知すると、
+  そのインスタンスと関連ストリームを破棄し、自動再起動は行わない。中央ノードへ
+  `event.instance_lost`（インスタンスの `sessionId`、`instanceId`、
+  `code: node_unavailable`、終了エラーを含む `message`）を送り、開いていた各
+  ストリームには `event.stream_state`（`state: failed`、同じエラー）を送る。
+  破棄後は同じ `instanceId` の `instance.destroy` が `unknown_instance` になり、
+  明示的な `instance.create` は再び受け付けられる。
+- `Options` の `WorkerStartTimeout`（既定 5 秒）、`WorkerRequestTimeout`
+  （既定 5 秒）、`InstanceCreateTimeout`（既定 10 秒）、`WorkerShutdownTimeout`
+  （既定 5 秒）で各待ち時間を変更できる。負の値は `ErrInvalidOptions` とする。
+  ハング時のタイムアウト強制終了は PoC に含める。起動待ち・`instance.create`・
+  ストリーム操作のタイムアウト超過や要求中のワーカー異常終了では、ワーカーを
+  強制終了してインスタンス・ストリームを破棄し、要求元へ `timeout` または
+  `node_unavailable` を返す。要求処理中にインスタンスを破棄した場合は
+  `event.instance_lost` も通知する。常時監視のハング検出や自動再起動は行わない。
+- 実行ノード組み込みの要求処理は上記のインスタンス・ストリーム・セッション終了要求を
+  扱い、それ以外の中央ノード起点要求は `Options.Handler` へ委譲する
+  （未指定なら `unsupported_message`）。
+
 ## 状態と遷移
 
 ### セッション（PoC で決定）
@@ -866,7 +948,7 @@ PoC 後の実行環境（Wine prefix、複数中央ノード、IPC 共有グル�
 | セッション終了・クライアント終了 | ストリームを閉じ、インスタンスを破棄し、ワーカーを終了する。ソケットとプロセスを残さない | 実行ノード、中央ノードのログ |
 | 不正な制御メッセージ | エラー応答を返す。プロセスは落とさず、可能なら接続を維持する | 要求元、該当ノードのログ |
 | 制御操作のタイムアウト | タイムアウトエラーを返す。プロセスは落とさない。結果不明のリソースはセッション終了時に破棄する | 要求元、該当ノードのログ |
-| ハングしたワーカーのタイムアウト強制終了 | 未確定（PoC の必須異常系には含めない。実装するかは実装時に判断） | — |
+| ハングしたワーカーのタイムアウト強制終了 | NET-010 で実装済み。起動待ち・ローカル IPC 要求・停止のタイムアウト超過時にワーカーを強制終了し、インスタンス・ストリームを破棄してエラー／通知を返す（NET-010 節参照） | 要求元、中央ノード（実行ノードのログ） |
 | UDP パケットの損失・順序入れ替え | 未確定（loopback の自動テストでは通常発生しない。厳密な振る舞いは実装時に決定） | — |
 
 ### PoC 後（仮定・未確定）
@@ -897,11 +979,12 @@ UDP ソケット・エンドポイント報告・音声ストリーム制御と�
 NET-008 で確定済みであり、下表には含まれない（「ワーカーの UDP 音声ストリーム」
 参照）。実行ノードの WebSocket 登録・カタログ公開・ハートビートと切断時の
 後始末は NET-009 で確定済みであり、下表には含まれない（「実行ノードの
-WebSocket 登録とカタログ公開」参照）。
+WebSocket 登録とカタログ公開」参照）。実行ノードのワーカー起動・監視・ローカル
+IPC 中継とハング時のタイムアウト強制終了は NET-010 で確定済みであり、下表には
+含まれない（「実行ノードのワーカー起動・監視とローカル IPC 中継」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
-| ハングしたワーカーをタイムアウトで強制終了する処理を PoC に含めるか | plugwith 開発者 | PoC 実装中 | 最小異常系の範囲は決まっているが、ハング時の扱いが実装者ごとにぶれる |
 | UDP パケットの損失・順序入れ替え時の扱い（破棄・無音補完・エラーなど） | plugwith 開発者 | データプレーン実装前 | loopback 以外での挙動が未定義になる |
 | 実 LAN の 2 マシン間確認の実施者と記録方法 | plugwith 開発者 | loopback の自動テスト成功後 | 任意確認の実施可否は PoC の合否に影響しないが、確認結果が残らない |
 | UDP ソケットの所有方式（ワーカーごと / ノード共有 / ストリームごと） | plugwith 開発者 | 複数ストリーム・複数インスタンス実装前 | エンドポイントの交換方法とファイアウォール要件が決まらない |
