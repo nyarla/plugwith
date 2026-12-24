@@ -339,6 +339,35 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 	}
 	s.sessionMu.Unlock()
 
+	// Prepare the receiving endpoint before the sending endpoint starts
+	// producing audio. The receiver is opened in the created state above and
+	// must be started before the source can send its first UDP packet.
+	if destination.nodeID != source.nodeID {
+		destStartCtx, destStartCancel := s.nodeContext(s.opts.RequestTimeout)
+		msg, err = s.Request(destStartCtx, destination.nodeID, proto.TypeStreamStart, sessionID, &proto.StreamStart{StreamID: streamID})
+		destStartCancel()
+		if err != nil {
+			s.rollbackStartedConnection(connID, false)
+			return nil, s.mapNodeError(err, "stream.start")
+		}
+		destStarted, ok := msg.Result.(*proto.StreamStartResult)
+		if !ok || destStarted == nil {
+			s.rollbackStartedConnection(connID, false)
+			return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
+				"stream.start returned an unexpected result")
+		}
+		if destStarted.StreamID != streamID {
+			s.rollbackStartedConnection(connID, false)
+			return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
+				"stream.start returned streamId %d for %d", destStarted.StreamID, streamID)
+		}
+		if destStarted.State != "" && destStarted.State != proto.StreamStarted {
+			s.rollbackStartedConnection(connID, false)
+			return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
+				"stream.start returned state %q, want %q", destStarted.State, proto.StreamStarted)
+		}
+	}
+
 	startCtx, startCancel := s.nodeContext(s.opts.RequestTimeout)
 	msg, err = s.Request(startCtx, source.nodeID, proto.TypeStreamStart, sessionID, &proto.StreamStart{StreamID: streamID})
 	startCancel()

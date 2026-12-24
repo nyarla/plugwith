@@ -3,8 +3,11 @@ package networkclient
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -299,6 +302,7 @@ func TestRunCLICompleteControlSequenceAndCleanup(t *testing.T) {
 	want := []proto.MessageType{
 		proto.TypeInstanceCreate,
 		proto.TypeStreamOpen,
+		proto.TypeStreamStart,
 		proto.TypeStreamClose,
 		proto.TypeSessionClose,
 	}
@@ -576,7 +580,8 @@ func TestRunCLIPseudoAudioRoundTrip(t *testing.T) {
 	go func() {
 		peerDone <- runCLIAudioPeer(peer)
 	}()
-	args := clientArgs(t, tc.url, "-duration", "200ms")
+	outputPath := filepath.Join(t.TempDir(), "pseudo-output.json")
+	args := clientArgs(t, tc.url, "-duration", "200ms", "-output", outputPath)
 	var stderr bytes.Buffer
 	code := runCLI(context.Background(), args, &stderr)
 	if code != 0 {
@@ -589,6 +594,50 @@ func TestRunCLIPseudoAudioRoundTrip(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for audio peer")
+	}
+	data, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("read pseudo output: %v", err)
+	}
+	var out client.PseudoOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("decode pseudo output: %v", err)
+	}
+	if out.StreamID == 0 || out.SampleRate != fixture.SampleRate ||
+		out.Channels != fixture.Channels || out.FramesPerPacket != fixture.FramesPerPacket ||
+		out.Packets != fixture.Blocks || out.Frames != fixture.Frames ||
+		out.Sent != fixture.Blocks || out.SendErrors != 0 || out.Dropped != 0 {
+		t.Fatalf("pseudo output metadata = %+v", out)
+	}
+	golden, err := fixture.LoadGolden()
+	if err != nil {
+		t.Fatalf("LoadGolden: %v", err)
+	}
+	if err := fixture.CompareSamples(out.Samples, golden.Samples); err != nil {
+		t.Fatalf("pseudo output samples: %v", err)
+	}
+}
+
+func TestRunCLIOutputWriteFailureExitCode(t *testing.T) {
+	tc := startTestCentral(t, central.Options{})
+	exec := startFakeExec(t, tc.url)
+	args := clientArgs(t, tc.url, "-output", filepath.Join(t.TempDir(), "missing", "out.json"))
+	var stderr bytes.Buffer
+	code := runCLI(context.Background(), args, &stderr)
+	if code != 1 {
+		t.Fatalf("runCLI code = %d, want 1 (stderr %s)", code, stderr.String())
+	}
+	if !bytes.Contains(stderr.Bytes(), []byte("output")) {
+		t.Fatalf("stderr = %q, want output error", stderr.String())
+	}
+	sessions := tc.srv.Sessions()
+	if len(sessions) != 1 || sessions[0].State != proto.SessionStopped {
+		t.Fatalf("sessions after output failure = %#v", sessions)
+	}
+	select {
+	case <-exec.sessionSeen:
+	default:
+		t.Fatal("exec did not receive session.close after output failure")
 	}
 }
 

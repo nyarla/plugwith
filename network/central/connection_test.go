@@ -276,7 +276,7 @@ func TestConnectionCreateRemoveFlow(t *testing.T) {
 	}
 
 	if got, want := rec.labelsForTypes(proto.TypeStreamOpen, proto.TypeStreamStart, proto.TypeStreamClose),
-		[]string{"exec:stream.open", "client:stream.start"}; !connectionRefsEqual(got, want...) {
+		[]string{"exec:stream.open", "exec:stream.start", "client:stream.start"}; !connectionRefsEqual(got, want...) {
 		t.Fatalf("stream call order after create = %#v, want %#v", got, want)
 	}
 	opens := rec.ofType(proto.TypeStreamOpen)
@@ -293,7 +293,9 @@ func TestConnectionCreateRemoveFlow(t *testing.T) {
 		t.Fatalf("stream.open endpoints = send %#v receive %#v", opened.SendEndpoint, opened.ReceiveEndpoint)
 	}
 	starts := rec.ofType(proto.TypeStreamStart)
-	if len(starts) != 1 || starts[0].start == nil || starts[0].start.StreamID != 1 {
+	if len(starts) != 2 || starts[0].label != "exec" || starts[1].label != "client" ||
+		starts[0].start == nil || starts[1].start == nil ||
+		starts[0].start.StreamID != 1 || starts[1].start.StreamID != 1 {
 		t.Fatalf("stream.start calls = %#v", starts)
 	}
 
@@ -338,7 +340,7 @@ func TestConnectionCreateRemoveFlow(t *testing.T) {
 		t.Fatalf("connection.remove result = %#v", msg.Result)
 	}
 	if got, want := rec.labelsForTypes(proto.TypeStreamOpen, proto.TypeStreamStart, proto.TypeStreamClose),
-		[]string{"exec:stream.open", "client:stream.start", "client:stream.close", "exec:stream.close"}; !connectionRefsEqual(got, want...) {
+		[]string{"exec:stream.open", "exec:stream.start", "client:stream.start", "client:stream.close", "exec:stream.close"}; !connectionRefsEqual(got, want...) {
 		t.Fatalf("stream call order after remove = %#v, want %#v", got, want)
 	}
 	closes := rec.ofType(proto.TypeStreamClose)
@@ -383,7 +385,7 @@ func TestConnectionDefaultsAndNodeIDDestination(t *testing.T) {
 		t.Fatalf("connection.create defaults = %#v", msg.Result)
 	}
 	if got, want := rec.labelsForTypes(proto.TypeStreamOpen, proto.TypeStreamStart),
-		[]string{"exec:stream.open", "client:stream.start"}; !connectionRefsEqual(got, want...) {
+		[]string{"exec:stream.open", "exec:stream.start", "client:stream.start"}; !connectionRefsEqual(got, want...) {
 		t.Fatalf("defaults call order = %#v, want %#v", got, want)
 	}
 	opens := rec.ofType(proto.TypeStreamOpen)
@@ -665,7 +667,7 @@ func TestConnectionCreateFailureAndRollback(t *testing.T) {
 			Destination: proto.EndpointRef{InstanceID: info.InstanceID},
 		}, proto.ErrorCodeInvalidMessage)
 		if got, want := rec.labelsForTypes(proto.TypeStreamOpen, proto.TypeStreamStart, proto.TypeStreamClose),
-			[]string{"exec:stream.open", "client:stream.start", "exec:stream.close"}; !connectionRefsEqual(got, want...) {
+			[]string{"exec:stream.open", "exec:stream.start", "client:stream.start", "exec:stream.close"}; !connectionRefsEqual(got, want...) {
 			t.Fatalf("start error call order = %#v, want %#v", got, want)
 		}
 		if len(tc.srv.Connections()) != 0 {
@@ -674,6 +676,58 @@ func TestConnectionCreateFailureAndRollback(t *testing.T) {
 		sess, _ := tc.srv.Session(session.SessionID)
 		if sess.State != proto.SessionConfiguring || len(sess.Connections) != 0 {
 			t.Fatalf("session after start error = %#v", sess)
+		}
+	})
+
+	t.Run("receiver start structured error rolls back receiver", func(t *testing.T) {
+		tc := startTestCentral(t, central.Options{RequestTimeout: 500 * time.Millisecond, CleanupTimeout: time.Second})
+		rec := &nodeCallRecorder{}
+		newTestNodeWithRecorder(t, tc, rec, "exec", proto.RoleExec, "exec-1", nil, gainCatalog("/plugins/gain.clap"), workerEndpoint, testNodeHooks{
+			start: func(context.Context, *proto.Message) (any, *proto.Error, bool) {
+				return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "cannot start receiver"}, true
+			},
+		})
+		client := newTestNodeWithRecorder(t, tc, rec, "client", proto.RoleClient, "client-1", clientEndpoint, nil, nil, testNodeHooks{})
+		session := createSession(t, client.conn, "receiver-start-error")
+		info := createTestInstance(t, client.conn, session.SessionID)
+		expectRequestError(t, client.conn, proto.TypeConnectionCreate, session.SessionID, &proto.ConnectionCreate{
+			Source:      proto.EndpointRef{NodeID: client.id()},
+			Destination: proto.EndpointRef{InstanceID: info.InstanceID},
+		}, proto.ErrorCodeInvalidMessage)
+		if got, want := rec.labelsForTypes(proto.TypeStreamOpen, proto.TypeStreamStart, proto.TypeStreamClose),
+			[]string{"exec:stream.open", "exec:stream.start", "exec:stream.close"}; !connectionRefsEqual(got, want...) {
+			t.Fatalf("receiver start error calls = %#v, want %#v", got, want)
+		}
+		if len(tc.srv.Connections()) != 0 {
+			t.Fatalf("connections after receiver start error = %#v", tc.srv.Connections())
+		}
+		sess, _ := tc.srv.Session(session.SessionID)
+		if sess.State != proto.SessionConfiguring || len(sess.Connections) != 0 {
+			t.Fatalf("session after receiver start error = %#v", sess)
+		}
+	})
+
+	t.Run("receiver start invalid result rolls back receiver", func(t *testing.T) {
+		tc := startTestCentral(t, central.Options{RequestTimeout: 500 * time.Millisecond, CleanupTimeout: time.Second})
+		rec := &nodeCallRecorder{}
+		newTestNodeWithRecorder(t, tc, rec, "exec", proto.RoleExec, "exec-1", nil, gainCatalog("/plugins/gain.clap"), workerEndpoint, testNodeHooks{
+			start: func(context.Context, *proto.Message) (any, *proto.Error, bool) {
+				return &proto.StreamStartResult{StreamID: 1, State: proto.StreamStopped}, nil, true
+			},
+		})
+		client := newTestNodeWithRecorder(t, tc, rec, "client", proto.RoleClient, "client-1", clientEndpoint, nil, nil, testNodeHooks{})
+		session := createSession(t, client.conn, "receiver-start-invalid")
+		info := createTestInstance(t, client.conn, session.SessionID)
+		expectRequestError(t, client.conn, proto.TypeConnectionCreate, session.SessionID, &proto.ConnectionCreate{
+			Source:      proto.EndpointRef{NodeID: client.id()},
+			Destination: proto.EndpointRef{InstanceID: info.InstanceID},
+		}, proto.ErrorCodeInvalidMessage)
+		if got, want := rec.labelsForTypes(proto.TypeStreamOpen, proto.TypeStreamStart, proto.TypeStreamClose),
+			[]string{"exec:stream.open", "exec:stream.start", "exec:stream.close"}; !connectionRefsEqual(got, want...) {
+			t.Fatalf("receiver start invalid calls = %#v, want %#v", got, want)
+		}
+		if len(tc.srv.Connections()) != 0 {
+			t.Fatalf("connections after receiver start invalid = %#v", tc.srv.Connections())
 		}
 	})
 
@@ -807,7 +861,7 @@ func TestConnectionInvalidStateResultsAndCloseSemantics(t *testing.T) {
 			Destination: proto.EndpointRef{InstanceID: info.InstanceID},
 		}, proto.ErrorCodeInvalidMessage)
 		if got, want := rec.labelsForTypes(proto.TypeStreamOpen, proto.TypeStreamStart, proto.TypeStreamClose),
-			[]string{"exec:stream.open", "client:stream.start", "exec:stream.close", "client:stream.close"}; !connectionRefsEqual(got, want...) {
+			[]string{"exec:stream.open", "exec:stream.start", "client:stream.start", "exec:stream.close", "client:stream.close"}; !connectionRefsEqual(got, want...) {
 			t.Fatalf("start invalid state calls = %#v, want %#v", got, want)
 		}
 		if len(tc.srv.Connections()) != 0 {

@@ -781,6 +781,7 @@ func TestClientControlFlagsAndValidation(t *testing.T) {
 		"-plugin-id", "jp.nyarla.plugwith.gain",
 		"-target-node-id", "exec-1",
 		"-duration", "250ms",
+		"-output", "/tmp/plugwith-output.json",
 	}, io.Discard)
 	if err != nil {
 		t.Fatalf("ParseClient(control flags) = %v", err)
@@ -788,7 +789,8 @@ func TestClientControlFlagsAndValidation(t *testing.T) {
 	if cfg.PluginPath != "/plugins/gain.clap" ||
 		cfg.PluginID != "jp.nyarla.plugwith.gain" ||
 		cfg.TargetNodeID != "exec-1" ||
-		cfg.Duration != 250*time.Millisecond {
+		cfg.Duration != 250*time.Millisecond ||
+		cfg.OutputPath != "/tmp/plugwith-output.json" {
 		t.Fatalf("ParseClient(control flags) = %+v", cfg)
 	}
 
@@ -804,6 +806,8 @@ func TestClientControlFlagsAndValidation(t *testing.T) {
 		{name: "blank target node", mutate: func(c *ClientConfig) { c.TargetNodeID = "  " }, want: ErrMissingField},
 		{name: "target node newline", mutate: func(c *ClientConfig) { c.TargetNodeID = "a\nb" }, want: ErrInvalidConfig},
 		{name: "negative duration", mutate: func(c *ClientConfig) { c.Duration = -time.Second }, want: ErrInvalidConfig},
+		{name: "blank output path", mutate: func(c *ClientConfig) { c.OutputPath = "  " }, want: ErrMissingField},
+		{name: "output path NUL", mutate: func(c *ClientConfig) { c.OutputPath = "/tmp/a\x00b" }, want: ErrInvalidConfig},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

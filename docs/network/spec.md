@@ -1155,10 +1155,15 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
   ベストエフォートの `stream.close` を送って予約を解放し、エラーを返す。
   状態が空（省略）の結果は指定省略として許容する。いずれの場合も接続状態を
   登録しない。
-- `stream.open` 成功後、接続を `created` で登録してから送信側（`source`）へ
-  `stream.start` を送る。構造化エラー時は受信側だけへ、タイムアウト・接続断・
-  不正な結果時は両端へベストエフォートの `stream.close` を送り、登録した接続を
-  削除してエラーを返す。開始失敗時にセッションを作成中から実行中へ進めない。
+- `stream.open` 成功後、接続を `created` で登録してから、送信側と異なる受信側
+  （`destination`）へ `stream.start` を送り、成功後に送信側（`source`）へ
+  `stream.start` を送る。受信側を先に開始することで、送信側の最初の UDP
+  パケットを取りこぼさない。受信側と送信側が同じノードの場合は 1 回だけ送る。
+  受信側の `stream.start` が失敗した場合は受信側だけへベストエフォートの
+  `stream.close` を送り、接続を削除してエラーを返す。送信側の `stream.start`
+  が構造化エラーを返した場合は受信側だけへ、タイムアウト・接続断・不正な結果
+  時は両端へベストエフォートの `stream.close` を送り、登録した接続を削除して
+  エラーを返す。開始失敗時にセッションを作成中から実行中へ進めない。
 - `stream.start` 成功時（`state` は空または `started`）は接続を `started` にし、セッションが `configuring` なら
   `running` へ、接続に関与する中央ノード割り当てインスタンスが `created` なら
   `started` へ遷移させ、`ConnectionInfo{connectionId, streamId, state: started}`
@@ -1371,7 +1376,62 @@ PoC 標準経路（クライアント → ワーカーインスタンス）の�
   `ErrPseudoOutputIncomplete`（クライアントの終了エラーがある場合は併記）を返す。
 - `cmd/plugwith-net-client` / `runtime/network-client` は既存の CLI フラグと
   制御シーケンスを維持し、ストリーム開始後の `-duration` 維持中に上記の
-  疑似入出力を実行する。新しい CLI フラグは追加しない。
+  疑似入出力を実行する。NET-015 では新しい CLI フラグを追加しない（疑似出力
+  ファイル用の `-output` は NET-016 で追加、後述）。
+
+## PoC loopback 結合テスト（NET-016 で確定）
+
+Linux ネイティブ環境で 4 プロセスを loopback 上に起動し、PoC 正常系の
+制御・音声往復・終了処理を自動検証するハーネスとテストは `network/loopback`
+に実装する。
+
+### プロセスハーネスとテスト
+
+- `loopback.BuildBinaries` は `cmd/plugwith-net-central` /
+  `cmd/plugwith-net-exec` / `cmd/plugwith-net-worker` /
+  `cmd/plugwith-net-client` を一時ディレクトリへビルドする。テストは Linux
+  のみで実行し、`-short` と C コンパイラ利用不可の環境では skip する。
+  `network/fixture` のネイティブ CLAP `gain` フィクスチャとゴールデン出力を
+  使う。
+- 中央ノード、実行ノードのスーパーバイザ、実行ノードが起動する実ワーカー、
+  クライアントを、それぞれ別の OS プロセスとして起動する。ハーネスは
+  `/proc` で PID・親子関係・ソケット FD を観測し、4 プロセス（とハーネス
+  自身）の PID がすべて異なること、ワーカーが実行ノードの直接の子プロセスで
+  あることを検証する。
+- 中央ノードの待ち受けは `127.0.0.1` の空き TCP アドレス、ワーカーと
+  クライアントの UDP は `127.0.0.1` の空き UDP ポート（それぞれ専用の
+  単一ポート範囲）をハーネスが割り当てる。ループバック以外のネットワークや
+  実 JACK / X11 サーバを必要としない。
+- 実行ノードの登録完了を観測してからクライアントを起動する。登録と
+  クライアント起動が競合し `node_unavailable` になった場合は、期限内に
+  クライアントを再試行して登録完了を待つ。
+- クライアント CLI で `session.create`、`instance.create`（CLAP `gain` を
+  `-plugin` と `-target-node-id` で選択）、`connection.create`、`stream.start`、
+  `-duration` 維持、`connection.remove`、`session.close` を順に実行し、正常
+  終了コード 0 を確認する。
+- クライアントの `-output` が保存した疑似出力 JSON を読み込み、
+  `SampleRate` / `Channels` / `FramesPerPacket` / `Packets` / `Frames` /
+  `Sent` / `SendErrors` / `Dropped` と、`fixture.CompareSamples` による
+  ゴールデン全サンプル（フレーム数・チャンネル数・順序・許容誤差を含む）を
+  検証する。
+- クライアント終了後にワーカー PID が消え、ワーカー／クライアントの UDP
+  ポートが解放され、実行ノードの子プロセスが空であることを確認する。続けて
+  実行ノードと中央ノードへ SIGTERM を送り、終了コード 0 で終了して全
+  プロセス・TCP 待ち受け・UDP ポートが残らないことを確認する。
+
+### クライアント CLI の疑似出力ファイル
+
+- `config.ClientConfig.OutputPath` とクライアント CLI の `-output`
+  フラグ（省略可）を追加する。空ならファイルを書かず、空でない場合は前後
+  空白のみや NUL を含むパスを設定エラーで拒否する。
+- `runtime/network-client` は制御シーケンス終了後（成功・失敗・キャンセルの
+  いずれもクリーンアップ後に制御接続を閉じる前）に `Client.PseudoOutput()`
+  のスナップショットを JSON で保存する。書き込み失敗はクリーンアップ後に
+  実行時エラー（終了コード 1）として報告する。
+- JSON のフィールドは `streamId` / `sampleRate` / `channels` /
+  `framesPerPacket` / `packets` / `frames` / `samples` / `sent` /
+  `sendErrors` / `dropped` とし、`samples` はチャンネル優先 planar
+  （`Samples[ch*Frames+frame]`）の float32 配列とする。
 
 ## 状態と遷移
 
@@ -1489,7 +1549,9 @@ IPC 中継とハング時のタイムアウト強制終了は NET-010 で確定�
 （「クライアント CLI の制御シーケンス」参照）。クライアントの固定疑似入力、
 UDP 音声送受信、受信検証、疑似出力取得、停止時のソケット・goroutine 解放は
 NET-015 で確定済みであり、下表には含まれない（「クライアントの疑似入出力と
-UDP 音声送受信」参照）。
+UDP 音声送受信」参照）。PoC loopback 結合テストのプロセスハーネス・検証項目と
+クライアントの疑似出力ファイル出力は NET-016 で確定済みであり、下表には
+含まれない（「PoC loopback 結合テスト」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |

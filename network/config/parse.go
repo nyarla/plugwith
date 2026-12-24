@@ -235,6 +235,7 @@ func ParseClient(args []string, output io.Writer) (ClientConfig, error) {
 	fs.StringVar(&cfg.PluginID, "plugin-id", cfg.PluginID, "plugin ID to select for instance.create")
 	fs.StringVar(&cfg.TargetNodeID, "target-node-id", cfg.TargetNodeID, "target execution node ID or name")
 	fs.DurationVar(&cfg.Duration, "duration", cfg.Duration, "time to keep the stream running before stopping")
+	fs.StringVar(&cfg.OutputPath, "output", cfg.OutputPath, "path to write the final pseudo output JSON snapshot")
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
