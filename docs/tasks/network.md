@@ -3,7 +3,7 @@
 - 対象仕様: `docs/network/0000-poc.md`、`docs/network/spec.md`
 - 設計背景: `docs/network/draft.md`
 - 基準リビジョン: `5fe1954`
-- ステータス: NET-001, NET-002, NET-003, NET-004, NET-005, NET-006, NET-007, NET-008 完了（その他のタスクは未着手）
+- ステータス: NET-001, NET-002, NET-003, NET-004, NET-005, NET-006, NET-007, NET-008, NET-009 完了（その他のタスクは未着手）
 
 ## 前提
 
@@ -156,6 +156,7 @@ PoC は次の確定条件に従う。
 
 ### NET-009: 実行ノードの WebSocket 登録とカタログ公開
 
+- **状態**: 完了（2026-12-24）。`network/exec`、`runtime/network-exec`、`cmd/plugwith-net-exec` と `docs/network/spec.md` に反映済み
 - **依存**: NET-002, NET-004
 - **目的**: 実行ノードのスーパーバイザが中央ノードへ接続し、利用可能なプラグインを公開できるようにする。
 - **内容**:
