@@ -742,6 +742,60 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   パケット経路で追加のバッファ割り当てを行わない。UDP の損失・順序入れ替えに
   対する補正や再送は PoC では実装しない。
 
+## 実行ノードの WebSocket 登録とカタログ公開（NET-009 で確定）
+
+実行ノードのスーパーバイザは `network/exec`（パッケージ名 `exec`）に実装し、
+`runtime/network-exec`（パッケージ名 `networkexec`）のアプリケーションと
+`cmd/plugwith-net-exec` から起動する。NET-009 では中央ノードへの登録・
+カタログ公開・ハートビート・切断時の後始末までを扱い、ワーカー起動と
+ローカル IPC 中継は NET-010 で追加する。
+
+### 設定とカタログ
+
+- `ExecConfig` の `CentralURL`、`NodeID`、`PluginPaths`、`WorkerPath`、
+  `UDP`、`Audio` を検証して使う。制御接続先は `CentralURL`、`hello` の
+  `name` は `NodeID`、公開カタログは `PluginPaths` の許可リストだけから
+  作る。`UDP` の範囲はワーカー起動時に使う設定として保持し、NET-009 の
+  スーパーバイザ自身は UDP ソケットを開かないため `hello.udpEndpoint` は
+  省略する。
+- カタログは `exec.BuildCatalog` が設定順に作成し、各パスを
+  `format.Detect` で判定して `clap` / `vst2` / `vst3` を設定する。
+  `name` はパスのベース名から拡張子を除いた値、`path` は設定されたパスを
+  そのまま使う。スーパーバイザはプラグインのネイティブコードをロードせず、
+  `id` は空のまま公開する。ネットワークから届いたパスや ID でカタログを
+  追加・変更することはない。
+- `hello` の `capabilities` はカタログに含まれる形式を重複なく設定順で
+  並べた値（PoC では `clap`）とする。
+
+### 登録・ハートビート・終了
+
+- `exec.Start` は `network/transport` で `CentralURL` へ接続し、最初の要求
+  として `hello`（`role: exec`、`name: NodeID`、`capabilities`、`catalog`）を
+  送る。成功応答の `welcome.nodeId` を登録後のノード ID、`centralId` を
+  中央ノード ID として保持する。登録が失敗した場合は接続を閉じて後始末し、
+  `ErrRegistration` をラップしたエラーを返してハングしない。
+- 登録後は `DefaultHeartbeatInterval`（1 秒）ごとに `heartbeat` を送り、
+  登録後のノード ID を `nodeId` に設定する。1 回の応答待ちは
+  `DefaultHeartbeatTimeout`（3 秒）で、`heartbeat.ack` が返らない場合は
+  `ErrHeartbeatTimeout`（`transport.ErrTimeout` と
+  `context.DeadlineExceeded` を包含）で終了する。エラー応答などタイムアウト
+  以外の失敗は `ErrHeartbeatFailed` で終了する。`Options` で間隔・タイムアウト・
+  `hello` の要求タイムアウト・接続タイムアウト・ID 接頭辞（既定 `exec-`）を
+  差し替えられる。負の値は `ErrInvalidOptions` とする。
+- スーパーバイザは中央ノードからの要求を `Options.Handler` で処理し、
+  イベントは `Options.Events` へ到着順に渡す（未指定でも読み捨てて受信
+  ループを止めない）。未登録の要求や不正な結果は `network/transport` の
+  共通規則で構造化エラー応答になる。
+- 中央ノードとの接続断、ハートビート失敗、`Close`、または `Start` / `Run` に
+  渡したコンテキストのキャンセルで、スーパーバイザは接続を閉じ、ハート
+  ビート・イベント処理を停止し、`Done` を閉じる。正常な `Close` と
+  コンテキストキャンセルでは `Err` は nil、接続断・ハートビート失敗では
+  それぞれのエラーになる。`Close` は冪等で、終了済みでもハングしない。
+- `cmd/plugwith-net-exec` は `config.ParseExec` で CLI フラグを解析し、
+  `-h` / `--help` は終了コード 0、設定・引数エラーは stderr 出力で終了コード
+  2、登録・接続・ハートビートの実行時エラーは stderr 出力で終了コード 1 と
+  する。SIGINT / SIGTERM では接続を閉じて正常終了する。
+
 ## 状態と遷移
 
 ### セッション（PoC で決定）
@@ -841,7 +895,9 @@ CLI 引数解析・既定値・検証は NET-004 で確定済みであり、下�
 （「ワーカーでの CLAP プラグイン読み込みと音声処理」参照）。ワーカーの
 UDP ソケット・エンドポイント報告・音声ストリーム制御とパケット処理は
 NET-008 で確定済みであり、下表には含まれない（「ワーカーの UDP 音声ストリーム」
-参照）。
+参照）。実行ノードの WebSocket 登録・カタログ公開・ハートビートと切断時の
+後始末は NET-009 で確定済みであり、下表には含まれない（「実行ノードの
+WebSocket 登録とカタログ公開」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
