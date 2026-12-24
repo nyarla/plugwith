@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultConfigs(t *testing.T) {
@@ -771,5 +772,49 @@ func TestParseOptionalAudioAndWorkerFrameFlags(t *testing.T) {
 	bad.MaxFrameBytes = -1
 	if err := bad.Validate(); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("negative MaxFrameBytes Validate() = %v, want ErrInvalidConfig", err)
+	}
+}
+
+func TestClientControlFlagsAndValidation(t *testing.T) {
+	cfg, err := ParseClient([]string{
+		"-plugin", "/plugins/gain.clap",
+		"-plugin-id", "jp.nyarla.plugwith.gain",
+		"-target-node-id", "exec-1",
+		"-duration", "250ms",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParseClient(control flags) = %v", err)
+	}
+	if cfg.PluginPath != "/plugins/gain.clap" ||
+		cfg.PluginID != "jp.nyarla.plugwith.gain" ||
+		cfg.TargetNodeID != "exec-1" ||
+		cfg.Duration != 250*time.Millisecond {
+		t.Fatalf("ParseClient(control flags) = %+v", cfg)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*ClientConfig)
+		want   error
+	}{
+		{name: "blank plugin path", mutate: func(c *ClientConfig) { c.PluginPath = "  " }, want: ErrMissingField},
+		{name: "plugin path NUL", mutate: func(c *ClientConfig) { c.PluginPath = "/a\x00" }, want: ErrInvalidConfig},
+		{name: "blank plugin id", mutate: func(c *ClientConfig) { c.PluginID = "  " }, want: ErrMissingField},
+		{name: "plugin id newline", mutate: func(c *ClientConfig) { c.PluginID = "a\nb" }, want: ErrInvalidConfig},
+		{name: "blank target node", mutate: func(c *ClientConfig) { c.TargetNodeID = "  " }, want: ErrMissingField},
+		{name: "target node newline", mutate: func(c *ClientConfig) { c.TargetNodeID = "a\nb" }, want: ErrInvalidConfig},
+		{name: "negative duration", mutate: func(c *ClientConfig) { c.Duration = -time.Second }, want: ErrInvalidConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultClientConfig()
+			tt.mutate(&cfg)
+			if err := cfg.Validate(); !errors.Is(err, tt.want) {
+				t.Fatalf("Validate() = %v, want %v", err, tt.want)
+			}
+		})
+	}
+	if _, err := ParseClient([]string{"-plugin", "/a", "-duration", "-1s"}, io.Discard); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("ParseClient(negative duration) = %v, want ErrInvalidConfig", err)
 	}
 }

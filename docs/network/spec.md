@@ -407,7 +407,7 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 | `CentralConfig` | `ListenAddr`, `Audio` | `127.0.0.1:7070`, 上記音声既定値 | `ListenAddr` は WebSocket 待ち受けアドレス |
 | `ExecConfig` | `CentralURL`, `NodeID`, `WorkerPath`, `PluginPaths`, `UDP`, `Audio` | `ws://127.0.0.1:7070/v1/control`, `exec-1`, `plugwith-net-worker`, なし, ワーカー UDP 範囲, 音声既定値 | `PluginPaths` は 1 つ以上必須 |
 | `WorkerConfig` | `PluginPath`, `UDP`, `Audio`, `MaxFrameBytes` | なし, ワーカー UDP 範囲, 音声既定値, `0`（ワーカー既定の 64 KiB） | `PluginPath` は必須。`MaxFrameBytes` は正の値をローカル IPC 上限として使う |
-| `ClientConfig` | `CentralURL`, `NodeID`, `UDP`, `Audio` | 上記 URL, `client-1`, クライアント UDP 範囲, 音声既定値 | — |
+| `ClientConfig` | `CentralURL`, `NodeID`, `UDP`, `Audio`、任意で `PluginPath` / `PluginID` / `TargetNodeID` / `Duration`（NET-014 で追加） | 上記 URL, `client-1`, クライアント UDP 範囲, 音声既定値, 空 / 空 / 空 / `0` | `PluginPath` / `PluginID` の少なくとも一方はクライアント実行時の制御シーケンスで必須 |
 
 中央ノードの設定が受け付ける制御 WebSocket パスは既定の `/v1/control` に
 固定する（トランスポート自体は `ServerOptions.Path` で差し替え可能）。
@@ -425,7 +425,7 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 | 中央ノード | `-listen`, 音声フラグ |
 | 実行ノード | `-central-url`, `-node-id`, `-worker`, `-plugin`（複数回指定可）, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
 | ワーカー | `-plugin`, `-max-frame-bytes`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
-| クライアント | `-central-url`, `-node-id`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
+| クライアント | `-central-url`, `-node-id`, `-plugin`, `-plugin-id`, `-target-node-id`, `-duration`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
 
 音声フラグは `-sample-rate` / `-channels` / `-frames-per-packet` と、
 任意の `-max-packet-size` / `-packet-version` / `-magic`。任意の 3 フラグは
@@ -433,8 +433,12 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 ワーカーのローカル IPC フレーム上限（`0` で `DefaultMaxFrameBytes`）を指定する。
 各フラグの既定値は上表のとおり。`-plugin` は実行ノードでは許可プラグイン
 パスの列挙（指定順を保持）、ワーカーでは読み込む 1 プラグインのパスを表す。
-PoC のクライアントは接続先・ノード ID・UDP・音声設定のみを設定型で扱い、
-プラグイン選択は NET-014 の制御操作で扱う。
+PoC のクライアントは NET-004 時点では接続先・ノード ID・UDP・音声設定のみを
+設定型で扱い、プラグイン選択は NET-014 の制御操作で扱う。NET-014 でクライアント
+制御用の任意フラグ `-plugin` / `-plugin-id` / `-target-node-id` / `-duration` を
+追加した（`-duration` はストリーム開始から停止までの待ち時間、既定 `0`）。
+`-plugin` / `-plugin-id` はクライアント実行時に少なくとも一方が必要で、PoC の
+プラグイン形式は CLAP 固定とする。
 
 ### 検証とエラー
 
@@ -1207,6 +1211,101 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
   `Options.Handler` へ委譲する。中央ノードからノードへ送る
   `stream.open` / `stream.start` / `stream.close` は上記のとおり組み込みで行う。
 
+## クライアント CLI の制御シーケンス（NET-014 で確定）
+
+クライアントの制御プレーンは `network/client`、CLI アプリケーションは
+`runtime/network-client`、実行ファイルは `cmd/plugwith-net-client` とする。
+NET-014 ではセッション作成から接続・ストリーム開始・停止・終了までの制御
+シーケンスを扱い、疑似入出力と UDP 音声送受信は NET-015 に分ける。
+
+### 接続・ライフサイクル・ハンドラ
+
+- `config.ParseClient` は既存の接続先・ノード ID・UDP・音声フラグに加え、
+  任意の `-plugin`（選択パス）、`-plugin-id`（選択 ID）、`-target-node-id`
+  （実行ノード ID または `hello.name`）、`-duration`（ストリーム維持時間、
+  既定 `0`、負値は検証エラー）を受け付ける。`ClientConfig` の該当フィールドは
+  空または `0` を既定とし、`Validate` は指定された値の形式と負の `Duration` を
+  検証する。クライアント実行時は `-plugin` / `-plugin-id` の少なくとも一方を
+  必須とし、形式は CLAP 固定とする。
+- `client.Start(ctx, cfg, opts)` は設定検証後、`cfg.UDP` の範囲から空き UDP
+  ソケットを 1 つバインドしてローカルエンドポイントとし、中央ノードへ
+  `network/transport` で接続して最初の要求 `hello`（`role: client`、
+  `name: NodeID`、`capabilities: ["audio"]`、`udpEndpoint`）を送る。
+  `welcome.nodeId` を割り当てノード ID、`centralId` を中央ノード ID として
+  保持する。登録失敗時は接続と UDP ソケットを閉じ、`ErrRegistration` を
+  ラップして返す。
+- 登録後は `DefaultHeartbeatInterval`（1 秒）ごとに `heartbeat` を送り、
+  応答待ちは `DefaultHeartbeatTimeout`（3 秒）でタイムアウトする。イベントは
+  到着順に読み出し、`Options.Events` へ渡す。接続断・ハートビート失敗・
+  `Close`・親コンテキストのキャンセルで接続・UDP ソケット・goroutine を解放し、
+  `Done` を閉じる。正常終了は `Err` nil、異常終了はそのエラーを返す。
+- `Options` は `HeartbeatInterval` / `HeartbeatTimeout` / `RequestTimeout`
+  （既定 10 秒）/ `ConnectTimeout`（既定 5 秒）/ `CleanupTimeout`（既定 5 秒）/
+  `IDPrefix`（既定 `client-`）/ `Handler` / `Events` / `EventBuffer` /
+  `MaxMessageBytes` / `WriteTimeout` を持つ。負のタイムアウト・バッファ・
+  メッセージ上限は `ErrInvalidOptions` で拒否する。
+- 中央ノードからクライアントへ送られる要求のうち `stream.open` /
+  `stream.start` / `stream.close` は組み込みで処理し、それ以外は
+  `Options.Handler` へ委譲する（未指定は `unsupported_message`）。
+  - `stream.open` は音声パラメータを設定と照合し（サンプルレート不一致は
+    `sample_rate_mismatch`、チャンネル数・フレーム数不一致は
+    `invalid_message`）、既にストリームがあれば `connection_conflict`、
+    成功時は状態 `created` を返す。
+  - PoC 標準経路ではクライアントが送信側なので、中央ノードは `stream.open`
+    なしで `stream.start` を送る。開いていないストリームへの `stream.start` は
+    ソース側ストリームとして状態 `started` で受理する。既存ストリームと ID が
+    異なれば `connection_conflict`、既に開始済みなら `invalid_message`。
+  - `stream.close` は一致するストリームを閉じて状態 `stopped` を返す。
+    ストリームが無い・ID が一致しない場合は `unknown_instance` を返し、
+    中央ノードの停止処理では既に閉じたものとして扱われる。
+- イベント処理はアクティブなセッション／インスタンス／ストリームに該当する
+  `event.instance_lost` と `event.stream_state`（`failed`）を `Failures()`
+  チャネルへ通知する。`Client` は `NodeID` / `CentralID` / `LocalEndpoint` /
+  `SessionID` / `Instance` / `Connection` / `ActiveStreamID` のスナップショット
+  取得メソッドと、`CreateSession` / `CreateInstance` / `CreateConnection` /
+  `RemoveConnection` / `DestroyInstance` / `CloseSession` / `Cleanup` を提供する。
+- `CreateSession` は設定のサンプルレートで `session.create` を送り、返却状態が
+  空または `configuring` であることを確認する。`CreateInstance` はセッションと
+  設定の音声パラメータを指定して `instance.create` を送り、プラグイン選択と任意の
+  `target` を渡す。`CreateConnection` は送信元を割り当てクライアントノード ID、
+  宛先を中央ノード割り当てインスタンス ID、音声パラメータを設定値として
+  `connection.create` を送り、状態が空または `started` であることを確認する。
+  いずれも返却 ID・状態を検証し、失敗時にローカル状態へ登録しない。
+- `RemoveConnection` は `connection.remove` でストリームを停止し、成功時に
+  接続と一致するストリームをクリアする。`CloseSession` は `session.close` を
+  送り、成功時にセッション・インスタンス・接続・ストリームをクリアする。
+  `Cleanup` は残っている接続停止とセッション終了を `CleanupTimeout` 内で順に
+  ベストエフォート実行し、正常終了・異常終了・キャンセルのいずれでも実行中の
+  セッションと接続を残さない。クリーンなキャンセルや `Close` 時は接続を閉じる
+  前に同じクリーンアップを実行し、接続断時は中央ノードのクライアント切断
+  クリーンアップに任せる。
+
+### CLI 操作と終了コード
+
+- `cmd/plugwith-net-client` は `config.ParseClient` でフラグを解析し、次の順に
+  制御シーケンスを実行する。
+  1. `hello` 登録（UDP エンドポイント報告を含む）
+  2. `session.create`
+  3. `instance.create`（CLAP、`-plugin` / `-plugin-id`、任意で
+     `-target-node-id`）
+  4. `connection.create`（中央ノードが受信側へ `stream.open`、クライアントへ
+     `stream.start` を送る）
+  5. `-duration` が正ならストリーム状態を維持し、イベント失敗・接続断・
+     キャンセルを監視する
+  6. `connection.remove`（ストリーム停止）
+  7. `session.close`（インスタンス・ワーカーの破棄を含む）
+- 通常終了・異常終了のどちらでも、残っている接続とセッションをクリーンアップ
+  してから制御接続と UDP ソケットを閉じる。親コンテキストのキャンセル
+  （SIGINT / SIGTERM を含む）時はクリーンアップ後に正常終了する。
+- `-h` / `--help` は終了コード 0、フラグ・設定・必須プラグイン選択のエラーは
+  stderr 出力で終了コード 2、実行時・制御・タイムアウト・イベント失敗は
+  stderr 出力で終了コード 1 とする。エラーメッセージには失敗した操作
+  （`session.create` / `instance.create` / `connection.create` など）と
+  構造化エラー内容を含める。
+- `runtime/network-client` は `Main`、`runCLI` / `runCLIWithOptions`、
+  `Run(ctx, args, opts, stderr)` を提供し、テストから任意の `client.Options`
+  （タイムアウト等）で実行できる。
+
 ## 状態と遷移
 
 ### セッション（PoC で決定）
@@ -1318,6 +1417,9 @@ IPC 中継とハング時のタイムアウト強制終了は NET-010 で確定�
 中央ノードの接続・ストリーム管理、ストリーム ID 割り当て、両端の
 `stream.open` / `stream.start` / `stream.close` 制御とロールバックは NET-013 で
 確定済みであり、下表には含まれない（「中央ノードの接続とストリーム管理」参照）。
+クライアント CLI の制御シーケンス、設定フラグ、エラー終了・クリーンアップ、
+接続/ストリーム要求ハンドラは NET-014 で確定済みであり、下表には含まれない
+（「クライアント CLI の制御シーケンス」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
