@@ -300,9 +300,12 @@ func TestRegistrationValidationAndHandler(t *testing.T) {
 	// With no custom handler, requests not handled by the central node return
 	// unsupported_message.
 	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
-	_, err = conn.Request(ctx, proto.TypeConnectionCreate, "s-1", &proto.ConnectionCreate{
-		Source:      proto.EndpointRef{NodeID: "node-1"},
-		Destination: proto.EndpointRef{NodeID: "node-2"},
+	_, err = conn.Request(ctx, proto.TypeStreamOpen, "s-1", &proto.StreamOpen{
+		StreamID:        1,
+		Media:           proto.MediaAudio,
+		Channels:        2,
+		SampleRate:      48000,
+		FramesPerPacket: 128,
 	})
 	cancel()
 	requireProtoError(t, err, proto.ErrorCodeUnsupportedMessage)
@@ -371,9 +374,9 @@ func TestNodeMessagingEventsAndUnknownNodes(t *testing.T) {
 		Handler: func(_ context.Context, node central.Node, req *proto.Message) (any, *proto.Error) {
 			handlerNodes <- node
 			switch req.Type {
-			case proto.TypeConnectionCreate:
-				return &proto.ConnectionInfo{ConnectionID: "conn-central-handled", StreamID: 7, State: proto.StreamCreated}, nil
-			case proto.TypeConnectionRemove:
+			case proto.TypeStreamOpen:
+				return &proto.StreamOpenResult{StreamID: 7, State: proto.StreamCreated}, nil
+			case proto.TypeStreamStart:
 				return nil, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "missing instance"}
 			case proto.TypeStreamClose:
 				panic("central handler panic")
@@ -385,9 +388,9 @@ func TestNodeMessagingEventsAndUnknownNodes(t *testing.T) {
 
 	nodeHandler := func(_ context.Context, req *proto.Message) (any, *proto.Error) {
 		switch req.Type {
-		case proto.TypeConnectionCreate:
-			return &proto.ConnectionInfo{ConnectionID: "conn-node-handled", StreamID: 7, State: proto.StreamCreated}, nil
-		case proto.TypeConnectionRemove:
+		case proto.TypeStreamOpen:
+			return &proto.StreamOpenResult{StreamID: 7, State: proto.StreamCreated}, nil
+		case proto.TypeStreamStart:
 			return nil, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "missing node instance"}
 		case proto.TypeStreamClose:
 			panic("node handler panic")
@@ -404,26 +407,29 @@ func TestNodeMessagingEventsAndUnknownNodes(t *testing.T) {
 		t.Fatalf("welcome central IDs = %q / %q", execWelcome.CentralID, clientWelcome.CentralID)
 	}
 
-	connectionCreate := &proto.ConnectionCreate{
-		Source:      proto.EndpointRef{NodeID: "node-1"},
-		Destination: proto.EndpointRef{NodeID: "node-2"},
+	streamOpenPayload := &proto.StreamOpen{
+		StreamID:        7,
+		Media:           proto.MediaAudio,
+		Channels:        2,
+		SampleRate:      48000,
+		FramesPerPacket: 128,
 	}
 
 	// Central-to-node requests return the node handler's result and errors.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	msg, err := tc.srv.Request(ctx, execWelcome.NodeID, proto.TypeConnectionCreate, "s-1", connectionCreate)
+	msg, err := tc.srv.Request(ctx, execWelcome.NodeID, proto.TypeStreamOpen, "s-1", streamOpenPayload)
 	cancel()
 	if err != nil {
-		t.Fatalf("Request connection.create: %v", err)
+		t.Fatalf("Request stream.open: %v", err)
 	}
-	created, ok := msg.Result.(*proto.ConnectionInfo)
-	if !ok || created == nil || created.ConnectionID != "conn-node-handled" {
-		t.Fatalf("connection.create result = %#v", msg.Result)
+	opened, ok := msg.Result.(*proto.StreamOpenResult)
+	if !ok || opened == nil || opened.StreamID != 7 {
+		t.Fatalf("stream.open result = %#v", msg.Result)
 	}
 
 	// Structured errors from the node remain protocol errors.
 	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
-	_, err = tc.srv.Request(ctx, clientWelcome.NodeID, proto.TypeConnectionRemove, "s-1", &proto.ConnectionRemove{ConnectionID: "conn-1"})
+	_, err = tc.srv.Request(ctx, clientWelcome.NodeID, proto.TypeStreamStart, "s-1", &proto.StreamStart{StreamID: 7})
 	cancel()
 	requireProtoError(t, err, proto.ErrorCodeUnknownInstance)
 
@@ -435,13 +441,13 @@ func TestNodeMessagingEventsAndUnknownNodes(t *testing.T) {
 
 	// Node-to-central requests reach Options.Handler with the sender's snapshot.
 	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
-	msg, err = execConn.Request(ctx, proto.TypeConnectionCreate, "s-1", connectionCreate)
+	msg, err = execConn.Request(ctx, proto.TypeStreamOpen, "s-1", streamOpenPayload)
 	cancel()
 	if err != nil {
-		t.Fatalf("node Request connection.create: %v", err)
+		t.Fatalf("node Request stream.open: %v", err)
 	}
-	created, ok = msg.Result.(*proto.ConnectionInfo)
-	if !ok || created == nil || created.ConnectionID != "conn-central-handled" {
+	opened, ok = msg.Result.(*proto.StreamOpenResult)
+	if !ok || opened == nil || opened.StreamID != 7 {
 		t.Fatalf("central handler result = %#v", msg.Result)
 	}
 	select {
@@ -454,7 +460,7 @@ func TestNodeMessagingEventsAndUnknownNodes(t *testing.T) {
 	}
 
 	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
-	_, err = clientConn.Request(ctx, proto.TypeConnectionRemove, "s-1", &proto.ConnectionRemove{ConnectionID: "conn-1"})
+	_, err = clientConn.Request(ctx, proto.TypeStreamStart, "s-1", &proto.StreamStart{StreamID: 7})
 	cancel()
 	requireProtoError(t, err, proto.ErrorCodeUnknownInstance)
 	select {
@@ -527,7 +533,7 @@ func TestNodeMessagingEventsAndUnknownNodes(t *testing.T) {
 
 	// Unknown nodes produce errors and do not disturb the server.
 	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
-	_, err = tc.srv.Request(ctx, "missing-node", proto.TypeConnectionCreate, "s-1", connectionCreate)
+	_, err = tc.srv.Request(ctx, "missing-node", proto.TypeStreamOpen, "s-1", streamOpenPayload)
 	cancel()
 	if !errors.Is(err, central.ErrUnknownNode) {
 		t.Fatalf("Request unknown node = %v, want ErrUnknownNode", err)
@@ -564,12 +570,12 @@ func TestNodeMessagingEventsAndUnknownNodes(t *testing.T) {
 	}
 	// The other node remains reachable.
 	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
-	msg, err = tc.srv.Request(ctx, clientWelcome.NodeID, proto.TypeConnectionCreate, "s-1", connectionCreate)
+	msg, err = tc.srv.Request(ctx, clientWelcome.NodeID, proto.TypeStreamOpen, "s-1", streamOpenPayload)
 	cancel()
 	if err != nil {
 		t.Fatalf("Request after disconnect error: %v", err)
 	}
-	if _, ok := msg.Result.(*proto.ConnectionInfo); !ok {
+	if _, ok := msg.Result.(*proto.StreamOpenResult); !ok {
 		t.Fatalf("result after disconnect = %#v", msg.Result)
 	}
 }
