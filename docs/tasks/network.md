@@ -3,7 +3,7 @@
 - 対象仕様: `docs/network/0000-poc.md`、`docs/network/spec.md`
 - 設計背景: `docs/network/draft.md`
 - 基準リビジョン: `5fe1954`
-- ステータス: NET-001, NET-002, NET-003, NET-004, NET-005, NET-006, NET-007, NET-008, NET-009, NET-010, NET-011, NET-012, NET-013, NET-014, NET-015 完了（その他のタスクは未着手）
+- ステータス: NET-001, NET-002, NET-003, NET-004, NET-005, NET-006, NET-007, NET-008, NET-009, NET-010, NET-011, NET-012, NET-013, NET-014, NET-015, NET-016 完了（その他のタスクは未着手）
 
 ## 前提
 
@@ -256,6 +256,7 @@ PoC は次の確定条件に従う。
 
 ### NET-016: PoC loopback 結合テスト
 
+- **状態**: 完了（2026-12-24）。`network/loopback`、クライアント `-output`、`network/central` の受信側 `stream.start` 中継修正、`docs/network/spec.md` に反映済み
 - **依存**: NET-005, NET-008, NET-010, NET-013, NET-015
 - **目的**: 4 プロセスを実際に起動し、PoC の受け入れ条件を loopback 上で自動検証する。
 - **内容**:

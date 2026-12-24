@@ -145,6 +145,9 @@ type ClientConfig struct {
 	PluginID     string
 	TargetNodeID string
 	Duration     time.Duration
+	// OutputPath, when non-empty, is the file to write the final client
+	// pseudo output JSON snapshot to.
+	OutputPath string
 }
 
 // DefaultAudioConfig returns the default PoC audio parameters.
@@ -350,6 +353,11 @@ func (c ClientConfig) Validate() error {
 	}
 	if c.Duration < 0 {
 		return fmt.Errorf("%w: duration must not be negative", ErrInvalidConfig)
+	}
+	if c.OutputPath != "" {
+		if err := validateRequiredPath("output", c.OutputPath); err != nil {
+			return err
+		}
 	}
 	return nil
 }

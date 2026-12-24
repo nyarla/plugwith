@@ -351,6 +351,7 @@ func TestClientControlSequenceLifecycle(t *testing.T) {
 	want := []proto.MessageType{
 		proto.TypeInstanceCreate,
 		proto.TypeStreamOpen,
+		proto.TypeStreamStart,
 		proto.TypeStreamClose,
 		proto.TypeSessionClose,
 	}

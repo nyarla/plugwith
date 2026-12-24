@@ -4,6 +4,7 @@ package networkclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -117,6 +118,18 @@ func run(ctx context.Context, cfg config.ClientConfig, opts client.Options) (ret
 	}
 	defer func() { _ = c.Close() }()
 	defer func() {
+		if strings.TrimSpace(cfg.OutputPath) == "" {
+			return
+		}
+		if writeErr := writePseudoOutput(cfg.OutputPath, c.PseudoOutput()); writeErr != nil {
+			if retErr == nil {
+				retErr = fmt.Errorf("output: %w", writeErr)
+			} else {
+				retErr = errors.Join(retErr, fmt.Errorf("output: %w", writeErr))
+			}
+		}
+	}()
+	defer func() {
 		if cleanupErr := c.Cleanup(); cleanupErr != nil {
 			if retErr == nil {
 				retErr = fmt.Errorf("cleanup: %w", cleanupErr)
@@ -168,6 +181,18 @@ func run(ctx context.Context, cfg config.ClientConfig, opts client.Options) (ret
 			return nil
 		}
 		return fmt.Errorf("session.close: %w", err)
+	}
+	return nil
+}
+
+func writePseudoOutput(path string, out client.PseudoOutput) error {
+	data, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode pseudo output: %w", err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return fmt.Errorf("write %q: %w", path, err)
 	}
 	return nil
 }

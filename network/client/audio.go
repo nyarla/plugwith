@@ -28,27 +28,27 @@ var (
 // Samples[ch*Frames+frame].
 type PseudoOutput struct {
 	// StreamID is the control-plane stream ID of the audio I/O.
-	StreamID uint64
+	StreamID uint64 `json:"streamId"`
 	// SampleRate is the configured stream sample rate.
-	SampleRate uint32
+	SampleRate uint32 `json:"sampleRate"`
 	// Channels is the configured channel count.
-	Channels int
+	Channels int `json:"channels"`
 	// FramesPerPacket is the configured frame count in each UDP packet.
-	FramesPerPacket int
+	FramesPerPacket int `json:"framesPerPacket"`
 	// Packets is the number of valid packets accumulated in Samples.
-	Packets uint64
+	Packets uint64 `json:"packets"`
 	// Frames is the number of accumulated audio frames per channel.
-	Frames int
+	Frames int `json:"frames"`
 	// Samples holds Frames * Channels float32 samples in channel-major
 	// planar layout.
-	Samples []float32
+	Samples []float32 `json:"samples"`
 	// Sent is the number of fixed pseudo input packets sent successfully.
-	Sent uint64
+	Sent uint64 `json:"sent"`
 	// SendErrors is the number of pseudo input packets that could not be sent.
-	SendErrors uint64
+	SendErrors uint64 `json:"sendErrors"`
 	// Dropped is the number of received packets rejected by validation,
 	// source checking, or sequence/sample-order checking.
-	Dropped uint64
+	Dropped uint64 `json:"dropped"`
 }
 
 func clonePseudoOutput(out PseudoOutput) PseudoOutput {
