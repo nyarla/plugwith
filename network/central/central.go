@@ -33,6 +33,22 @@ const (
 	// DefaultHeartbeatTimeout is the default time without a heartbeat after
 	// which a registered node is considered dead and disconnected.
 	DefaultHeartbeatTimeout = 5 * time.Second
+
+	// DefaultRequestTimeout is the default timeout for requests forwarded by the
+	// central node to execution nodes.
+	DefaultRequestTimeout = 20 * time.Second
+
+	// DefaultCleanupTimeout is the default timeout for best-effort cleanup
+	// requests sent to execution nodes after an ambiguous failure.
+	DefaultCleanupTimeout = 15 * time.Second
+
+	// DefaultSessionIDPrefix is the prefix for session IDs assigned by the
+	// central node.
+	DefaultSessionIDPrefix = "s-"
+
+	// DefaultInstanceIDPrefix is the prefix for instance IDs assigned by the
+	// central node.
+	DefaultInstanceIDPrefix = "inst-"
 )
 
 var (
@@ -78,6 +94,22 @@ type Options struct {
 	MaxMessageBytes int64
 	// WriteTimeout bounds transport frame writes.
 	WriteTimeout time.Duration
+	// RequestTimeout bounds requests forwarded from the central node to
+	// execution nodes.
+	RequestTimeout time.Duration
+	// CleanupTimeout bounds best-effort session cleanup requests sent after an
+	// ambiguous instance-create failure.
+	CleanupTimeout time.Duration
+	// SessionIDPrefix is prepended to session IDs. Empty uses
+	// DefaultSessionIDPrefix.
+	SessionIDPrefix string
+	// InstanceIDPrefix is prepended to central-assigned instance IDs. Empty uses
+	// DefaultInstanceIDPrefix.
+	InstanceIDPrefix string
+	// Audio is the fixed PoC audio configuration used to validate sessions and
+	// instance requests. A zero AudioConfig uses the default audio config in
+	// NewServer and Start uses the CentralConfig audio settings when zero.
+	Audio config.AudioConfig
 }
 
 func resolveOptions(opts Options) (Options, error) {
@@ -93,6 +125,17 @@ func resolveOptions(opts Options) (Options, error) {
 	if opts.WriteTimeout < 0 {
 		return Options{}, fmt.Errorf("%w: write timeout must not be negative", ErrInvalidOptions)
 	}
+	if opts.RequestTimeout < 0 {
+		return Options{}, fmt.Errorf("%w: request timeout must not be negative", ErrInvalidOptions)
+	}
+	if opts.CleanupTimeout < 0 {
+		return Options{}, fmt.Errorf("%w: cleanup timeout must not be negative", ErrInvalidOptions)
+	}
+	if opts.Audio == (config.AudioConfig{}) {
+		opts.Audio = config.DefaultAudioConfig()
+	} else if err := opts.Audio.Validate(); err != nil {
+		return Options{}, fmt.Errorf("%w: audio: %w", ErrInvalidOptions, err)
+	}
 	if opts.CentralID == "" {
 		opts.CentralID = DefaultCentralID
 	}
@@ -104,6 +147,18 @@ func resolveOptions(opts Options) (Options, error) {
 	}
 	if opts.HeartbeatTimeout == 0 {
 		opts.HeartbeatTimeout = DefaultHeartbeatTimeout
+	}
+	if opts.RequestTimeout == 0 {
+		opts.RequestTimeout = DefaultRequestTimeout
+	}
+	if opts.CleanupTimeout == 0 {
+		opts.CleanupTimeout = DefaultCleanupTimeout
+	}
+	if opts.SessionIDPrefix == "" {
+		opts.SessionIDPrefix = DefaultSessionIDPrefix
+	}
+	if opts.InstanceIDPrefix == "" {
+		opts.InstanceIDPrefix = DefaultInstanceIDPrefix
 	}
 	return opts, nil
 }
@@ -137,6 +192,11 @@ type Server struct {
 	nodes       map[string]*nodeState
 	byConn      map[*transport.Conn]*nodeState
 	watchWG     sync.WaitGroup
+
+	sessionMu      sync.Mutex
+	sessions       map[string]*sessionState
+	nextSessionID  uint64
+	nextInstanceID uint64
 }
 
 // NewServer creates a central-node server with resolved options. The returned
@@ -147,10 +207,11 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		opts:   resolved,
-		done:   make(chan struct{}),
-		nodes:  make(map[string]*nodeState),
-		byConn: make(map[*transport.Conn]*nodeState),
+		opts:     resolved,
+		done:     make(chan struct{}),
+		nodes:    make(map[string]*nodeState),
+		byConn:   make(map[*transport.Conn]*nodeState),
+		sessions: make(map[string]*sessionState),
 	}
 	s.transport = transport.NewServer(transport.ServerOptions{
 		ConnHandler:     s.handleConnRequest,
@@ -171,6 +232,9 @@ func Start(ctx context.Context, cfg config.CentralConfig, opts Options) (*Server
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+	if opts.Audio == (config.AudioConfig{}) {
+		opts.Audio = cfg.Audio
 	}
 	s, err := NewServer(opts)
 	if err != nil {
@@ -437,15 +501,11 @@ func (s *Server) sweepLoop(ctx context.Context) {
 		s.mu.Lock()
 		var expired []*nodeState
 		for _, st := range s.nodes {
-			if now.Sub(st.lastSeen) > s.opts.HeartbeatTimeout {
-				if s.byConn[st.conn] == st {
-					delete(s.byConn, st.conn)
-				}
-				if s.nodes[st.id] == st {
-					delete(s.nodes, st.id)
-				}
-				expired = append(expired, st)
+			if st.expiring || now.Sub(st.lastSeen) <= s.opts.HeartbeatTimeout {
+				continue
 			}
+			st.expiring = true
+			expired = append(expired, st)
 		}
 		s.mu.Unlock()
 		for _, st := range expired {
@@ -470,7 +530,9 @@ func (s *Server) handleConn(conn *transport.Conn) {
 	go func() {
 		defer s.watchWG.Done()
 		<-conn.Done()
-		s.removeConn(conn)
+		if st := s.removeConn(conn); st != nil {
+			s.handleNodeRemoved(st)
+		}
 	}()
 }
 
@@ -482,23 +544,25 @@ func (s *Server) drainConnEvents(conn *transport.Conn) {
 			nodeID = st.id
 		}
 		s.mu.Unlock()
+		s.handleNodeEvent(nodeID, msg)
 		if s.opts.Events != nil {
 			s.opts.Events(nodeID, msg)
 		}
 	}
 }
 
-func (s *Server) removeConn(conn *transport.Conn) {
+func (s *Server) removeConn(conn *transport.Conn) *nodeState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.byConn[conn]
 	if st == nil {
-		return
+		return nil
 	}
 	delete(s.byConn, conn)
 	if s.nodes[st.id] == st {
 		delete(s.nodes, st.id)
 	}
+	return st
 }
 
 func (s *Server) handleConnRequest(ctx context.Context, conn *transport.Conn, req *proto.Message) (any, *proto.Error) {
@@ -521,6 +585,16 @@ func (s *Server) handleConnRequest(ctx context.Context, conn *transport.Conn, re
 			Code:    proto.ErrorCodeInvalidMessage,
 			Message: fmt.Sprintf("hello is required before %s", req.Type),
 		}
+	}
+	switch req.Type {
+	case proto.TypeSessionCreate:
+		return s.handleSessionCreate(ctx, node, req)
+	case proto.TypeSessionClose:
+		return s.handleSessionClose(ctx, node, req)
+	case proto.TypeInstanceCreate:
+		return s.handleInstanceCreate(ctx, node, req)
+	case proto.TypeInstanceDestroy:
+		return s.handleInstanceDestroy(ctx, node, req)
 	}
 	if s.opts.Handler == nil {
 		return nil, &proto.Error{
