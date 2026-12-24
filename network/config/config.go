@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nyarla/plugwith/network/audio"
 )
@@ -132,12 +133,18 @@ type WorkerConfig struct {
 	MaxFrameBytes int
 }
 
-// ClientConfig configures the client process.
+// ClientConfig configures the client process. The control-selection fields
+// (PluginPath, PluginID, TargetNodeID, Duration) are optional in the base
+// configuration and are consumed by the NET-014 client control sequence.
 type ClientConfig struct {
-	CentralURL string
-	NodeID     string
-	UDP        UDPConfig
-	Audio      AudioConfig
+	CentralURL   string
+	NodeID       string
+	UDP          UDPConfig
+	Audio        AudioConfig
+	PluginPath   string
+	PluginID     string
+	TargetNodeID string
+	Duration     time.Duration
 }
 
 // DefaultAudioConfig returns the default PoC audio parameters.
@@ -325,6 +332,24 @@ func (c ClientConfig) Validate() error {
 	}
 	if err := c.Audio.Validate(); err != nil {
 		return err
+	}
+	if c.PluginPath != "" {
+		if err := validateRequiredPath("plugin", c.PluginPath); err != nil {
+			return err
+		}
+	}
+	if c.PluginID != "" {
+		if err := validateRequiredID("plugin-id", c.PluginID); err != nil {
+			return err
+		}
+	}
+	if c.TargetNodeID != "" {
+		if err := validateRequiredID("target-node-id", c.TargetNodeID); err != nil {
+			return err
+		}
+	}
+	if c.Duration < 0 {
+		return fmt.Errorf("%w: duration must not be negative", ErrInvalidConfig)
 	}
 	return nil
 }

@@ -1,0 +1,191 @@
+// Package networkclient implements the network PoC client CLI control
+// sequence application.
+package networkclient
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/nyarla/plugwith/network/client"
+	"github.com/nyarla/plugwith/network/config"
+	"github.com/nyarla/plugwith/network/proto"
+)
+
+// Options is re-exported so callers of Run can configure the client control
+// connection without importing network/client separately.
+type Options = client.Options
+
+// Main parses client flags, runs the PoC control sequence, and returns the
+// process exit code.
+func Main(args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runCLI(ctx, args, os.Stderr)
+}
+
+func runCLI(ctx context.Context, args []string, stderr io.Writer) int {
+	return runCLIWithOptions(ctx, args, client.Options{}, stderr)
+}
+
+func runCLIWithOptions(ctx context.Context, args []string, opts client.Options, stderr io.Writer) int {
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg, err := config.ParseClient(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintf(stderr, "plugwith-net-client: %v\n", err)
+		return 2
+	}
+	if err := validateRunConfig(cfg); err != nil {
+		fmt.Fprintf(stderr, "plugwith-net-client: %v\n", err)
+		return 2
+	}
+	if err := run(ctx, cfg, opts); err != nil {
+		fmt.Fprintf(stderr, "plugwith-net-client: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// Run parses the client CLI, executes the PoC control sequence, and leaves
+// the connection and session cleaned up on both normal and error exits. A
+// clean parent context cancellation returns nil after cleanup.
+func Run(ctx context.Context, args []string, opts Options, stderr io.Writer) error {
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg, err := config.ParseClient(args, stderr)
+	if err != nil {
+		return err
+	}
+	if err := validateRunConfig(cfg); err != nil {
+		return err
+	}
+	return run(ctx, cfg, opts)
+}
+
+func validateRunConfig(cfg config.ClientConfig) error {
+	if strings.TrimSpace(cfg.PluginPath) == "" && strings.TrimSpace(cfg.PluginID) == "" {
+		return fmt.Errorf("%w: -plugin or -plugin-id is required", config.ErrMissingField)
+	}
+	if cfg.PluginPath != "" && strings.TrimSpace(cfg.PluginPath) == "" {
+		return fmt.Errorf("%w: -plugin must not be blank", config.ErrInvalidConfig)
+	}
+	if cfg.PluginID != "" && strings.TrimSpace(cfg.PluginID) == "" {
+		return fmt.Errorf("%w: -plugin-id must not be blank", config.ErrInvalidConfig)
+	}
+	if cfg.TargetNodeID != "" && strings.TrimSpace(cfg.TargetNodeID) == "" {
+		return fmt.Errorf("%w: -target-node-id must not be blank", config.ErrInvalidConfig)
+	}
+	return nil
+}
+
+func run(ctx context.Context, cfg config.ClientConfig, opts client.Options) (retErr error) {
+	selection := proto.PluginSelection{
+		Format: proto.FormatCLAP,
+		Path:   cfg.PluginPath,
+		ID:     cfg.PluginID,
+	}
+	var target *proto.InstanceTarget
+	if strings.TrimSpace(cfg.TargetNodeID) != "" {
+		target = &proto.InstanceTarget{NodeID: cfg.TargetNodeID}
+	}
+
+	c, err := client.Start(ctx, cfg, opts)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	defer func() {
+		if cleanupErr := c.Cleanup(); cleanupErr != nil {
+			if retErr == nil {
+				retErr = fmt.Errorf("cleanup: %w", cleanupErr)
+			} else {
+				retErr = errors.Join(retErr, fmt.Errorf("cleanup: %w", cleanupErr))
+			}
+		}
+	}()
+
+	if _, err := c.CreateSession(ctx, cfg.NodeID); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("session.create: %w", err)
+	}
+	if _, err := c.CreateInstance(ctx, selection, target); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("instance.create: %w", err)
+	}
+	if _, err := c.CreateConnection(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("connection.create: %w", err)
+	}
+
+	if cfg.Duration > 0 {
+		if err := waitActiveStream(ctx, c, cfg.Duration); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	if _, err := c.RemoveConnection(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("connection.remove: %w", err)
+	}
+	if _, err := c.CloseSession(ctx, "client finished"); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("session.close: %w", err)
+	}
+	return nil
+}
+
+func waitActiveStream(ctx context.Context, c *client.Client, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	case err := <-c.Failures():
+		return fmt.Errorf("stream: %w", err)
+	case <-c.Done():
+		if err := c.Err(); err != nil {
+			return fmt.Errorf("client connection: %w", err)
+		}
+		return fmt.Errorf("client connection: %w", context.Canceled)
+	}
+}

@@ -231,6 +231,10 @@ func ParseClient(args []string, output io.Writer) (ClientConfig, error) {
 	fs := newFlagSet("plugwith-net-client", output)
 	fs.StringVar(&cfg.CentralURL, "central-url", cfg.CentralURL, "central node WebSocket URL")
 	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "client node ID")
+	fs.StringVar(&cfg.PluginPath, "plugin", cfg.PluginPath, "plugin path to select for instance.create")
+	fs.StringVar(&cfg.PluginID, "plugin-id", cfg.PluginID, "plugin ID to select for instance.create")
+	fs.StringVar(&cfg.TargetNodeID, "target-node-id", cfg.TargetNodeID, "target execution node ID or name")
+	fs.DurationVar(&cfg.Duration, "duration", cfg.Duration, "time to keep the stream running before stopping")
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
