@@ -671,6 +671,154 @@ exec sleep 30
 			t.Fatalf("destroy after timeout code = %s, want unknown_instance", perr.Code)
 		}
 	})
+
+	t.Run("stream close timeout", func(t *testing.T) {
+		pluginPath := nativeGainFixture(t)
+		wrapper, pidFile := writePIDWorkerScript(t, builtTestWorker(t))
+		cfg := config.DefaultExecConfig()
+		cfg.WorkerPath = wrapper
+		cfg.PluginPaths = []string{pluginPath}
+		cfg.UDP = freeUDPConfig(t)
+		opts := testOptions()
+		opts.WorkerStartTimeout = 2 * time.Second
+		opts.WorkerRequestTimeout = 150 * time.Millisecond
+		opts.InstanceCreateTimeout = 2 * time.Second
+		opts.WorkerShutdownTimeout = 200 * time.Millisecond
+		_, _, conn := startWorkerTestSupervisor(t, cfg, opts)
+
+		msg := requestOK(t, conn, proto.TypeInstanceCreate, "sess-hang-close", instanceCreatePayload(pluginPath))
+		info, ok := msg.Result.(*proto.InstanceInfo)
+		if !ok || info == nil {
+			t.Fatalf("instance.create result = %#v", msg.Result)
+		}
+		requestOK(t, conn, proto.TypeStreamOpen, "sess-hang-close", &proto.StreamOpen{
+			StreamID: 9, Media: proto.MediaAudio, Channels: 2, SampleRate: 48000, FramesPerPacket: 128,
+		})
+		requestOK(t, conn, proto.TypeStreamStart, "sess-hang-close", &proto.StreamStart{StreamID: 9})
+		pid := waitPIDFile(t, pidFile)
+		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+			t.Fatalf("stop worker %d: %v", pid, err)
+		}
+
+		start := time.Now()
+		perr := requestError(t, conn, proto.TypeStreamClose, "sess-hang-close", &proto.StreamClose{StreamID: 9})
+		if perr.Code != proto.ErrorCodeTimeout {
+			t.Fatalf("stream.close code = %s, want timeout (%v)", perr.Code, perr)
+		}
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("stream.close timeout took %v", elapsed)
+		}
+		waitProcessGone(t, pid)
+		waitUDPPortFree(t, info.UDPEndpoint.Port)
+		var streamFailed, instanceLost bool
+		deadline := time.After(3 * time.Second)
+		for !streamFailed || !instanceLost {
+			select {
+			case event, ok := <-conn.Events():
+				if !ok {
+					t.Fatal("events channel closed")
+				}
+				switch event.Type {
+				case proto.TypeEventStreamState:
+					state, ok := event.Payload.(*proto.EventStreamState)
+					if !ok || state == nil || state.StreamID != 9 || state.State != proto.StreamFailed ||
+						state.Error == nil || state.Error.Code != proto.ErrorCodeTimeout {
+						t.Fatalf("event.stream_state = %#v", event)
+					}
+					streamFailed = true
+				case proto.TypeEventInstanceLost:
+					lost, ok := event.Payload.(*proto.EventInstanceLost)
+					if !ok || lost == nil || lost.InstanceID != info.InstanceID || lost.Code != proto.ErrorCodeTimeout {
+						t.Fatalf("event.instance_lost = %#v", event)
+					}
+					instanceLost = true
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for close timeout events: stream=%v instance=%v", streamFailed, instanceLost)
+			}
+		}
+		if perr := requestError(t, conn, proto.TypeStreamClose, "sess-hang-close", &proto.StreamClose{StreamID: 9}); perr.Code != proto.ErrorCodeUnknownInstance {
+			t.Fatalf("stream.close after timeout code = %s, want unknown_instance", perr.Code)
+		}
+	})
+
+	t.Run("instance destroy timeout", func(t *testing.T) {
+		pluginPath := nativeGainFixture(t)
+		wrapper, pidFile := writePIDWorkerScript(t, builtTestWorker(t))
+		cfg := config.DefaultExecConfig()
+		cfg.WorkerPath = wrapper
+		cfg.PluginPaths = []string{pluginPath}
+		cfg.UDP = freeUDPConfig(t)
+		opts := testOptions()
+		opts.WorkerStartTimeout = 2 * time.Second
+		opts.WorkerRequestTimeout = 150 * time.Millisecond
+		opts.InstanceCreateTimeout = 2 * time.Second
+		opts.WorkerShutdownTimeout = 200 * time.Millisecond
+		_, _, conn := startWorkerTestSupervisor(t, cfg, opts)
+
+		msg := requestOK(t, conn, proto.TypeInstanceCreate, "sess-hang-destroy", instanceCreatePayload(pluginPath))
+		info, ok := msg.Result.(*proto.InstanceInfo)
+		if !ok || info == nil {
+			t.Fatalf("instance.create result = %#v", msg.Result)
+		}
+		pid := waitPIDFile(t, pidFile)
+		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+			t.Fatalf("stop worker %d: %v", pid, err)
+		}
+
+		start := time.Now()
+		perr := requestError(t, conn, proto.TypeInstanceDestroy, "sess-hang-destroy", &proto.InstanceDestroy{InstanceID: info.InstanceID})
+		if perr.Code != proto.ErrorCodeTimeout {
+			t.Fatalf("instance.destroy code = %s, want timeout (%v)", perr.Code, perr)
+		}
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("instance.destroy timeout took %v", elapsed)
+		}
+		waitProcessGone(t, pid)
+		waitUDPPortFree(t, info.UDPEndpoint.Port)
+		if perr := requestError(t, conn, proto.TypeInstanceDestroy, "sess-hang-destroy", &proto.InstanceDestroy{InstanceID: info.InstanceID}); perr.Code != proto.ErrorCodeUnknownInstance {
+			t.Fatalf("destroy after timeout code = %s, want unknown_instance", perr.Code)
+		}
+		if perr := requestError(t, conn, proto.TypeStreamOpen, "sess-hang-destroy", &proto.StreamOpen{
+			StreamID: 10, Media: proto.MediaAudio, Channels: 2, SampleRate: 48000, FramesPerPacket: 128,
+		}); perr.Code != proto.ErrorCodeUnknownInstance {
+			t.Fatalf("stream.open after timeout code = %s, want unknown_instance", perr.Code)
+		}
+	})
+
+	t.Run("supervisor shutdown timeout", func(t *testing.T) {
+		pluginPath := nativeGainFixture(t)
+		wrapper, pidFile := writePIDWorkerScript(t, builtTestWorker(t))
+		cfg := config.DefaultExecConfig()
+		cfg.WorkerPath = wrapper
+		cfg.PluginPaths = []string{pluginPath}
+		cfg.UDP = freeUDPConfig(t)
+		opts := testOptions()
+		opts.WorkerStartTimeout = 2 * time.Second
+		opts.InstanceCreateTimeout = 2 * time.Second
+		opts.WorkerShutdownTimeout = 200 * time.Millisecond
+		sup, _, conn := startWorkerTestSupervisor(t, cfg, opts)
+
+		msg := requestOK(t, conn, proto.TypeInstanceCreate, "sess-hang-shutdown", instanceCreatePayload(pluginPath))
+		info, ok := msg.Result.(*proto.InstanceInfo)
+		if !ok || info == nil {
+			t.Fatalf("instance.create result = %#v", msg.Result)
+		}
+		pid := waitPIDFile(t, pidFile)
+		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+			t.Fatalf("stop worker %d: %v", pid, err)
+		}
+
+		start := time.Now()
+		if err := sup.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("supervisor shutdown timeout took %v", elapsed)
+		}
+		waitProcessGone(t, pid)
+		waitUDPPortFree(t, info.UDPEndpoint.Port)
+	})
 }
 
 func TestSupervisorShutdownStopsActiveWorker(t *testing.T) {
