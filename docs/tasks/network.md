@@ -3,7 +3,7 @@
 - 対象仕様: `docs/network/0000-poc.md`、`docs/network/spec.md`
 - 設計背景: `docs/network/draft.md`
 - 基準リビジョン: `5fe1954`
-- ステータス: NET-001, NET-002, NET-003, NET-004, NET-005, NET-006, NET-007, NET-008, NET-009, NET-010, NET-011, NET-012, NET-013, NET-014, NET-015, NET-016 完了（その他のタスクは未着手）
+- ステータス: NET-001, NET-002, NET-003, NET-004, NET-005, NET-006, NET-007, NET-008, NET-009, NET-010, NET-011, NET-012, NET-013, NET-014, NET-015, NET-016, NET-017 完了（NET-018 は未着手）
 
 ## 前提
 
@@ -270,6 +270,7 @@ PoC は次の確定条件に従う。
 
 ### NET-017: 異常系・終了処理の結合テスト
 
+- **状態**: 完了（2026-12-24）。`network/loopback/failure_test.go`、`network/exec/supervisor_worker_test.go` と `docs/network/spec.md` に反映済み
 - **依存**: NET-016
 - **目的**: PoC で定義した最小限の異常系とリソース解放を検証する。
 - **内容**:
