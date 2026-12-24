@@ -18,6 +18,7 @@ type nodeState struct {
 	catalog      []proto.CatalogEntry
 	connectedAt  time.Time
 	lastSeen     time.Time
+	expiring     bool
 }
 
 func (st *nodeState) snapshotLocked() Node {

@@ -889,7 +889,8 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
 `cmd/plugwith-net-central` とする。NET-011 では中央ノードが実行ノードと
 クライアントの WebSocket 接続を受け付け、登録・ハートビート・切断を管理し、
 登録済みノードへ要求やイベントを送れるようにするところまでを扱う。
-セッション・インスタンス・接続・ストリームの中継は NET-012 以降で追加する。
+セッション・インスタンスの中継は NET-012 で追加し、接続・ストリームの中継は
+NET-013 以降で追加する。
 
 ### サーバとライフサイクル
 
@@ -959,7 +960,8 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
   すでに終了しているノードへの送信は `ErrNodeDisconnected`（送信中に切断した
   場合は `transport.ErrDisconnected` も包含）を返す。エラー後も中央ノードと
   他の接続は動作を継続し、パニックやプロセス終了を起こさない。
-- `hello` / `heartbeat` 以外の登録済みノードからの要求は `Options.Handler`
+- `hello` / `heartbeat` 以外の登録済みノードからの要求は、中央ノード組み込みの
+  セッション・インスタンス処理（NET-012）を除き、`Options.Handler`
   （`central.NodeRequestHandler`）へ、要求時点の `Node` スナップショットと
   要求コンテキストを渡して委譲する。未指定なら `unsupported_message` を
   返す。ハンドラの panic は `network/transport` が `invalid_message` 応答へ
@@ -979,6 +981,104 @@ NET-008 でワーカーの UDP 音声ストリームと `stream.open` / `stream.
 - `runtime/network-central` は `Main`、`runCLI` / `runCLIWithOptions`、
   `Run(ctx, args, opts, stderr)` を提供し、テストから短い設定・任意の
   `central.Options` で起動できる。
+
+## 中央ノードのセッションとインスタンス管理（NET-012 で確定）
+
+中央ノードは `session.create` / `session.close` と `instance.create` /
+`instance.destroy` を組み込みで処理し、セッション・インスタンスの状態と
+実行ノードへの中継を管理する。処理はサーバと対象ノードの間で
+`network/transport` の要求 ID 対応付けを使い、クライアントへの応答は元の
+要求の `replyTo` に対応付けて返す。
+
+### セッション
+
+- `session.create` は登録済みのクライアントノードだけが送れる
+  （実行ノードからは `permission_denied`）。`sampleRate` は中央ノードの音声
+  設定（`Options.Audio`、`Start` は未指定時に `CentralConfig.Audio` を使う）と
+  一致しなければ `sample_rate_mismatch` を返す。成功時はセッション ID（既定
+  接頭辞 `s-`、`Options.SessionIDPrefix` で変更可）を割り当て、名前・所有者
+  ノード ID・サンプルレートを保持して状態 `configuring` の
+  `SessionCreated` を返す。
+- セッション操作は所有者クライアントだけが行える。存在しない、または停止済みの
+  セッションへのインスタンス操作は `unknown_session`、他クライアントからの
+  操作は `permission_denied` とする。
+- `session.close` は対象セッションのインスタンスを保持している、または結果
+  不明の `instance.create` の後始末が未完了の実行ノードへ `session.close` を
+  転送し、各インスタンスを `stopped`、セッションを `stopped` にして
+  `SessionClosed{state: stopped}` を返す。インスタンスを一度も作成しておらず
+  未完了の後始末も無いセッションでは実行ノードへ送らない。停止済みセッションへの
+  `session.close` は成功として `stopped` を返す。実行ノードがすでに切断・
+  削除済みの場合はそのノードを無視し、クリーンアップ要求がタイムアウトや
+  構造化エラーになった場合はセッションとインスタンスを `failed` にして
+  エラーを返す（再試行可能）。
+- セッションは `configuring` から、ノードの `event.stream_state`（`started`）
+  または NET-013 の `stream.start` 成功で `running` へ遷移する。
+  `event.instance_lost` または実行ノードの切断で `failed` へ遷移し、
+  `session.close` のクリーンアップ完了で `stopped` になる。
+- `Server.Sessions()` と `Server.Session(id)` は作成順・インスタンス作成順の
+  コピーした `Session` / `Instance` スナップショットを返す。停止済みセッションも
+  サーバ終了までスナップショットとして保持する（PoC では終了時に削除しない）。
+- クライアント接続が切断すると、そのクライアントが所有する未停止セッションを
+  自動的に閉じる（理由 `client disconnected`）。実行ノード接続が切断すると、
+  その実行ノード上の未停止インスタンスを `failed`、所属セッションを `failed`
+  にし、所有者クライアントへ `event.instance_lost`（`code: node_unavailable`、
+  インスタンス ID は中央ノード割り当て ID）を通知する。
+
+### インスタンス
+
+- `instance.create` は所有者クライアントのアクティブなセッション（`configuring`
+  または `running`）に対して処理する。`sampleRate` が 0 ならセッションの値で
+  補い、非 0 でセッションと異なる場合は `sample_rate_mismatch` を返す。
+  音声チャンネル数が設定と異なる場合や MIDI チャンネル指定は
+  `invalid_message` とする。
+- 対象実行ノードは `target.nodeId`（登録ノード ID または `hello.name`）で
+  指定でき、省略時は登録順で最初にプラグインを持つ実行ノードを選ぶ。
+  `target.nodeId` が存在しない・実行ノードでない場合は `node_unavailable`、
+  `target.environment` は PoC 非対応のため `environment_unavailable` とする。
+  プラグイン選択は対象実行ノードのカタログと `format` と指定された `path` /
+  `id` で照合し、一致しなければ `plugin_not_found`、実行ノードが 1 台も
+  なければ `node_unavailable` を返す。
+- 実行ノードへはセッション ID と検証・補完済みの `InstanceCreate` を転送する。
+  成功時は実行ノードが返したローカルなインスタンス ID を保存し、中央ノードで
+  一意なインスタンス ID（既定接頭辞 `inst-`、`Options.InstanceIDPrefix`）を
+  割り当てて `InstanceInfo`（対象ノード ID、UDP エンドポイント、ポート、状態
+  `created`）を返す。返却する `nodeId` が対象ノードと異なる・状態が
+  `created` 以外などの不正な結果は `invalid_message` として後始末する。
+- 実行ノードが返した構造化エラーはそのままクライアントへ返し、インスタンスを
+  登録しない。転送のタイムアウトや接続断など結果不明の失敗では、対象実行
+  ノードへ `session.close` を `Options.CleanupTimeout` 内でベストエフォート
+  送信して結果不明のインスタンスを破棄し、`timeout` または
+  `node_unavailable` を返す。いずれの場合も中央ノードにインスタンスを残さない。
+- `instance.destroy` はセッション内の中央ノード割り当て ID を照合し、対象
+  実行ノードへは保存した実行ノード側のインスタンス ID を指定して
+  `instance.destroy` を転送する。成功時は状態 `stopped` と
+  `InstanceDestroyed{state: stopped}` を返す。返却された ID・状態が一致
+  しない場合は `invalid_message` とする。存在しない・停止済みのインスタンスは
+  `unknown_instance` とする。転送エラーは構造化エラーを透過し、実行ノード側の
+  `unknown_instance` ではローカル状態を `stopped`、タイムアウト・ノード不在では
+  `failed` に整合させてセッション終了時のクリーンアップ対象に残す。
+- インスタンス状態は生成時に `created`、ストリーム開始イベントまたは
+  NET-013 の開始成功で `started`、`instance.destroy`・`session.close` の
+  クリーンアップ完了で `stopped`、`event.instance_lost`・実行ノード切断・
+  転送タイムアウトで `failed` とする。
+
+### イベント転送とオプション
+
+- 実行ノードから届いた `event.instance_lost` は、送信元実行ノードと
+  実行ノード側 ID が一致する未停止インスタンスがある場合だけ、ID を中央
+  ノード割り当て ID に書き換え、インスタンスとアクティブなセッションを
+  `failed` にしてからセッション所有者クライアントへ転送する。一致する
+  インスタンスが無いイベントは状態を変更せず転送もしない。`event.stream_state`
+  の `started` はセッションが `configuring` / `running` のときだけセッションを
+  `running`、対象ノード上の `created` インスタンスを `started` に更新して
+  転送する。その他のイベントも既存セッションがあれば所有者へ転送する。
+  `Options.Events` コールバックは組み込み処理の後にも呼ばれる。
+- `Options` に `RequestTimeout`（既定 20 秒）、`CleanupTimeout`（既定 15 秒）、
+  `SessionIDPrefix`、`InstanceIDPrefix`、`Audio` を追加する。負のタイムアウトや
+  不正な `Audio` は `ErrInvalidOptions` で拒否し、`Audio` のゼロ値は既定音声
+  設定として扱う。
+- 組み込み処理は `hello` / `heartbeat` / `session.*` / `instance.*` に優先し、
+  それ以外の要求だけを `Options.Handler` へ委譲する。
 
 ## 状態と遷移
 
@@ -1086,6 +1186,8 @@ IPC 中継とハング時のタイムアウト強制終了は NET-010 で確定�
 含まれない（「実行ノードのワーカー起動・監視とローカル IPC 中継」参照）。
 中央ノードの WebSocket サーバ・ノード登録・死活監視・ノード送信は NET-011 で
 確定済みであり、下表には含まれない（「中央ノードの WebSocket サーバとノード登録」参照）。
+中央ノードのセッション・インスタンス管理と実行ノードへの中継は NET-012 で
+確定済みであり、下表には含まれない（「中央ノードのセッションとインスタンス管理」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
