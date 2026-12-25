@@ -1,0 +1,223 @@
+# Temporary baseline measurement workflow for SPEED-001.
+# This mirrors `.github/workflows/test.yml` and saves `go test -json` output
+# without changing the regular test workflow.
+name: Measuring test baseline
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+    inputs:
+      uncached:
+        description: "Disable Go test cache with -count=1 (recommended for per-test timing)"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Measuring go test baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: "false"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Installing JACK development files
+        shell: bash
+        env:
+          RESULT_DIR: ${{ runner.temp }}/plugwith-speed-measurement
+        run: |
+          set -euo pipefail
+          start=$(date +%s%N)
+          sudo apt-get update
+          sudo apt-get install -yq --no-install-recommends libjack-jackd2-dev
+          end=$(date +%s%N)
+          mkdir -p "${RESULT_DIR}"
+          printf '%s\n' "$(( (end - start) / 1000000 ))" > "${RESULT_DIR}/apt.wall_ms"
+      - name: Recording measurement environment
+        shell: bash
+        env:
+          RESULT_DIR: ${{ runner.temp }}/plugwith-speed-measurement
+          UNCACHED: ${{ inputs.uncached }}
+        run: |
+          set -euo pipefail
+          {
+            echo "commit: ${GITHUB_SHA}"
+            echo "ref: ${GITHUB_REF}"
+            echo "run_id: ${GITHUB_RUN_ID}"
+            echo "run_attempt: ${GITHUB_RUN_ATTEMPT}"
+            echo "runner_os: ${RUNNER_OS}"
+            echo "runner_arch: ${RUNNER_ARCH}"
+            echo "nproc: $(nproc)"
+            echo "go_version: $(go version)"
+            echo "cc_version: $(gcc --version | head -n 1)"
+            echo "cxx_version: $(g++ --version | head -n 1)"
+            echo "uncached: ${UNCACHED}"
+          } | tee "${RESULT_DIR}/environment.txt" >> "${GITHUB_STEP_SUMMARY}"
+      - name: Running go test -json
+        env:
+          CGO_ENABLED: "1"
+          UNCACHED: ${{ inputs.uncached }}
+          RESULT_DIR: ${{ runner.temp }}/plugwith-speed-measurement
+        shell: bash
+        run: |
+          set -uo pipefail
+          args=()
+          if [ "${UNCACHED}" = "true" ]; then
+            args+=(-count=1)
+          fi
+          start=$(date +%s%N)
+          set +e
+          go test -json "${args[@]}" ./... 2>&1 | tee "${RESULT_DIR}/normal.json"
+          rc=${PIPESTATUS[0]}
+          set -e
+          end=$(date +%s%N)
+          printf '%s\n' "$(( (end - start) / 1000000 ))" > "${RESULT_DIR}/normal.wall_ms"
+          printf '%s\n' "${rc}" > "${RESULT_DIR}/normal.exit_code"
+          exit "${rc}"
+      - name: Running go test -race -json
+        env:
+          CGO_ENABLED: "1"
+          UNCACHED: ${{ inputs.uncached }}
+          RESULT_DIR: ${{ runner.temp }}/plugwith-speed-measurement
+        shell: bash
+        run: |
+          set -uo pipefail
+          args=()
+          if [ "${UNCACHED}" = "true" ]; then
+            args+=(-count=1)
+          fi
+          start=$(date +%s%N)
+          set +e
+          go test -race -json "${args[@]}" ./... 2>&1 | tee "${RESULT_DIR}/race.json"
+          rc=${PIPESTATUS[0]}
+          set -e
+          end=$(date +%s%N)
+          printf '%s\n' "$(( (end - start) / 1000000 ))" > "${RESULT_DIR}/race.wall_ms"
+          printf '%s\n' "${rc}" > "${RESULT_DIR}/race.exit_code"
+          exit "${rc}"
+      - name: Generating timing summary
+        if: always()
+        shell: bash
+        env:
+          RESULT_DIR: ${{ runner.temp }}/plugwith-speed-measurement
+        run: |
+          python3 - "${RESULT_DIR}" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          root.mkdir(parents=True, exist_ok=True)
+          lines = []
+
+          def add(line=""):
+              lines.append(line)
+
+          add("## SPEED-001 go test baseline")
+          add("")
+          env_path = root / "environment.txt"
+          if env_path.exists():
+              add("```text")
+              add(env_path.read_text(encoding="utf-8", errors="replace").rstrip())
+              add("```")
+              add("")
+
+          apt_path = root / "apt.wall_ms"
+          if apt_path.exists():
+              add(f"- apt install wall time: {apt_path.read_text().strip()} ms")
+
+          for label, kind in (("normal", "normal"), ("race", "race")):
+              add("")
+              add(f"### go test ({label})")
+              add("")
+              log_path = root / f"{kind}.json"
+              wall_path = root / f"{kind}.wall_ms"
+              exit_path = root / f"{kind}.exit_code"
+              if wall_path.exists():
+                  add(f"- wall time: {wall_path.read_text().strip()} ms")
+              if exit_path.exists():
+                  add(f"- exit code: {exit_path.read_text().strip()}")
+              if not log_path.exists():
+                  add("- JSON log: missing")
+                  continue
+
+              packages = {}
+              tests = {}
+              cached_packages = set()
+              invalid_lines = 0
+              for raw in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                  try:
+                      event = json.loads(raw)
+                  except json.JSONDecodeError:
+                      invalid_lines += 1
+                      continue
+                  action = event.get("Action")
+                  package = event.get("Package", "")
+                  test = event.get("Test", "")
+                  elapsed = event.get("Elapsed")
+                  if action == "output":
+                      output = event.get("Output", "")
+                      if "(cached)" in output and package:
+                          cached_packages.add(package)
+                  if test:
+                      if action in ("pass", "fail", "skip") and elapsed is not None:
+                          tests[f"{package}::{test}"] = (float(elapsed), action)
+                  elif action in ("pass", "fail", "skip") and elapsed is not None and package:
+                      packages[package] = (float(elapsed), action)
+
+              add(f"- packages: {len(packages)}")
+              add(f"- tests: {len(tests)}")
+              add(f"- non-JSON lines: {invalid_lines}")
+              if cached_packages:
+                  add(f"- WARNING cached packages: {len(cached_packages)}")
+                  for package in sorted(cached_packages):
+                      add(f"  - {package}")
+
+              add("")
+              add("Slowest packages:")
+              add("")
+              add("| Package | Elapsed (s) | Result |")
+              add("| --- | ---: | --- |")
+              for package, (elapsed, action) in sorted(
+                  packages.items(), key=lambda item: item[1][0], reverse=True
+              )[:15]:
+                  add(f"| `{package}` | {elapsed:.3f} | {action} |")
+
+              add("")
+              add("Slowest tests:")
+              add("")
+              add("| Test | Elapsed (s) | Result |")
+              add("| --- | ---: | --- |")
+              for name, (elapsed, action) in sorted(
+                  tests.items(), key=lambda item: item[1][0], reverse=True
+              )[:20]:
+                  add(f"| `{name}` | {elapsed:.3f} | {action} |")
+
+          summary = "\n".join(lines) + "\n"
+          (root / "summary.md").write_text(summary, encoding="utf-8")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write(summary)
+          PY
+      - name: Uploading measurement artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugwith-speed-measurement-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plugwith-speed-measurement
+          if-no-files-found: warn
+          retention-days: 14
