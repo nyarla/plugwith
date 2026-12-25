@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +24,7 @@ func TestRuntimePortsUnregisterNilClient(t *testing.T) {
 func TestSessionStateHelpers(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state.bin")
-	logger := log.New(io.Discard, "", 0)
+	logger := discardLogger
 	parts := []jackStatePart{{Name: "state", Data: []byte("payload")}}
 	saveSessionState(path, "CLAP", func() ([]jackStatePart, error) {
 		return parts, nil
@@ -70,7 +68,7 @@ func TestClientLoopHandlesEvents(t *testing.T) {
 	fatalErr := errors.New("fatal")
 	if err := runClientLoop(clientLoop{
 		ctx:    context.Background(),
-		logger: log.New(io.Discard, "", 0),
+		logger: discardLogger,
 		done:   done,
 		fatal:  func() error { return fatalErr },
 	}); err != fatalErr {
@@ -81,7 +79,7 @@ func TestClientLoopHandlesEvents(t *testing.T) {
 	close(editorDone)
 	if err := runClientLoop(clientLoop{
 		ctx:        context.Background(),
-		logger:     log.New(io.Discard, "", 0),
+		logger:     discardLogger,
 		editorDone: editorDone,
 	}); err != nil {
 		t.Errorf("editor close error = %v", err)
@@ -90,7 +88,7 @@ func TestClientLoopHandlesEvents(t *testing.T) {
 	var events []string
 	err := runClientLoop(clientLoop{
 		ctx:    context.Background(),
-		logger: log.New(io.Discard, "", 0),
+		logger: discardLogger,
 		service: func() {
 			events = append(events, "service")
 		},
@@ -112,7 +110,7 @@ func TestClientLoopReturnsTickError(t *testing.T) {
 	tickErr := errors.New("tick failed")
 	err := runClientLoop(clientLoop{
 		ctx:    context.Background(),
-		logger: log.New(io.Discard, "", 0),
+		logger: discardLogger,
 		tick: func() (bool, error) {
 			return false, tickErr
 		},

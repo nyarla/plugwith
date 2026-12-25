@@ -3,7 +3,6 @@ package x11
 import (
 	"context"
 	"fmt"
-	"log"
 	goruntime "runtime"
 	"sync"
 	"time"
@@ -14,6 +13,7 @@ import (
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/host"
 	"github.com/nyarla/plugwith/lib/vst2"
+	"github.com/nyarla/plugwith/logging"
 )
 
 const editorIdleInterval = time.Second / 60
@@ -22,7 +22,7 @@ const editorIdleInterval = time.Second / 60
 type VST2Editor struct {
 	inst   *vst2host.Instance
 	plugin *vst2.Plugin
-	logger *log.Logger
+	logger *logging.Logger
 	debug  bool
 
 	ready    chan error
@@ -39,7 +39,7 @@ type VST2Editor struct {
 
 // NewVST2Editor returns an editor for inst. Start actually opens the X11
 // window and the plugin editor.
-func NewVST2Editor(inst *vst2host.Instance, logger *log.Logger, debug bool) *VST2Editor {
+func NewVST2Editor(inst *vst2host.Instance, logger *logging.Logger, debug bool) *VST2Editor {
 	return &VST2Editor{
 		inst:         inst,
 		plugin:       inst.Plugin(),
@@ -110,9 +110,7 @@ func (e *VST2Editor) run(ctx context.Context) {
 	e.ready <- nil
 	e.loop(ctx, conn, win)
 
-	if e.debug {
-		e.logger.Printf("closing plugin editor")
-	}
+	e.logger.Debug("closing plugin editor")
 	e.dispatch(vst2.PlugEditClose, 0, 0, nil, 0)
 	xproto.DestroyWindow(conn, win.id)
 	conn.Sync()
@@ -158,8 +156,8 @@ func (e *VST2Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 	if atom, err := internAtom(conn, "WM_CLASS"); err == nil {
 		class := append(append([]byte(title), 0), []byte("plugwith")...)
 		class = append(class, 0)
-		if err := changeProperty8(conn, wid, atom, xproto.AtomString, class); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 WM_CLASS: %v", err)
+		if err := changeProperty8(conn, wid, atom, xproto.AtomString, class); err != nil {
+			e.logger.Warnf("cannot set X11 WM_CLASS: %v", err)
 		}
 	}
 
@@ -170,8 +168,8 @@ func (e *VST2Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 		win.wmDelete = atom
 	}
 	if win.wmProtocols != 0 && win.wmDelete != 0 {
-		if err := changeProperty32(conn, wid, win.wmProtocols, xproto.AtomAtom, []uint32{uint32(win.wmDelete)}); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 WM_PROTOCOLS: %v", err)
+		if err := changeProperty32(conn, wid, win.wmProtocols, xproto.AtomAtom, []uint32{uint32(win.wmDelete)}); err != nil {
+			e.logger.Warnf("cannot set X11 WM_PROTOCOLS: %v", err)
 		}
 	}
 
@@ -182,8 +180,8 @@ func (e *VST2Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 		win.wmSizeHints = atom
 	}
 	if win.wmNormal != 0 && win.wmSizeHints != 0 {
-		if err := e.setSizeHints(conn, win, width, height); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 size hints: %v", err)
+		if err := e.setSizeHints(conn, win, width, height); err != nil {
+			e.logger.Warnf("cannot set X11 size hints: %v", err)
 		}
 	}
 
@@ -192,9 +190,7 @@ func (e *VST2Editor) createWindow(conn *xgb.Conn) (*x11Window, error) {
 	}
 	conn.Sync()
 
-	if e.debug {
-		e.logger.Printf("opening plugin editor in X11 window 0x%x (%dx%d)", uint32(wid), width, height)
-	}
+	e.logger.Debugf("opening plugin editor in X11 window 0x%x (%dx%d)", uint32(wid), width, height)
 	e.dispatch(vst2.PlugEditOpen, 0, 0, effEditOpenWindowHandle(wid), 0)
 	e.dispatch(vst2.PlugEditTop, 0, 0, nil, 0)
 	return win, nil
@@ -225,11 +221,9 @@ func (e *VST2Editor) pumpEvents(conn *xgb.Conn, win *x11Window) bool {
 	for {
 		event, xerr := conn.PollForEvent()
 		if xerr != nil {
-			if e.debug {
-				e.logger.Printf("X11 error: %v", xerr)
-			}
+			e.logger.Debugf("X11 error: %v", xerr)
 			if e.pump.failed() {
-				e.logger.Printf("X11 event polling failed %d times in a row; closing the VST2 editor: %v", e.pump.errors, xerr)
+				e.logger.Warnf("X11 event polling failed %d times in a row; closing the VST2 editor: %v", e.pump.errors, xerr)
 				e.signalDone()
 				return true
 			}
@@ -237,7 +231,7 @@ func (e *VST2Editor) pumpEvents(conn *xgb.Conn, win *x11Window) bool {
 		}
 		if event == nil {
 			if e.pump.connectionLost(conn) {
-				e.logger.Printf("X11 connection is no longer usable; closing the VST2 editor")
+				e.logger.Warn("X11 connection is no longer usable; closing the VST2 editor")
 				e.signalDone()
 				return true
 			}
@@ -276,8 +270,8 @@ func (e *VST2Editor) pumpSizes(conn *xgb.Conn, win *x11Window) {
 func (e *VST2Editor) resize(conn *xgb.Conn, win *x11Window, width, height int) {
 	width, height = normalizeEditorSize(width, height)
 	if win.wmNormal != 0 && win.wmSizeHints != 0 {
-		if err := e.setSizeHints(conn, win, width, height); err != nil && e.debug {
-			e.logger.Printf("cannot update X11 size hints: %v", err)
+		if err := e.setSizeHints(conn, win, width, height); err != nil {
+			e.logger.Warnf("cannot update X11 size hints: %v", err)
 		}
 	}
 	err := xproto.ConfigureWindowChecked(
@@ -287,9 +281,7 @@ func (e *VST2Editor) resize(conn *xgb.Conn, win *x11Window, width, height int) {
 		[]uint32{uint32(width), uint32(height)},
 	).Check()
 	if err != nil {
-		if e.debug {
-			e.logger.Printf("cannot resize X11 window: %v", err)
-		}
+		e.logger.Warnf("cannot resize X11 window: %v", err)
 		return
 	}
 	conn.Sync()
@@ -310,7 +302,7 @@ func (e *VST2Editor) editorSize() (int, int) {
 
 func (e *VST2Editor) dispatch(op vst2.PluginOpcode, index int32, value int64, ptr unsafe.Pointer, opt float32) uintptr {
 	if e.debug {
-		e.logger.Printf("editor dispatch: %s (index=%d value=%d)", op, index, value)
+		e.logger.Debugf("editor dispatch: %s (index=%d value=%d)", op, index, value)
 	}
 	return e.plugin.Dispatch(op, index, value, ptr, opt)
 }

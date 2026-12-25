@@ -193,7 +193,7 @@ Client: Gain
 Ports:  audio_in_1, audio_in_2, audio_out_1, audio_out_2
 Latency: 42 samples
 Tail: 321 samples
-plugwith-jack-client: active; press Ctrl-C to quit
+2026-12-25T10:20:30.123Z [INFO] active; press Ctrl-C to quit
 ```
 
 オプション:
@@ -208,8 +208,26 @@ plugwith-jack-client: active; press Ctrl-C to quit
 | `-gui-floating` | CLAP GUI を埋め込みではなくフローティングで表示する |
 | `-gui-embedded` | CLAP GUI を強制的に埋め込みで表示する |
 | `-double` | CLAP プラグインが対応する場合に 64-bit 音声を使う（CLAP 以外ではエラー） |
-| `-debug` | プラグインへの呼び出しとホストコールバックを表示する |
+| `-log-level <level>` | ログの最小レベル（`debug` / `info` / `warn` / `error`、既定 `info`） |
+| `-log-file <file>` | ログを標準出力の代わりにファイルへ追記する |
+| `-debug` | debug ログを有効にする（`-log-level debug` の別名） |
 | `-version` | バージョンを表示する |
+
+ログの出力先とレベルは環境変数 `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE`
+でも指定でき、コマンドライン引数が優先されます。`logging` パッケージの
+出力形式は `2026-12-25T10:20:30.123Z [INFO] message` です。レベルは次の
+粒度で使い分けます。
+
+- `debug`: プラグイン呼び出し・ホストコールバックと、サンプルレート、
+  バッファサイズ、チャンネル数、MIDI イベント数、transport、xrun、
+  CPU 負荷、ポート一覧を含むストリーム状態
+- `info`: JACK のルーティング変更・ポート名変更、自クライアントのポート
+  登録・再構成、transport 状態の変化、プラグインの再 activate、起動・終了
+  などのイベント（他クライアントのポート登録・解除は `debug`）
+- `warn`: xrun、処理失敗、バッファ拡大、port rescan の未適用、state 保存
+  失敗など、継続可能だが注意を促す問題
+- `error`: プラグイン読み込み失敗、JACK 接続失敗、致命的な再 activate
+  失敗など、クライアントの実行を継続できないエラー
 
 ### プラグイン種別とポート
 
@@ -288,7 +306,7 @@ Plugin: Some Synth (instrument)
 Client: Some_Synth
 Ports:  audio_out_1, audio_out_2, midi_in
 Editor: X11 window opened
-plugwith-jack-client: active; press Ctrl-C to quit
+2026-12-25T10:20:30.123Z [INFO] active; press Ctrl-C to quit
 ```
 
 X11 への接続は Go の X11 バインディング（`github.com/jezek/xgb`）で行い、
@@ -695,7 +713,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `ConfigFromEnv` / `RegisterFlags` — `PLUGWITH_LOG_LEVEL` /
   `PLUGWITH_LOG_FILE` と `-log-level` / `-log-file` から設定を読み取る。
   環境変数を既定値にして、コマンドライン引数で上書きできる。
-- 現時点では共通基盤のみで、各コマンド・runtime からの利用は未実装。
+- `plugwith-jack-client` はこのパッケージを使ってログを出力する。
+  他のコマンド・runtime への組み込みは未実施。
 
 `format` パッケージ:
 
@@ -836,8 +855,9 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   本実装は active のまま `getLatencySamples` を再取得します。activate 時
   にしか latency を更新しないプラグインでは古い値が残る場合があります。
 - JACK の process は activate 時にバッファとチャネルビューを事前確保し、
-  MIDI 変換 scratch を再利用します。ログは `runtime/jack/rtlog.go` の
-  lock-free リングに積み、service tick で出力します。MIDI ペイロードや
+  MIDI 変換 scratch を再利用します。process callback からの警告ログは
+  `runtime/jack/rtlog.go` の lock-free リングに積み、service tick で
+  レベル付きで出力します。MIDI ペイロードや
   lib/clap のイベントペイロードなど、ブロックごとに残る Go の割り当ては
   あります。通常のバッファサイズでは動作しますが、厳密なリアルタイム性は
   保証しません。

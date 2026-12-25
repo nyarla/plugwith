@@ -1,6 +1,7 @@
 package jack
 
 import (
+	"bytes"
 	"runtime"
 	"strconv"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
 	"github.com/nyarla/plugwith/internal/vst3fixture"
+	"github.com/nyarla/plugwith/logging"
 )
 
 // openJACKVST3GainInstance builds the parameter-capable VST3 fixture. The
@@ -208,5 +210,31 @@ func TestVST3RuntimeServiceHandlesNilLogger(t *testing.T) {
 	r.service()
 	if !inst.IsActive() {
 		t.Error("plugin is not active after a service call with a nil logger")
+	}
+}
+
+func TestVST3RuntimeIOChangedLogsAtInfo(t *testing.T) {
+	t.Setenv("PW_VST3_FIXTURE_RESTART_FLAGS", strconv.Itoa(int(vst3host.RestartIOChanged)))
+	inst := openJACKVST3GainInstance(t)
+	r := newJACKVST3TestRuntime(t, inst)
+	var output bytes.Buffer
+	r.logger = newJACKTestLogger(t, logging.LevelInfo, &output)
+	t.Setenv("PW_VST3_FIXTURE_IO_CHANNELS", "1")
+	if !inst.SetParameterValue(2, 1) {
+		t.Fatal("SetParameterValue(2) = false")
+	}
+	r.service()
+	got := output.String()
+	for _, want := range []string{
+		"[INFO] VST3 plugin requested a restart",
+		"[INFO] JACK ports rebuilt:",
+		"[INFO] reconfigured the VST3 plugin after a restart request",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("VST3 restart log = %q, missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "[DEBUG]") {
+		t.Errorf("info logger emitted debug entries: %q", got)
 	}
 }

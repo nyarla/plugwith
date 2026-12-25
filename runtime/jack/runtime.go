@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/host"
+	"github.com/nyarla/plugwith/logging"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -116,6 +117,24 @@ func configureJACKClient(
 	sampleRateChanged func(uint32) int,
 	shutdown func(),
 ) error {
+	return configureJACKClientWithLogger(client, nil, nil, process, bufferSizeChanged, sampleRateChanged, shutdown)
+}
+
+// configureJACKClientWithLogger installs the shared JACK callbacks and
+// activates the client. The logging callbacks report routing and port events
+// at info/debug level and xruns as warnings.
+func configureJACKClientWithLogger(
+	client *jacklib.Client,
+	logger *logging.Logger,
+	xruns *atomic.Uint64,
+	process func(uint32) int,
+	bufferSizeChanged func(uint32) int,
+	sampleRateChanged func(uint32) int,
+	shutdown func(),
+) error {
+	if client == nil {
+		return errors.New("JACK client is missing")
+	}
 	if code := client.SetProcessCallback(process); code != 0 {
 		return fmt.Errorf("cannot set the JACK process callback: %w", jacklib.StrError(code))
 	}
@@ -125,11 +144,95 @@ func configureJACKClient(
 	if code := client.SetSampleRateCallback(sampleRateChanged); code != 0 {
 		return fmt.Errorf("cannot set the JACK sample rate callback: %w", jacklib.StrError(code))
 	}
+	if code := client.SetXRunCallback(newXRunCallback(logger, xruns)); code != 0 {
+		return fmt.Errorf("cannot set the JACK xrun callback: %w", jacklib.StrError(code))
+	}
+	if code := client.SetPortConnectCallback(newPortConnectCallback(client, logger)); code != 0 {
+		return fmt.Errorf("cannot set the JACK port connect callback: %w", jacklib.StrError(code))
+	}
+	if code := client.SetPortRegistrationCallback(newPortRegistrationCallback(client, logger)); code != 0 {
+		return fmt.Errorf("cannot set the JACK port registration callback: %w", jacklib.StrError(code))
+	}
+	if code := client.SetPortRenameCallback(newPortRenameCallback(logger)); code != 0 {
+		return fmt.Errorf("cannot set the JACK port rename callback: %w", jacklib.StrError(code))
+	}
 	client.OnShutdown(shutdown)
 	if code := client.Activate(); code != 0 {
 		return fmt.Errorf("cannot activate the JACK client: %w", jacklib.StrError(code))
 	}
 	return nil
+}
+
+// newXRunCallback counts JACK xruns and reports them as warnings.
+func newXRunCallback(logger *logging.Logger, xruns *atomic.Uint64) jacklib.XRunCallback {
+	return func() int {
+		var total uint64
+		if xruns != nil {
+			total = xruns.Add(1)
+		}
+		if logger != nil {
+			if total > 0 {
+				logger.Warnf("JACK xrun detected (total=%d)", total)
+			} else {
+				logger.Warn("JACK xrun detected")
+			}
+		}
+		return 0
+	}
+}
+
+// jackPortDisplayName resolves a port id for callbacks. JACK may already have
+// removed a disconnected port, so the numeric id is used as a fallback.
+func jackPortDisplayName(client *jacklib.Client, id jacklib.PortId) string {
+	if client != nil {
+		if port := client.GetPortById(id); port != nil {
+			if name := port.GetName(); name != "" {
+				return name
+			}
+		}
+	}
+	return fmt.Sprintf("port#%d", uint32(id))
+}
+
+// newPortConnectCallback reports JACK routing changes at info level.
+func newPortConnectCallback(client *jacklib.Client, logger *logging.Logger) jacklib.PortConnectCallback {
+	return func(source, destination jacklib.PortId, connected bool) {
+		if logger == nil || !logger.Enabled(logging.LevelInfo) {
+			return
+		}
+		action := "disconnected"
+		if connected {
+			action = "connected"
+		}
+		logger.Infof("JACK routing changed: %s %s -> %s",
+			action, jackPortDisplayName(client, source), jackPortDisplayName(client, destination))
+	}
+}
+
+// newPortRegistrationCallback reports port registration changes at debug
+// level.
+func newPortRegistrationCallback(client *jacklib.Client, logger *logging.Logger) jacklib.PortRegistrationCallback {
+	return func(id jacklib.PortId, registered bool) {
+		if logger == nil || !logger.Enabled(logging.LevelDebug) {
+			return
+		}
+		action := "unregistered"
+		if registered {
+			action = "registered"
+		}
+		logger.Debugf("JACK port %s: %s", action, jackPortDisplayName(client, id))
+	}
+}
+
+// newPortRenameCallback reports port renames at info level because the new
+// name changes how routing rules refer to the port.
+func newPortRenameCallback(logger *logging.Logger) jacklib.PortRenameCallback {
+	return func(_ jacklib.PortId, oldName, newName string) {
+		if logger == nil || !logger.Enabled(logging.LevelInfo) {
+			return
+		}
+		logger.Infof("JACK port renamed: %s -> %s", oldName, newName)
+	}
 }
 
 // openJACKClient connects to the already running JACK server.
@@ -158,15 +261,18 @@ func loadSessionState(path, format string, apply func([]jackStatePart) error) er
 }
 
 // saveSessionState snapshots and writes one JACK session state file.
-func saveSessionState(path, format string, snapshot func() ([]jackStatePart, error), logger *log.Logger) {
+func saveSessionState(path, format string, snapshot func() ([]jackStatePart, error), logger *logging.Logger) {
+	logger = orDiscardLogger(logger)
 	parts, err := snapshot()
 	if err != nil {
-		logger.Printf("cannot save plugin state: %v", err)
+		logger.Warnf("cannot save plugin state: %v", err)
 		return
 	}
 	if err := writeJACKState(path, format, parts); err != nil {
-		logger.Printf("cannot write plugin state %s: %v", path, err)
+		logger.Warnf("cannot write plugin state %s: %v", path, err)
+		return
 	}
+	logger.Infof("saved plugin state to %s", path)
 }
 
 // printSessionInfo prints the startup summary shared by all three runtimes.
@@ -197,7 +303,7 @@ func printSessionInfoTo(w io.Writer, plugin string, kind host.Kind, vendor, form
 // clientLoop describes the shared main-thread run loop of a JACK client.
 type clientLoop struct {
 	ctx        context.Context
-	logger     *log.Logger
+	logger     *logging.Logger
 	done       <-chan struct{}
 	fatal      func() error
 	service    func()
@@ -209,16 +315,18 @@ type clientLoop struct {
 // the JACK server shuts down, the editor closes or a callback returns an
 // error.
 func runClientLoop(loop clientLoop) error {
-	logger := loop.logger
-	if logger == nil {
-		logger = discardLogger
-	}
+	logger := orDiscardLogger(loop.logger)
 	ticker := time.NewTicker(16 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-loop.ctx.Done():
-			logger.Printf("shutting down")
+			if loop.fatal != nil {
+				if err := loop.fatal(); err != nil {
+					return err
+				}
+			}
+			logger.Info("shutting down")
 			return nil
 		case <-loop.done:
 			if loop.fatal != nil {
@@ -226,7 +334,7 @@ func runClientLoop(loop clientLoop) error {
 					return err
 				}
 			}
-			logger.Printf("JACK server shut down")
+			logger.Info("JACK server shut down")
 			return nil
 		case <-loop.editorDone:
 			if loop.fatal != nil {
@@ -234,7 +342,7 @@ func runClientLoop(loop clientLoop) error {
 					return err
 				}
 			}
-			logger.Printf("editor closed, shutting down")
+			logger.Info("editor closed, shutting down")
 			return nil
 		case <-ticker.C:
 			if loop.service != nil {

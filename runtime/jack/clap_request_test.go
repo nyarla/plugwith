@@ -1,14 +1,14 @@
 package jack
 
 import (
-	"io"
-	"log"
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nyarla/plugwith/format/clap"
+	"github.com/nyarla/plugwith/logging"
 )
 
 func TestCLAPRuntimeServiceHandlesLatencyTail(t *testing.T) {
@@ -23,7 +23,7 @@ func TestCLAPRuntimeServiceHandlesLatencyTail(t *testing.T) {
 	}
 	r := &clapRuntime{
 		inst:   inst,
-		logger: log.New(io.Discard, "", 0),
+		logger: discardLogger,
 		done:   make(chan struct{}),
 	}
 	if inst.Info.LatencySamples == nil || *inst.Info.LatencySamples != 64 {
@@ -57,7 +57,7 @@ func TestCLAPRuntimeServiceDrainsRestartRequests(t *testing.T) {
 	}
 	r := &clapRuntime{
 		inst:       inst,
-		logger:     log.New(io.Discard, "", 0),
+		logger:     discardLogger,
 		done:       make(chan struct{}),
 		sampleRate: 44100,
 		maxFrames:  defaultMaxBlock,
@@ -124,8 +124,9 @@ func TestCLAPDoubleUnsupportedFailsBeforeJACK(t *testing.T) {
 func TestRunRejectsDoubleForNonCLAP(t *testing.T) {
 	t.Parallel()
 	// format.Detect decides from the extension, so no plugin file is needed.
-	path := filepath.Join(t.TempDir(), "fake.vst3")
-	err := Run([]string{"-double", path})
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fake.vst3")
+	err := Run([]string{"-log-file", filepath.Join(dir, "jack.log"), "-double", path})
 	if err == nil || !strings.Contains(err.Error(), "-double is only supported for CLAP plugins") {
 		t.Fatalf("Run error = %v, want -double rejection", err)
 	}
@@ -148,5 +149,61 @@ func TestCLAPRuntimeKeepLoadedOnStartupFailure(t *testing.T) {
 	}
 	if got := string(data); got != "I" {
 		t.Fatalf("entry trace = %q, want %q", got, "I")
+	}
+}
+
+func TestCLAPRuntimeServiceLogsRequestLevels(t *testing.T) {
+	path := buildJACKCLAPFixture(t)
+	inst, err := clap.Open(path, clap.OpenOptions{})
+	if err != nil {
+		t.Fatalf("clap.Open: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.Activate(44100, 1, defaultMaxBlock); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	var output bytes.Buffer
+	logger := newJACKTestLogger(t, logging.LevelDebug, &output)
+	r := &clapRuntime{
+		inst:       inst,
+		logger:     logger,
+		done:       make(chan struct{}),
+		sampleRate: 44100,
+		maxFrames:  defaultMaxBlock,
+	}
+	r.service()
+	got := output.String()
+	for _, want := range []string{
+		"[DEBUG] plugin requested a parameter rescan",
+		"[DEBUG] plugin requested processing",
+		"[DEBUG] plugin marked its state dirty",
+		"[INFO] plugin requested a restart",
+		"[INFO] plugin changed latency/tail:",
+		"[WARN] plugin requested a port rescan",
+		"[DEBUG] stream state: format=CLAP",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("CLAP service log = %q, missing %q", got, want)
+		}
+	}
+}
+
+func TestRunDebugFlagEnablesDebugLogging(t *testing.T) {
+	path := buildJACKCLAPFixture(t, "-DPWCLAP_NO_64=1")
+	logPath := filepath.Join(t.TempDir(), "debug.log")
+	err := Run([]string{"-debug", "-double", "-log-file", logPath, path})
+	if err == nil || !strings.Contains(err.Error(), "64-bit audio") {
+		t.Fatalf("Run error = %v, want unsupported 64-bit error", err)
+	}
+	data, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read log file: %v", readErr)
+	}
+	got := string(data)
+	if !strings.Contains(got, "[DEBUG] plugin:") {
+		t.Errorf("debug log file = %q, want plugin debug entry", got)
+	}
+	if !strings.Contains(got, "[ERROR]") {
+		t.Errorf("debug log file = %q, want error entry", got)
 	}
 }
