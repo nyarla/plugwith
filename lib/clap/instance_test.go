@@ -25,6 +25,7 @@ func activateFixture(t *testing.T, inst *Instance) {
 }
 
 func TestOpenAndProcessSmoke(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	info := inst.Info()
 	if info.Format != Format || info.Name != "Gain" {
@@ -65,6 +66,7 @@ func TestOpenAndProcessSmoke(t *testing.T) {
 }
 
 func TestProcessGainAndPendingParameter(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	if !inst.SetParameterValue(1, -6) {
@@ -110,6 +112,7 @@ func TestProcessGainAndPendingParameter(t *testing.T) {
 }
 
 func TestSetParameterValidation(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if inst.SetParameterValue(3, 1) {
 		t.Fatal("read-only parameter accepted a value")
@@ -142,6 +145,7 @@ func TestSetParameterValidation(t *testing.T) {
 }
 
 func TestProcessDouble(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if !inst.SupportsDouble() {
 		t.Fatal("fixture does not advertise 64-bit audio")
@@ -166,6 +170,7 @@ func TestProcessDouble(t *testing.T) {
 }
 
 func TestProcessDoubleUnsupported(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-no64", OpenOptions{})
 	if inst.SupportsDouble() {
 		t.Fatal("gain-no64 advertised 64-bit audio")
@@ -179,6 +184,7 @@ func TestProcessDoubleUnsupported(t *testing.T) {
 }
 
 func TestProcessMultiPort(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-multi", OpenOptions{})
 	info := inst.Info()
 	if info.Inputs != 3 || info.Outputs != 3 {
@@ -209,6 +215,7 @@ func TestProcessMultiPort(t *testing.T) {
 }
 
 func TestProcessNoAudioPorts(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-noaudio", OpenOptions{})
 	info := inst.Info()
 	if info.Inputs != 0 || info.Outputs != 0 {
@@ -235,6 +242,7 @@ func TestProcessNoAudioPorts(t *testing.T) {
 }
 
 func TestProcessBlockSplitAndEventOffset(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst) // max 64 frames
 	frames := 200
@@ -281,6 +289,7 @@ func TestProcessBlockSplitAndEventOffset(t *testing.T) {
 }
 
 func TestProcessEvents(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	events := []Event{
@@ -353,6 +362,7 @@ func TestProcessEvents(t *testing.T) {
 }
 
 func TestProcessValidation(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	in := [][]float32{{0, 0, 0, 0}, {0, 0, 0, 0}}
 	out := [][]float32{{0, 0, 0, 0}, {0, 0, 0, 0}}
@@ -390,6 +400,7 @@ func TestProcessValidation(t *testing.T) {
 }
 
 func TestActivateDefaultsAndLifecycle(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if err := inst.Activate(0, 0, 0); err != nil {
 		t.Fatal(err)
@@ -425,6 +436,7 @@ func TestActivateDefaultsAndLifecycle(t *testing.T) {
 }
 
 func TestProcessAfterClose(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	if err := inst.Close(); err != nil {
@@ -450,6 +462,7 @@ func TestProcessAfterClose(t *testing.T) {
 }
 
 func TestProcessContext(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	context := &ProcessContext{
@@ -499,6 +512,7 @@ func TestProcessContext(t *testing.T) {
 }
 
 func TestEnterAudioThread(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	leave := inst.EnterAudioThread()
@@ -514,6 +528,7 @@ func TestEnterAudioThread(t *testing.T) {
 }
 
 func TestOnMainThread(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if value, _ := inst.ParameterValue(10); value != 0 {
 		t.Fatalf("initial main-thread calls = %v", value)
@@ -526,6 +541,7 @@ func TestOnMainThread(t *testing.T) {
 }
 
 func TestTakeRequests(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	requests := inst.TakeRequests()
@@ -562,6 +578,7 @@ func TestTakeRequests(t *testing.T) {
 }
 
 func TestRefreshInfo(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	before := inst.Info()
 	after := inst.RefreshInfo()
@@ -578,6 +595,7 @@ func TestRefreshInfo(t *testing.T) {
 }
 
 func TestConcurrentProcess(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	const workers = 4
@@ -621,6 +639,7 @@ func TestConcurrentProcess(t *testing.T) {
 }
 
 func TestNilInstanceMethods(t *testing.T) {
+	t.Parallel()
 	var inst *Instance
 	if inst.Info().Name != "" || inst.Describe().Name != "" || inst.RefreshInfo().Name != "" {
 		t.Fatal("nil Info returned data")
@@ -698,6 +717,7 @@ func TestNilInstanceMethods(t *testing.T) {
 }
 
 func TestHostExtensions(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	value, ok := inst.ParameterValue(6)
 	if !ok {
@@ -721,6 +741,7 @@ func TestHostExtensions(t *testing.T) {
 }
 
 func TestProcessInPlace(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	buffer := [][]float32{{1, 2, 3, 4}, {5, 6, 7, 8}}
@@ -738,6 +759,7 @@ func TestProcessInPlace(t *testing.T) {
 }
 
 func TestProcessEventOverflowKeepsPending(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	if !inst.SetParameterValue(1, -6) {
@@ -761,6 +783,7 @@ func TestProcessEventOverflowKeepsPending(t *testing.T) {
 }
 
 func TestProcessStatuses(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		fixture string
 		status  ProcessStatus
@@ -813,6 +836,7 @@ func TestRefreshLatencyTail(t *testing.T) {
 }
 
 func TestActivateUsesOpenOptionsDefaults(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{SampleRate: 48000, MinFrames: 64, MaxFrames: 128})
 	defer inst.Close()
 	if err := inst.Activate(0, 0, 0); err != nil {
@@ -827,6 +851,7 @@ func TestActivateUsesOpenOptionsDefaults(t *testing.T) {
 }
 
 func TestActivateArgumentsOverrideOpenOptions(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{SampleRate: 48000, MinFrames: 64, MaxFrames: 128})
 	defer inst.Close()
 	if err := inst.Activate(44100, 32, 256); err != nil {
@@ -842,6 +867,7 @@ func TestActivateArgumentsOverrideOpenOptions(t *testing.T) {
 // and result slices are reused between process calls instead of being
 // allocated per block.
 func TestProcessReusesEventScratch(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	in := [][]float32{{1, 1, 1, 1}, {1, 1, 1, 1}}
@@ -876,6 +902,7 @@ func TestProcessReusesEventScratch(t *testing.T) {
 // path: it bypasses clap.params validation and is delivered as a
 // CLAP_EVENT_PARAM_VALUE by the next process call.
 func TestQueueParameterValueDeliversNextProcess(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	parameter, ok := inst.Parameter(0)

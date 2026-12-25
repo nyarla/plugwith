@@ -2,102 +2,39 @@ package vst3
 
 import (
 	"flag"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 )
 
 // The tests use native VST3 modules instead of mocks so that the adapter is
 // exercised through the same lib/vst3 loader and C++ bridge that production
-// uses. TestMain builds every fixture once; individual tests copy them into
-// the bundle layout they need.
+// uses. The shared fixture definitions live in internal/vst3fixture;
+// individual tests copy them into the bundle layout they need.
 var (
-	fixtureDir  string
-	fixtureErr  error
-	fixtureSkip string
+	fixturePaths = make(map[string]string)
+	fixtureErr   error
+	fixtureSkip  string
 )
 
-type fixtureSpec struct {
+var fixtureSpecs = []struct {
 	name    string
-	source  string
-	include string
-	flags   []string
-}
-
-// The rich multi-class and controller variants reuse lib/vst3's fixture so the
-// adapter and the library are exercised against the same plugin.
-var fixtureSpecs = []fixtureSpec{
-	{
-		name:    "minimal",
-		source:  filepath.Join("testdata", "minimal.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-	},
-	{
-		name:    "multi",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-		flags:   []string{"-DPW_VST3_MULTI_CLASS=1"},
-	},
-	{
-		name:    "multi-fail",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-		flags: []string{
-			"-DPW_VST3_MULTI_CLASS=1",
-			"-DPW_VST3_FIXTURE_FAIL_SECOND_CLASS=1",
-		},
-	},
-	{
-		name:    "nox11",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-	},
-	{
-		name:    "floatonly",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-		flags:   []string{"-DPW_VST3_FIXTURE_FLOAT_ONLY=1"},
-	},
-	{
-		name:    "multibus",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-		flags:   []string{"-DPW_VST3_FIXTURE_MULTI_BUS=1"},
-	},
-	{
-		name:    "nocontroller",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-		flags:   []string{"-DPW_VST3_FIXTURE_NO_CONTROLLER=1"},
-	},
-	{
-		name:    "controlleronly",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "controlleronly.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-	},
-	{
-		name:    "programchange",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-		flags:   []string{"-DPW_VST3_FIXTURE_PROGRAM_CHANGE=1"},
-	},
-	{
-		name:    "emptyprogram",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-		flags: []string{
-			"-DPW_VST3_FIXTURE_PROGRAM_CHANGE=1",
-			"-DPW_VST3_FIXTURE_EMPTY_PROGRAM_LIST=1",
-		},
-	},
-	{
-		name:    "noentry",
-		source:  filepath.Join("..", "..", "lib", "vst3", "testdata", "noentry.cpp"),
-		include: filepath.Join("..", "..", "lib", "vst3", "include"),
-	},
+	variant string
+}{
+	{name: "minimal", variant: "minimal"},
+	{name: "multi", variant: "gain-multi"},
+	{name: "multi-fail", variant: "gain-multi-fail"},
+	{name: "nox11", variant: "gain"},
+	{name: "floatonly", variant: "gain-floatonly"},
+	{name: "multibus", variant: "gain-multibus"},
+	{name: "nocontroller", variant: "gain-nocontroller"},
+	{name: "controlleronly", variant: "controlleronly"},
+	{name: "programchange", variant: "gain-programchange"},
+	{name: "emptyprogram", variant: "gain-programchange-empty"},
+	{name: "noentry", variant: "noentry"},
 }
 
 func TestMain(m *testing.M) {
@@ -108,36 +45,17 @@ func TestMain(m *testing.M) {
 		if testing.Short() || runtime.GOOS != "linux" {
 			return m.Run()
 		}
-		cxx := os.Getenv("CXX")
-		if cxx == "" {
-			cxx = "g++"
-		}
-		cxxPath, err := exec.LookPath(cxx)
-		if err != nil {
+		if _, err := vst3fixture.Compiler(); err != nil {
 			fixtureSkip = "C++ compiler not available: " + err.Error()
 			return m.Run()
 		}
-		dir, err := os.MkdirTemp("", "plugwith-format-vst3-fixtures-")
-		if err != nil {
-			fixtureErr = err
-			return m.Run()
-		}
-		defer os.RemoveAll(dir)
-		fixtureDir = dir
-
 		for _, spec := range fixtureSpecs {
-			args := []string{
-				"-std=c++17", "-shared", "-fPIC", "-O0",
-				"-I", spec.include,
-				"-o", filepath.Join(dir, spec.name+".so"),
-			}
-			args = append(args, spec.flags...)
-			args = append(args, spec.source)
-			cmd := exec.Command(cxxPath, args...)
-			if output, buildErr := cmd.CombinedOutput(); buildErr != nil {
-				fixtureErr = fmt.Errorf("build %s: %w\n%s", spec.name, buildErr, output)
+			path, err := vst3fixture.BuildVariant(spec.variant)
+			if err != nil {
+				fixtureErr = err
 				return m.Run()
 			}
+			fixturePaths[spec.name] = path
 		}
 		return m.Run()
 	}()
@@ -160,7 +78,7 @@ func requireFixture(t *testing.T) {
 	if fixtureErr != nil {
 		t.Fatal(fixtureErr)
 	}
-	if fixtureDir == "" {
+	if len(fixturePaths) == 0 {
 		t.Fatal("VST3 fixture directory was not prepared")
 	}
 }
@@ -169,7 +87,11 @@ func requireFixture(t *testing.T) {
 func fixtureModule(t *testing.T, name string) string {
 	t.Helper()
 	requireFixture(t)
-	return filepath.Join(fixtureDir, name+".so")
+	path := fixturePaths[name]
+	if path == "" {
+		t.Fatalf("VST3 fixture %q was not prepared", name)
+	}
+	return path
 }
 
 // buildModule is kept as the name the older tests use for the minimal

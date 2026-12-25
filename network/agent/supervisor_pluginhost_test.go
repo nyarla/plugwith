@@ -30,6 +30,10 @@ var (
 	testPluginHostBinary    string
 	testPluginHostBuildDir  string
 	testPluginHostBuildErr  error
+
+	nativeGainOnce sync.Once
+	nativeGainPath string
+	nativeGainErr  error
 )
 
 func TestMain(m *testing.M) {
@@ -82,11 +86,13 @@ func nativeGainFixture(t *testing.T) string {
 	if _, err := clapfixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	path, err := fixture.BuildGainCLAP(t.TempDir())
-	if err != nil {
-		t.Fatalf("BuildGainCLAP: %v", err)
+	nativeGainOnce.Do(func() {
+		nativeGainPath, nativeGainErr = fixture.BuildGainCLAP()
+	})
+	if nativeGainErr != nil {
+		t.Fatalf("BuildGainCLAP: %v", nativeGainErr)
 	}
-	return path
+	return nativeGainPath
 }
 
 func freeUDPConfig(t *testing.T) config.UDPConfig {
@@ -130,7 +136,7 @@ func waitPIDFile(t *testing.T, pidFile string) int {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for pid file %s", pidFile)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -145,7 +151,34 @@ func waitProcessGone(t *testing.T, pid int) {
 		if time.Now().After(deadline) {
 			t.Fatalf("process %d still exists (kill(0) = %v)", pid, err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func stopProcess(t *testing.T, pid int) {
+	t.Helper()
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatalf("stop pluginHost %d: %v", pid, err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	statusPath := fmt.Sprintf("/proc/%d/status", pid)
+	for {
+		data, err := os.ReadFile(statusPath)
+		if err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if !strings.HasPrefix(line, "State:") {
+					continue
+				}
+				fields := strings.Fields(line)
+				if len(fields) >= 2 && (fields[1] == "T" || fields[1] == "t") {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for pluginHost %d to stop (last error: %v)", pid, err)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -162,7 +195,7 @@ func waitUDPPortFree(t *testing.T, port uint16) {
 		if time.Now().After(deadline) {
 			t.Fatalf("UDP port %d is still bound: %v", port, err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -554,8 +587,8 @@ func TestSupervisorHungPluginHostTimeoutsForceKillAndNotify(t *testing.T) {
 		cfg.PluginPaths = []string{plugin}
 		cfg.UDP = freeUDPConfig(t)
 		opts := testOptions()
-		opts.PluginHostStartTimeout = 150 * time.Millisecond
-		opts.PluginHostShutdownTimeout = 200 * time.Millisecond
+		opts.PluginHostStartTimeout = 100 * time.Millisecond
+		opts.PluginHostShutdownTimeout = 100 * time.Millisecond
 		_, _, conn := startPluginHostTestSupervisor(t, cfg, opts)
 
 		start := time.Now()
@@ -591,8 +624,8 @@ exec sleep 30
 		cfg.UDP = freeUDPConfig(t)
 		opts := testOptions()
 		opts.PluginHostStartTimeout = time.Second
-		opts.InstanceCreateTimeout = 150 * time.Millisecond
-		opts.PluginHostShutdownTimeout = 200 * time.Millisecond
+		opts.InstanceCreateTimeout = 100 * time.Millisecond
+		opts.PluginHostShutdownTimeout = 100 * time.Millisecond
 		_, _, conn := startPluginHostTestSupervisor(t, cfg, opts)
 
 		start := time.Now()
@@ -630,9 +663,9 @@ exec sleep 30
 		cfg.UDP = freeUDPConfig(t)
 		opts := testOptions()
 		opts.PluginHostStartTimeout = time.Second
-		opts.PluginHostRequestTimeout = 150 * time.Millisecond
+		opts.PluginHostRequestTimeout = 100 * time.Millisecond
 		opts.InstanceCreateTimeout = time.Second
-		opts.PluginHostShutdownTimeout = 200 * time.Millisecond
+		opts.PluginHostShutdownTimeout = 100 * time.Millisecond
 		_, _, conn := startPluginHostTestSupervisor(t, cfg, opts)
 
 		msg := requestOK(t, conn, proto.TypeInstanceCreate, "sess-hang-stream", instanceCreatePayload(plugin))
@@ -681,9 +714,9 @@ exec sleep 30
 		cfg.UDP = freeUDPConfig(t)
 		opts := testOptions()
 		opts.PluginHostStartTimeout = 2 * time.Second
-		opts.PluginHostRequestTimeout = 150 * time.Millisecond
+		opts.PluginHostRequestTimeout = 100 * time.Millisecond
 		opts.InstanceCreateTimeout = 2 * time.Second
-		opts.PluginHostShutdownTimeout = 200 * time.Millisecond
+		opts.PluginHostShutdownTimeout = 100 * time.Millisecond
 		_, _, conn := startPluginHostTestSupervisor(t, cfg, opts)
 
 		msg := requestOK(t, conn, proto.TypeInstanceCreate, "sess-hang-close", instanceCreatePayload(pluginPath))
@@ -696,9 +729,7 @@ exec sleep 30
 		})
 		requestOK(t, conn, proto.TypeStreamStart, "sess-hang-close", &proto.StreamStart{StreamID: 9})
 		pid := waitPIDFile(t, pidFile)
-		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-			t.Fatalf("stop pluginHost %d: %v", pid, err)
-		}
+		stopProcess(t, pid)
 
 		start := time.Now()
 		perr := requestError(t, conn, proto.TypeStreamClose, "sess-hang-close", &proto.StreamClose{StreamID: 9})
@@ -751,9 +782,9 @@ exec sleep 30
 		cfg.UDP = freeUDPConfig(t)
 		opts := testOptions()
 		opts.PluginHostStartTimeout = 2 * time.Second
-		opts.PluginHostRequestTimeout = 150 * time.Millisecond
+		opts.PluginHostRequestTimeout = 100 * time.Millisecond
 		opts.InstanceCreateTimeout = 2 * time.Second
-		opts.PluginHostShutdownTimeout = 200 * time.Millisecond
+		opts.PluginHostShutdownTimeout = 100 * time.Millisecond
 		_, _, conn := startPluginHostTestSupervisor(t, cfg, opts)
 
 		msg := requestOK(t, conn, proto.TypeInstanceCreate, "sess-hang-destroy", instanceCreatePayload(pluginPath))
@@ -762,9 +793,7 @@ exec sleep 30
 			t.Fatalf("instance.create result = %#v", msg.Result)
 		}
 		pid := waitPIDFile(t, pidFile)
-		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-			t.Fatalf("stop pluginHost %d: %v", pid, err)
-		}
+		stopProcess(t, pid)
 
 		start := time.Now()
 		perr := requestError(t, conn, proto.TypeInstanceDestroy, "sess-hang-destroy", &proto.InstanceDestroy{InstanceID: info.InstanceID})
@@ -796,7 +825,7 @@ exec sleep 30
 		opts := testOptions()
 		opts.PluginHostStartTimeout = 2 * time.Second
 		opts.InstanceCreateTimeout = 2 * time.Second
-		opts.PluginHostShutdownTimeout = 200 * time.Millisecond
+		opts.PluginHostShutdownTimeout = 100 * time.Millisecond
 		sup, _, conn := startPluginHostTestSupervisor(t, cfg, opts)
 
 		msg := requestOK(t, conn, proto.TypeInstanceCreate, "sess-hang-shutdown", instanceCreatePayload(pluginPath))
@@ -805,9 +834,7 @@ exec sleep 30
 			t.Fatalf("instance.create result = %#v", msg.Result)
 		}
 		pid := waitPIDFile(t, pidFile)
-		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-			t.Fatalf("stop pluginHost %d: %v", pid, err)
-		}
+		stopProcess(t, pid)
 
 		start := time.Now()
 		if err := sup.Close(); err != nil {

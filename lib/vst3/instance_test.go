@@ -26,6 +26,7 @@ func openFixtureInstance(t *testing.T) *Instance {
 }
 
 func TestInstanceInfoAndClose(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	info := instance.Info()
 	if info.Class.Name != "Gain" {
@@ -72,6 +73,7 @@ func TestInstanceInfoAndClose(t *testing.T) {
 }
 
 func TestActivateValidation(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	cases := []struct {
 		name       string
@@ -108,6 +110,7 @@ func TestActivateValidation(t *testing.T) {
 }
 
 func TestProcessBeforeActivate(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	_, err := instance.ProcessFloat(1, [][]float32{{0}, {0}}, [][]float32{{0}, {0}}, nil)
 	if !errors.Is(err, ErrNotActivated) {
@@ -120,6 +123,7 @@ func TestProcessBeforeActivate(t *testing.T) {
 }
 
 func TestClosedInstance(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if err := instance.Close(); err != nil {
 		t.Fatal(err)
@@ -152,6 +156,7 @@ func TestClosedInstance(t *testing.T) {
 }
 
 func TestNilInstance(t *testing.T) {
+	t.Parallel()
 	var instance *Instance
 	if info := instance.Info(); info.Path != "" || info.Class.Name != "" || info.Buses != nil {
 		t.Error("nil Info is not zero")
@@ -177,6 +182,7 @@ func TestNilInstance(t *testing.T) {
 }
 
 func TestDebugCallback(t *testing.T) {
+	t.Parallel()
 	var lines []string
 	bundle := fixtureBundle(t, "gain")
 	module, err := Open(bundle, Options{Debug: func(line string) {
@@ -207,6 +213,7 @@ func TestDebugCallback(t *testing.T) {
 }
 
 func TestDescribe(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	base := instance.Info()
 	if base.Parameters != nil || base.ProgramLists != nil {
@@ -250,6 +257,7 @@ func TestActivateFailureClearsState(t *testing.T) {
 }
 
 func TestFloatOnlyPlugin(t *testing.T) {
+	t.Parallel()
 	module, err := Open(fixtureBundle(t, "gain-floatonly"), Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -275,6 +283,7 @@ func TestFloatOnlyPlugin(t *testing.T) {
 }
 
 func TestNoControllerPlugin(t *testing.T) {
+	t.Parallel()
 	module, err := Open(fixtureBundle(t, "gain-nocontroller"), Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -322,6 +331,7 @@ func TestNoControllerPlugin(t *testing.T) {
 }
 
 func TestMultiBusPlugin(t *testing.T) {
+	t.Parallel()
 	module, err := Open(fixtureBundle(t, "gain-multibus"), Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -378,6 +388,7 @@ func TestMultiBusPlugin(t *testing.T) {
 }
 
 func TestRefreshInfo(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	before := instance.Info()
 	after := instance.RefreshInfo()
@@ -407,6 +418,7 @@ func TestRefreshInfo(t *testing.T) {
 }
 
 func TestActivateRejectsNonFiniteRate(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	for _, rate := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		if err := instance.Activate(rate, 64, SampleFloat32); err == nil {

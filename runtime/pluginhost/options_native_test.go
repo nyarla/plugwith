@@ -3,6 +3,7 @@ package pluginhost
 import "testing"
 
 func TestOpenOptionsReachInnerAdapters(t *testing.T) {
+	t.Parallel()
 	opts := OpenOptions{
 		SampleRate:     96000,
 		BlockSize:      128,

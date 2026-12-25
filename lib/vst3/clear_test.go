@@ -3,6 +3,7 @@ package vst3
 import "testing"
 
 func TestClearPendingParameters(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 8)
 	if !instance.SetParameterValue(0, 0.75) {
 		t.Fatal("SetParameterValue failed")
@@ -23,6 +24,7 @@ func TestClearPendingParameters(t *testing.T) {
 }
 
 func TestClearProcessContextRestoresDefault(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 8)
 	instance.SetProcessContext(ProcessContext{
 		State:              ProcessPlaying | ProcessTempoValid,
@@ -45,6 +47,7 @@ func TestClearProcessContextRestoresDefault(t *testing.T) {
 }
 
 func TestSetStateFailureClearsPendingParameters(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name  string
 		state func(*testing.T, *Instance) State
@@ -98,6 +101,7 @@ func TestSetStateFailureClearsPendingParameters(t *testing.T) {
 }
 
 func TestHalfSettersKeepPendingParameters(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		set  func(*testing.T, *Instance)

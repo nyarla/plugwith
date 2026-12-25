@@ -2,16 +2,17 @@ package jack
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
 	claphost "github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/internal/vst2fixture"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
 func TestVST2RuntimeCallbacksProcessAndShutdown(t *testing.T) {
+	t.Parallel()
 	inst, err := vst2host.Open(buildJACKVST2Fixture(t), vst2host.Options{
 		SampleRate: 48000,
 		BufferSize: 256,
@@ -78,6 +79,7 @@ func TestVST2RuntimeCallbacksProcessAndShutdown(t *testing.T) {
 }
 
 func TestCLAPRuntimeCallbacksServiceAndShutdown(t *testing.T) {
+	t.Parallel()
 	inst := openJACKCLAPFixtureInstance(t)
 	r := newJACKCLAPTestRuntime(inst)
 	r.mode = processModeFloat
@@ -121,6 +123,7 @@ func TestCLAPRuntimeCallbacksServiceAndShutdown(t *testing.T) {
 }
 
 func TestVST3RuntimeCallbacksServiceAndShutdown(t *testing.T) {
+	t.Parallel()
 	inst := openJACKVST3FixtureInstance(t)
 	r := newJACKVST3TestRuntime(t, inst)
 	if got := r.bufferSizeChanged(128); got != 0 {
@@ -163,6 +166,7 @@ func TestVST3RuntimeCallbacksServiceAndShutdown(t *testing.T) {
 }
 
 func TestCLAPStatePartsRoundTrip(t *testing.T) {
+	t.Parallel()
 	inst, err := claphost.Open(buildJACKCLAPFixture(t), claphost.OpenOptions{})
 	if err != nil {
 		t.Fatalf("clap.Open: %v", err)
@@ -206,6 +210,7 @@ func TestCLAPStatePartsRoundTrip(t *testing.T) {
 }
 
 func TestVST2StatePartsRoundTrip(t *testing.T) {
+	t.Parallel()
 	path := buildVST2ChunkFixture(t)
 	inst, err := vst2host.Open(path, vst2host.Options{SampleRate: 48000, BufferSize: 64})
 	if err != nil {
@@ -272,19 +277,12 @@ func buildVST2ChunkFixture(t *testing.T) string {
 	if testing.Short() {
 		t.Skip("skipping native plugin build in short mode")
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
+	if _, err := vst2fixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "plugin.so")
-	cmd := exec.Command(cc,
-		"-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst2", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "lib", "vst2", "testdata", "plugin.c"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST2 chunk fixture: %v\n%s", err, output)
+	out, err := vst2fixture.Plugin()
+	if err != nil {
+		t.Fatalf("failed to build the VST2 chunk fixture: %v", err)
 	}
-	return out
+	return copyFixtureForTest(t, out)
 }

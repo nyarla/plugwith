@@ -19,6 +19,7 @@ func requireThreadIDs(t *testing.T) {
 }
 
 func TestMainThreadRunsOnOneOSThread(t *testing.T) {
+	t.Parallel()
 	requireThreadIDs(t)
 
 	m := startMainThread()
@@ -51,6 +52,7 @@ func TestMainThreadRunsOnOneOSThread(t *testing.T) {
 }
 
 func TestMainThreadSerializesConcurrentRuns(t *testing.T) {
+	t.Parallel()
 	requireThreadIDs(t)
 
 	m := startMainThread()
@@ -99,6 +101,7 @@ func TestMainThreadSerializesConcurrentRuns(t *testing.T) {
 }
 
 func TestMainThreadRecoversPanicAndKeepsRunning(t *testing.T) {
+	t.Parallel()
 	requireThreadIDs(t)
 
 	m := startMainThread()
@@ -125,6 +128,7 @@ func TestMainThreadRecoversPanicAndKeepsRunning(t *testing.T) {
 }
 
 func TestMainThreadNestedRunExecutesInline(t *testing.T) {
+	t.Parallel()
 	requireThreadIDs(t)
 
 	m := startMainThread()
@@ -165,6 +169,7 @@ func TestMainThreadNestedRunExecutesInline(t *testing.T) {
 }
 
 func TestMainThreadRejectsRunsAfterShutdown(t *testing.T) {
+	t.Parallel()
 	m := startMainThread()
 	m.shutdown()
 
@@ -182,6 +187,7 @@ func TestMainThreadRejectsRunsAfterShutdown(t *testing.T) {
 }
 
 func TestPluginMainThreadIsShared(t *testing.T) {
+	t.Parallel()
 	first := pluginMainThread()
 	second := pluginMainThread()
 	if first == nil || first != second {

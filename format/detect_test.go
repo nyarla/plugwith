@@ -5,12 +5,13 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/nyarla/plugwith/internal/fixturecache"
 )
 
 // Native stubs are enough for detection: the preflights only inspect the ELF
@@ -26,9 +27,9 @@ var detectModules = map[string][]string{
 }
 
 var detectFixtures struct {
-	dir  string
-	err  error
-	skip string
+	paths map[string]string
+	err   error
+	skip  string
 }
 
 func TestMain(m *testing.M) {
@@ -38,54 +39,45 @@ func TestMain(m *testing.M) {
 			detectFixtures.skip = "native ELF fixtures are only built on Linux in non-short mode"
 			return m.Run()
 		}
-		cc := os.Getenv("CC")
-		if cc == "" {
-			cc = "cc"
-		}
-		ccPath, err := exec.LookPath(cc)
+		ccPath, err := fixturecache.Compiler("CC", "cc")
 		if err != nil {
 			detectFixtures.skip = "C compiler not available: " + err.Error()
 			return m.Run()
 		}
-		dir, err := os.MkdirTemp("", "plugwith-format-detect-")
-		if err != nil {
-			detectFixtures.err = err
-			return m.Run()
-		}
-		defer os.RemoveAll(dir)
-		detectFixtures.dir = dir
-
+		detectFixtures.paths = make(map[string]string, len(detectModules))
 		names := make([]string, 0, len(detectModules))
 		for name := range detectModules {
 			names = append(names, name)
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			if err := buildStub(ccPath, filepath.Join(dir, name+".so"), detectModules[name]); err != nil {
+			path, err := fixturecache.Build(fixturecache.Spec{
+				Name:     name + ".so",
+				Compiler: ccPath,
+				Flags:    []string{"-shared", "-fPIC", "-O0"},
+				InlineSources: []fixturecache.InlineSource{{
+					Name:    name + ".c",
+					Content: stubSource(detectModules[name]),
+				}},
+			})
+			if err != nil {
 				detectFixtures.err = fmt.Errorf("build %s: %w", name, err)
 				return m.Run()
 			}
+			detectFixtures.paths[name] = path
 		}
 		return m.Run()
 	}()
 	os.Exit(code)
 }
 
-func buildStub(ccPath, out string, symbols []string) error {
+func stubSource(symbols []string) string {
 	var source strings.Builder
 	source.WriteString("/* generated format detection fixture */\n")
 	for _, symbol := range symbols {
 		fmt.Fprintf(&source, "void %s(void) {}\n", symbol)
 	}
-	src := strings.TrimSuffix(out, filepath.Ext(out)) + ".c"
-	if err := os.WriteFile(src, []byte(source.String()), 0o644); err != nil {
-		return err
-	}
-	cmd := exec.Command(ccPath, "-shared", "-fPIC", "-O0", "-o", out, src)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w\n%s", err, output)
-	}
-	return nil
+	return source.String()
 }
 
 func requireDetectionFixture(t *testing.T, name string) string {
@@ -96,7 +88,10 @@ func requireDetectionFixture(t *testing.T, name string) string {
 	if detectFixtures.err != nil {
 		t.Fatal(detectFixtures.err)
 	}
-	path := filepath.Join(detectFixtures.dir, name+".so")
+	path := detectFixtures.paths[name]
+	if path == "" {
+		t.Fatalf("fixture %s was not prepared", name)
+	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("fixture %s: %v", name, err)
 	}

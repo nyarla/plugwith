@@ -8,6 +8,7 @@ import (
 )
 
 func TestKind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		category vst2.PluginCategory
 		flags    vst2.PluginFlag
@@ -34,6 +35,7 @@ func TestKind(t *testing.T) {
 }
 
 func TestMIDICapabilities(t *testing.T) {
+	t.Parallel()
 	instrument := &Info{Kind: host.KindInstrument}
 	if !instrument.CanReceiveMIDI() {
 		t.Error("instrument does not receive MIDI")

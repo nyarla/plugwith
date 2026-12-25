@@ -9,6 +9,7 @@ import (
 )
 
 func TestReadConfigFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "wrapper.conf")
 	content := "# comment\nplugin = \"/tmp/Inner.vst3\"\nplugin-id='abc'\nname=Example\nvendor=Vendor\nproduct=Product\n"
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -25,6 +26,7 @@ func TestReadConfigFile(t *testing.T) {
 }
 
 func TestReadConfigFileRejectsUnknownKey(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "wrapper.conf")
 	if err := os.WriteFile(path, []byte("oops=1\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -71,6 +73,7 @@ func writeConfig(t *testing.T, content string) string {
 }
 
 func TestLoadConfigReadsSidecarWhenEnvironmentSetsPlugin(t *testing.T) {
+	t.Parallel()
 	sidecar := writeConfig(t, "name=Sidecar Name\nvendor=Sidecar Vendor\nproduct=Sidecar Product\nplugin=/sidecar/plugin.so\n")
 	lookup := func(key string) string {
 		switch key {
@@ -95,6 +98,7 @@ func TestLoadConfigReadsSidecarWhenEnvironmentSetsPlugin(t *testing.T) {
 }
 
 func TestLoadConfigExplicitFileSkipsSidecar(t *testing.T) {
+	t.Parallel()
 	explicit := writeConfig(t, "name=Explicit Name\nvendor=Explicit Vendor\n")
 	sidecar := writeConfig(t, "name=Sidecar Name\nvendor=Sidecar Vendor\n")
 	lookup := func(key string) string {
@@ -121,6 +125,7 @@ func TestLoadConfigExplicitFileSkipsSidecar(t *testing.T) {
 }
 
 func TestLoadConfigNormalizesPluginPath(t *testing.T) {
+	t.Parallel()
 	relative := filepath.Join(".", "plugins", "..", "plugins", "gain.vst3")
 	lookup := func(key string) string {
 		if key == "PLUGWITH_VST3_PLUGIN" {

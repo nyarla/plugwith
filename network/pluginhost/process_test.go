@@ -187,7 +187,7 @@ func TestProcessInstanceLifecycle(t *testing.T) {
 	if _, err := clapfixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	pluginPath, err := clapfixture.Build(t.TempDir(), clapfixture.Spec{Name: "gain", Source: "gain"})
+	pluginPath, err := clapfixture.Build(clapfixture.Spec{Name: "gain", Source: "gain"})
 	if err != nil {
 		t.Fatalf("build gain fixture: %v", err)
 	}

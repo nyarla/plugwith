@@ -102,6 +102,7 @@ func testCLAPInfo(name string) pluginInfo {
 }
 
 func TestReorderArgs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		in   []string
@@ -121,6 +122,7 @@ func TestReorderArgs(t *testing.T) {
 }
 
 func TestRunInfoJSONIsAlwaysArray(t *testing.T) {
+	t.Parallel()
 	prober := fakeProber{"/plugin.so": {infos: []pluginInfo{testVST2Info("Gain")}}}
 	var out, errOut bytes.Buffer
 	if err := runInfoWith(prober.probe, []string{"-json", "/plugin.so"}, &out, &errOut); err != nil {
@@ -142,6 +144,7 @@ func TestRunInfoJSONIsAlwaysArray(t *testing.T) {
 }
 
 func TestWriteReportJSONShortOmitsDetailLists(t *testing.T) {
+	t.Parallel()
 	entries := []reportEntry{
 		{Path: "/gain.so", Info: testVST2Info("Gain")},
 		{Path: "/gain.vst3", Info: testVST3Info("Gain3")},
@@ -204,6 +207,7 @@ func TestWriteReportJSONShortOmitsDetailLists(t *testing.T) {
 }
 
 func TestWriteReportTextDoesNotStartWithBlankLine(t *testing.T) {
+	t.Parallel()
 	entries := []reportEntry{
 		{Path: "/bad.so", Err: errors.New("boom")},
 		{Path: "/one.so", Info: testVST2Info("One")},
@@ -223,6 +227,7 @@ func TestWriteReportTextDoesNotStartWithBlankLine(t *testing.T) {
 }
 
 func TestRunInfoCountsPathsNotBundledInfos(t *testing.T) {
+	t.Parallel()
 	prober := fakeProber{
 		"/bundle.clap":  {infos: []pluginInfo{testCLAPInfo("One"), testCLAPInfo("Two")}},
 		"/missing.vst3": {err: errors.New("boom")},
@@ -248,6 +253,7 @@ func TestRunInfoCountsPathsNotBundledInfos(t *testing.T) {
 }
 
 func TestRunInfoPartialFailureIsInJSON(t *testing.T) {
+	t.Parallel()
 	prober := fakeProber{
 		"/bundle.clap": {
 			infos: []pluginInfo{testCLAPInfo("One")},
@@ -278,6 +284,7 @@ func TestRunInfoPartialFailureIsInJSON(t *testing.T) {
 }
 
 func TestDecodeProbeResponsesRejectsUnknownFormat(t *testing.T) {
+	t.Parallel()
 	_, err := decodeProbeResponses([]probeResponse{{
 		Path:   "/unknown",
 		Format: "Mystery",
@@ -292,6 +299,7 @@ func TestDecodeProbeResponsesRejectsUnknownFormat(t *testing.T) {
 }
 
 func TestWriteScanTableMixedFormats(t *testing.T) {
+	t.Parallel()
 	entries := []reportEntry{
 		{Path: "/gain.so", Info: testVST2Info("Gain")},
 		{Path: "/gain.vst3", Info: testVST3Info("Gain3")},
@@ -322,6 +330,7 @@ func TestWriteScanTableMixedFormats(t *testing.T) {
 }
 
 func TestRunScanContinuesAfterMissingRoot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	vst2Path := filepath.Join(root, "gain.so")
 	clapPath := filepath.Join(root, "gain.clap")
@@ -350,6 +359,7 @@ func TestRunScanContinuesAfterMissingRoot(t *testing.T) {
 }
 
 func TestRunScanReportsAllFailures(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(root, "bad.so")
 	if err := os.WriteFile(path, []byte("fixture"), 0o644); err != nil {
@@ -370,6 +380,7 @@ func TestRunScanReportsAllFailures(t *testing.T) {
 }
 
 func TestRunScanNoCandidates(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	var out, errOut bytes.Buffer
 	err := runScanWith(format.DiscoverPlugins, fakeProber{}.probe, []string{root}, &out, &errOut)
@@ -391,6 +402,7 @@ func TestRunScanNoCandidates(t *testing.T) {
 }
 
 func TestRunScanPartialFailureIsReportedButDoesNotFail(t *testing.T) {
+	t.Parallel()
 	discover := func([]string) ([]string, []format.ScanWarning) {
 		return []string{"/bundle.clap"}, nil
 	}
@@ -423,6 +435,7 @@ func TestRunScanPartialFailureIsReportedButDoesNotFail(t *testing.T) {
 }
 
 func TestRunScanAllFailuresJSON(t *testing.T) {
+	t.Parallel()
 	discover := func([]string) ([]string, []format.ScanWarning) {
 		return []string{"/bad.so"}, nil
 	}
@@ -445,6 +458,7 @@ func TestRunScanAllFailuresJSON(t *testing.T) {
 }
 
 func TestRunScanJSONShort(t *testing.T) {
+	t.Parallel()
 	discover := func([]string) ([]string, []format.ScanWarning) {
 		return []string{"/gain.so"}, nil
 	}
@@ -473,6 +487,7 @@ func TestRunScanJSONShort(t *testing.T) {
 }
 
 func TestWriteCLAPInfoDescriptorOnly(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	writeCLAPInfo(&out, testCLAPInfo("GainC").CLAP, false)
 	if !strings.Contains(out.String(), "descriptor only") {

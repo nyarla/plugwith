@@ -7,6 +7,7 @@ import (
 )
 
 func TestClassInfoSubCategories(t *testing.T) {
+	t.Parallel()
 	class := ClassInfo{SubCategory: "Fx|Analyzer||"}
 	got := class.SubCategories()
 	want := []string{"Fx", "Analyzer"}
@@ -25,6 +26,7 @@ func TestClassInfoSubCategories(t *testing.T) {
 }
 
 func TestClassInfoKind(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		sub  string
 		want Kind
@@ -50,6 +52,7 @@ func TestClassInfoKind(t *testing.T) {
 }
 
 func TestClassInfoFlags(t *testing.T) {
+	t.Parallel()
 	class := ClassInfo{ClassFlags: ClassFlagDistributable | ClassFlagSimpleMode}
 	got := class.ClassFlagNames()
 	want := []string{"distributable", "simpleModeSupported"}
@@ -68,6 +71,7 @@ func TestClassInfoFlags(t *testing.T) {
 }
 
 func TestClassInfoInstrument(t *testing.T) {
+	t.Parallel()
 	if !(ClassInfo{SubCategory: "Instrument|Synth"}).IsInstrument() {
 		t.Error("IsInstrument = false")
 	}
@@ -77,6 +81,7 @@ func TestClassInfoInstrument(t *testing.T) {
 }
 
 func TestInfoKindAndFileName(t *testing.T) {
+	t.Parallel()
 	info := Info{
 		Path:     "/plugins/Test.vst3/Contents/x86_64-linux/Test.so",
 		FileName: "Test.vst3",
@@ -94,6 +99,7 @@ func TestInfoKindAndFileName(t *testing.T) {
 }
 
 func TestMediaTypeAndDirectionStrings(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		value interface{ String() string }
 		want  string
@@ -125,6 +131,7 @@ func TestMediaTypeAndDirectionStrings(t *testing.T) {
 }
 
 func TestIsUnsupported(t *testing.T) {
+	t.Parallel()
 	if !IsUnsupported(&Error{Message: "no", Kind: ErrUnsupported}) {
 		t.Error("IsUnsupported did not find ErrUnsupported")
 	}

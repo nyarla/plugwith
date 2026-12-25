@@ -7,6 +7,7 @@ import (
 )
 
 func TestParameters(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if got := inst.ParameterCount(); got != 10 {
 		t.Fatalf("ParameterCount = %d", got)
@@ -57,6 +58,7 @@ func TestParameters(t *testing.T) {
 }
 
 func TestParameterText(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if got := inst.ParameterText(1, -6); got != "-6.00 dB" {
 		t.Fatalf("gain text = %q", got)
@@ -90,6 +92,7 @@ func TestParameterText(t *testing.T) {
 }
 
 func TestParameterNormalize(t *testing.T) {
+	t.Parallel()
 	p := Parameter{Min: -20, Max: 20}
 	if got := p.Normalize(0); got != 0.5 {
 		t.Fatalf("Normalize(0) = %v", got)
@@ -119,6 +122,7 @@ func TestParameterNormalize(t *testing.T) {
 }
 
 func TestFlushParameters(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	events, err := inst.FlushParameters([]Event{ParamValueEvent(1, -3)})
 	if err != nil {
@@ -163,6 +167,7 @@ func TestFlushParameters(t *testing.T) {
 }
 
 func TestFlushParametersErrors(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-noparams", OpenOptions{})
 	if _, err := inst.FlushParameters(nil); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("FlushParameters without clap.params = %v", err)
@@ -179,6 +184,7 @@ func TestFlushParametersErrors(t *testing.T) {
 }
 
 func TestNoParams(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-noparams", OpenOptions{})
 	if inst.ParameterCount() != 0 {
 		t.Fatalf("ParameterCount = %d", inst.ParameterCount())
@@ -207,6 +213,7 @@ func TestNoParams(t *testing.T) {
 }
 
 func TestFlushParametersDoesNotAliasCallerSlice(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	backing := make([]Event, 3)
 	backing[0] = ParamValueEvent(1, 0)
@@ -226,6 +233,7 @@ func TestFlushParametersDoesNotAliasCallerSlice(t *testing.T) {
 }
 
 func TestFlushParametersOverflowKeepsPending(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if !inst.SetParameterValue(1, -6) {
 		t.Fatal("SetParameterValue failed")
@@ -243,6 +251,7 @@ func TestFlushParametersOverflowKeepsPending(t *testing.T) {
 }
 
 func TestClearPendingParameters(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	defer inst.Close()
 

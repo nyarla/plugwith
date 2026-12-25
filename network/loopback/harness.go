@@ -59,14 +59,27 @@ func BuildBinaries(dir string) (Binaries, error) {
 		{path: "pwnetctl", pkg: "./cmd/pwnetctl"},
 	}
 	built := make([]string, len(targets))
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
 	for index, target := range targets {
-		out := filepath.Join(dir, target.path)
-		cmd := exec.Command(goTool, "build", "-o", out, target.pkg)
-		cmd.Dir = root
-		if output, err := cmd.CombinedOutput(); err != nil {
-			return Binaries{}, fmt.Errorf("loopback: build %s: %w\n%s", target.pkg, err, output)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out := filepath.Join(dir, target.path)
+			cmd := exec.Command(goTool, "build", "-o", out, target.pkg)
+			cmd.Dir = root
+			if output, err := cmd.CombinedOutput(); err != nil {
+				errs[index] = fmt.Errorf("loopback: build %s: %w\n%s", target.pkg, err, output)
+				return
+			}
+			built[index] = out
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return Binaries{}, err
 		}
-		built[index] = out
 	}
 	return Binaries{
 		Daemon:     built[0],
@@ -416,7 +429,7 @@ func WaitFor(what string, timeout time.Duration, cond func() bool) error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("loopback: timeout waiting for %s", what)
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -439,7 +452,7 @@ func WaitProcessGone(pid int, timeout time.Duration) error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("loopback: process %d is still alive", pid)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

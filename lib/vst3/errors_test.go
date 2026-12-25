@@ -7,6 +7,7 @@ import (
 )
 
 func TestErrorFormatting(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		err  *Error
 		want string
@@ -29,6 +30,7 @@ func TestErrorFormatting(t *testing.T) {
 }
 
 func TestErrorUnwrap(t *testing.T) {
+	t.Parallel()
 	err := &Error{Message: "closed", Kind: ErrClosed}
 	if !errors.Is(err, ErrClosed) {
 		t.Error("errors.Is did not find the sentinel")
@@ -39,6 +41,7 @@ func TestErrorUnwrap(t *testing.T) {
 }
 
 func TestWithPath(t *testing.T) {
+	t.Parallel()
 	if withPath(nil, "path", "op") != nil {
 		t.Error("withPath(nil) is not nil")
 	}
@@ -58,6 +61,7 @@ func TestWithPath(t *testing.T) {
 }
 
 func TestSentinelText(t *testing.T) {
+	t.Parallel()
 	for _, sentinel := range []error{
 		ErrUnsupported, ErrNotVST3, ErrClosed, ErrMultipleClasses,
 		ErrClassNotFound, ErrNotActivated,

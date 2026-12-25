@@ -35,13 +35,8 @@ func TestMain(m *testing.M) {
 			fixtureSkip = "C compiler not available: " + err.Error()
 			return m.Run()
 		}
-		dir, err := os.MkdirTemp("", "plugwith-network-fixture-")
-		if err != nil {
-			fixtureErr = err
-			return m.Run()
-		}
-		defer os.RemoveAll(dir)
-		gainModule, err = fixture.BuildGainCLAP(dir)
+		var err error
+		gainModule, err = fixture.BuildGainCLAP()
 		if err != nil {
 			fixtureErr = err
 			return m.Run()

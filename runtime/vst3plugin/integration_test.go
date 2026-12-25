@@ -1,12 +1,12 @@
 package vst3plugin_test
 
 import (
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"testing"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/internal/clapfixture"
+	"github.com/nyarla/plugwith/internal/vst2fixture"
 )
 
 // TestVST3WrapperLoadsVST2Inner builds the c-shared wrapper and loads it with
@@ -20,31 +20,15 @@ func TestVST3WrapperLoadsVST2Inner(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
+	if _, err := vst2fixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	goTool, err := exec.LookPath("go")
+	inner, err := vst2fixture.Gain()
 	if err != nil {
-		t.Skipf("go tool not available: %v", err)
+		t.Fatalf("failed to build the VST2 fixture: %v", err)
 	}
 
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	inner := filepath.Join(dir, "gain.so")
-	build(t, cc, "-shared", "-fPIC", "-o", inner,
-		filepath.Join(root, "format", "vst2", "testdata", "gain.c"))
-
-	wrapper := filepath.Join(dir, "plugwith-vst3.so")
-	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", wrapper,
-		filepath.Join(root, "cmd", "plugwith-vst3"))
-	cmd.Dir = root
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
-	}
+	wrapper := buildVST3Wrapper(t)
 
 	t.Setenv("PLUGWITH_VST3_PLUGIN", inner)
 	t.Setenv("PLUGWITH_VST3_PLUGIN_ID", "")
@@ -123,14 +107,6 @@ func TestVST3WrapperLoadsVST2Inner(t *testing.T) {
 	}
 }
 
-func build(t *testing.T, compiler string, args ...string) {
-	t.Helper()
-	cmd := exec.Command(compiler, args...)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build failed: %v\n%s", err, output)
-	}
-}
-
 // TestVST3WrapperSubstitutesVersionForInnerWithoutVersion guards X-13: the
 // wrapper must not decode its byte-packed VST2 vendor version as a decimal
 // version when the inner CLAP plugin has no version string. The shim supplies
@@ -142,35 +118,19 @@ func TestVST3WrapperSubstitutesVersionForInnerWithoutVersion(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
+	if _, err := clapfixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	goTool, err := exec.LookPath("go")
+	inner, err := clapfixture.Build(clapfixture.Spec{
+		Name:   "gain-noversion",
+		Source: "gain",
+		Flags:  []string{"-DPWCLAP_NO_VERSION=1"},
+	})
 	if err != nil {
-		t.Skipf("go tool not available: %v", err)
+		t.Fatalf("failed to build the CLAP fixture: %v", err)
 	}
 
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	inner := filepath.Join(dir, "gain.clap")
-	build(t, cc, "-std=c11", "-shared", "-fPIC",
-		"-DPWCLAP_NO_VERSION=1",
-		"-I", filepath.Join(root, "lib", "clap", "include"),
-		"-o", inner,
-		filepath.Join(root, "lib", "clap", "testdata", "gain.c"),
-		"-lm")
-
-	wrapper := filepath.Join(dir, "plugwith-vst3.so")
-	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", wrapper,
-		filepath.Join(root, "cmd", "plugwith-vst3"))
-	cmd.Dir = root
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
-	}
+	wrapper := buildVST3Wrapper(t)
 
 	t.Setenv("PLUGWITH_VST3_PLUGIN", inner)
 	t.Setenv("PLUGWITH_VST3_PLUGIN_ID", "")

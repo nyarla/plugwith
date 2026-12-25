@@ -6,6 +6,7 @@ import (
 )
 
 func TestParameters(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -70,6 +71,7 @@ func TestParameters(t *testing.T) {
 }
 
 func TestParameterText(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -100,6 +102,7 @@ func TestParameterText(t *testing.T) {
 }
 
 func TestParameterNormalize(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

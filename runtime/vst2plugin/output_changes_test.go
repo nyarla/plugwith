@@ -32,6 +32,7 @@ func (h *outputChangeHosted) TakeOutputParameterChanges() []pluginhost.ParamChan
 }
 
 func TestPluginDrainsOutputParameterChanges(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"float", "double"} {
 		t.Run(mode, func(t *testing.T) {
 			host := &outputChangeHosted{changes: []pluginhost.ParamChange{

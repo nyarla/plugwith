@@ -7,6 +7,7 @@ import (
 )
 
 func TestLocalOpcodeValues(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		op   PluginOpcode
 		want uint32
@@ -55,6 +56,7 @@ func TestLocalOpcodeValues(t *testing.T) {
 }
 
 func TestExportedOpcodesMatchUpstream(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		local    PluginOpcode
 		upstream upstream.PluginOpcode
@@ -107,6 +109,7 @@ func TestExportedOpcodesMatchUpstream(t *testing.T) {
 }
 
 func TestLocalHostOpcodeValues(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		op   HostOpcode
 		want uint32
@@ -137,6 +140,7 @@ func TestLocalHostOpcodeValues(t *testing.T) {
 }
 
 func TestHostOpcodesMatchUpstream(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		local    HostOpcode
 		upstream upstream.HostOpcode

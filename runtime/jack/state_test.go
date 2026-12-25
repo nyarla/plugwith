@@ -10,6 +10,7 @@ import (
 )
 
 func TestJACKStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	parts := []jackStatePart{
 		{Name: "component", Data: []byte("component-state")},
 		{Name: "controller", Data: []byte("controller-state")},
@@ -33,6 +34,7 @@ func TestJACKStateRoundTrip(t *testing.T) {
 }
 
 func TestJACKStateRejectsInvalidInput(t *testing.T) {
+	t.Parallel()
 	valid, err := encodeJACKState("VST3", []jackStatePart{{Name: "component", Data: []byte("x")}})
 	if err != nil {
 		t.Fatalf("encodeJACKState: %v", err)
@@ -87,6 +89,7 @@ func appendJACKStatePartCount(data []byte, count uint32) []byte {
 }
 
 func TestJACKStateRejectsOversizedParts(t *testing.T) {
+	t.Parallel()
 	if _, err := encodeJACKState("VST3", []jackStatePart{
 		{Name: strings.Repeat("x", maxJACKStateName+1), Data: nil},
 	}); err == nil {
@@ -101,6 +104,7 @@ func TestJACKStateRejectsOversizedParts(t *testing.T) {
 }
 
 func TestJACKStateFileRoundTrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.bin")
 	parts := []jackStatePart{{Name: "state", Data: []byte("clap-state")}}
@@ -126,6 +130,7 @@ func TestJACKStateFileRoundTrip(t *testing.T) {
 }
 
 func TestJACKStateHelpersRejectNilInstances(t *testing.T) {
+	t.Parallel()
 	if _, err := vst2StateParts(nil); err == nil {
 		t.Error("vst2StateParts(nil) returned no error")
 	}
@@ -147,6 +152,7 @@ func TestJACKStateHelpersRejectNilInstances(t *testing.T) {
 }
 
 func TestJACKStatePartLookup(t *testing.T) {
+	t.Parallel()
 	parts := []jackStatePart{{Name: "a", Data: []byte("1")}, {Name: "b", Data: []byte("2")}}
 	if data, ok := statePart(parts, "b"); !ok || string(data) != "2" {
 		t.Errorf("statePart(b) = %q/%v", data, ok)
@@ -157,6 +163,7 @@ func TestJACKStatePartLookup(t *testing.T) {
 }
 
 func TestJACKStateEmptyParts(t *testing.T) {
+	t.Parallel()
 	data, err := encodeJACKState("VST3", nil)
 	if err != nil {
 		t.Fatalf("encodeJACKState: %v", err)
@@ -171,6 +178,7 @@ func TestJACKStateEmptyParts(t *testing.T) {
 }
 
 func TestJACKStateDeclaredLengthExceedsData(t *testing.T) {
+	t.Parallel()
 	data, err := encodeJACKState("VST3", []jackStatePart{{Name: "component", Data: []byte("x")}})
 	if err != nil {
 		t.Fatalf("encodeJACKState: %v", err)

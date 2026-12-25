@@ -19,6 +19,7 @@ const coreCLAPImport = "github.com/nyarla/plugwith/lib/clap"
 // to lib/clap. format/clap may not talk to C directly anymore, and its
 // production files must go through the local CLAP library.
 func TestFormatCLAPUsesLocalLibrary(t *testing.T) {
+	t.Parallel()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +88,7 @@ func TestFormatCLAPUsesLocalLibrary(t *testing.T) {
 // vendored CLAP headers. The top-level include/clap copy was merged into
 // lib/clap/include; recreating it would make the two copies drift.
 func TestCLAPHeadersAreOnlyInLib(t *testing.T) {
+	t.Parallel()
 	topLevel := filepath.Join("..", "..", "include", "clap")
 	if _, err := os.Stat(topLevel); err == nil {
 		t.Fatalf("%s still exists; CLAP headers must live in lib/clap/include", topLevel)
@@ -102,6 +104,7 @@ func TestCLAPHeadersAreOnlyInLib(t *testing.T) {
 // TestFixturesComeFromLibCLAP keeps the adapter tests from acquiring a second
 // set of native fixtures. The C sources are owned by lib/clap/testdata.
 func TestFixturesComeFromLibCLAP(t *testing.T) {
+	t.Parallel()
 	if _, err := os.Stat("testdata"); err == nil {
 		t.Fatal("format/clap/testdata must not exist; use lib/clap/testdata")
 	} else if !os.IsNotExist(err) {
@@ -116,6 +119,7 @@ func TestFixturesComeFromLibCLAP(t *testing.T) {
 // TestAliases makes the compile-time contract explicit: callers can exchange
 // these values with lib/clap without conversion.
 func TestAliases(t *testing.T) {
+	t.Parallel()
 	var version Version = core.Version{Major: 1, Minor: 2, Revision: 10}
 	if version.String() != "1.2.10" {
 		t.Errorf("Version = %s", version)
@@ -161,6 +165,7 @@ func TestAliases(t *testing.T) {
 // TestNoUnexpectedCImport walks all files, including tests, and makes sure no
 // test reintroduces cgo behind the migration guard.
 func TestNoUnexpectedCImport(t *testing.T) {
+	t.Parallel()
 	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err

@@ -11,6 +11,7 @@ import (
 )
 
 func TestProbe(t *testing.T) {
+	t.Parallel()
 	bundle := buildBundle(t, buildModule(t))
 
 	infos, err := Probe(bundle)
@@ -137,6 +138,7 @@ func TestProbe(t *testing.T) {
 }
 
 func TestProbeDebugAndOptions(t *testing.T) {
+	t.Parallel()
 	bundle := buildBundle(t, buildModule(t))
 
 	var lines []string
@@ -350,6 +352,7 @@ func TestActivateToleratesNotImplementedSetProcessing(t *testing.T) {
 }
 
 func TestProbeModuleFile(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "minimal")
 
 	infos, err := Probe(module)
@@ -474,6 +477,7 @@ func TestProbeAndOpenWithoutController(t *testing.T) {
 }
 
 func TestOpenRequiresPluginIDForMultiClassModule(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "multi")
 	if _, err := Open(module, OpenOptions{}); err == nil {
 		t.Fatal("Open selected a class from a multi-class module without a plugin ID")
@@ -484,6 +488,7 @@ func TestOpenRequiresPluginIDForMultiClassModule(t *testing.T) {
 }
 
 func TestProbeMultiClassPartialFailure(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "multi-fail")
 
 	infos, err := Probe(module)
@@ -509,6 +514,7 @@ func TestProbeMultiClassPartialFailure(t *testing.T) {
 }
 
 func TestProbeControllerOnlyModule(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "controlleronly")
 
 	if _, err := Probe(module); err == nil {
@@ -522,6 +528,7 @@ func TestProbeControllerOnlyModule(t *testing.T) {
 }
 
 func TestPreflightRejectsNonPlugin(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "notes.txt")
 	if err := os.WriteFile(path, []byte("not a plugin"), 0o644); err != nil {
 		t.Fatal(err)
@@ -535,6 +542,7 @@ func TestPreflightRejectsNonPlugin(t *testing.T) {
 }
 
 func TestPreflightRejectsModuleWithoutEntryPoint(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "noentry")
 	if err := Preflight(module); err == nil {
 		t.Fatal("Preflight accepted a module without GetPluginFactory")
@@ -545,6 +553,7 @@ func TestPreflightRejectsModuleWithoutEntryPoint(t *testing.T) {
 }
 
 func TestModulePathMissingBundle(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "Empty.vst3")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -555,6 +564,7 @@ func TestModulePathMissingBundle(t *testing.T) {
 }
 
 func TestKindOf(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		subs []string
 		want host.Kind
@@ -600,6 +610,7 @@ func TestKeepModuleLoaded(t *testing.T) {
 }
 
 func TestProbeKeepProbeAlive(t *testing.T) {
+	t.Parallel()
 	bundle := buildBundle(t, buildModule(t))
 	infos, err := ProbeWith(bundle, Options{KeepProbeAlive: true})
 	if err != nil {
@@ -621,6 +632,7 @@ func TestProbeKeepProbeAlive(t *testing.T) {
 }
 
 func TestProbeNormalizesRelativePath(t *testing.T) {
+	t.Parallel()
 	path := buildBundle(t, buildModule(t))
 	cwd, err := os.Getwd()
 	if err != nil {

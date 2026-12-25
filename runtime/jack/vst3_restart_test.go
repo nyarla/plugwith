@@ -1,14 +1,13 @@
 package jack
 
 import (
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 )
 
 // openJACKVST3GainInstance builds the parameter-capable VST3 fixture. The
@@ -23,21 +22,14 @@ func openJACKVST3GainInstance(t *testing.T) *vst3host.Instance {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixture is not available on %s", runtime.GOOS)
 	}
-	cxx, err := exec.LookPath("g++")
-	if err != nil {
+	if _, err := vst3fixture.Compiler(); err != nil {
 		t.Skipf("C++ compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "gain.vst3")
-	cmd := exec.Command(cxx,
-		"-std=c++17", "-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST3 fixture: %v\n%s", err, output)
+	out, err := vst3fixture.BuildVariant("gain")
+	if err != nil {
+		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
-	inst, err := vst3host.Open(out, vst3host.OpenOptions{KeepModuleLoaded: true})
+	inst, err := vst3host.Open(copyFixtureForTest(t, out), vst3host.OpenOptions{KeepModuleLoaded: true})
 	if err != nil {
 		t.Fatalf("vst3host.Open: %v", err)
 	}
@@ -49,6 +41,7 @@ func openJACKVST3GainInstance(t *testing.T) *vst3host.Instance {
 }
 
 func TestClassifyVST3Restart(t *testing.T) {
+	t.Parallel()
 	flags := vst3host.RestartReloadComponent | vst3host.RestartIOChanged |
 		vst3host.RestartParamValuesChanged | vst3host.RestartLatencyChanged |
 		vst3host.RestartMIDICCAssignmentChanged | vst3host.RestartRoutingInfoChanged
@@ -208,6 +201,7 @@ func TestVST3RuntimeRestartActivationFailureIsFatal(t *testing.T) {
 }
 
 func TestVST3RuntimeServiceHandlesNilLogger(t *testing.T) {
+	t.Parallel()
 	inst := openJACKVST3GainInstance(t)
 	r := newJACKVST3TestRuntime(t, inst)
 	r.logger = nil

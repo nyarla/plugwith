@@ -44,6 +44,7 @@ func describeOpenedPath(t *testing.T, path string) Description {
 // pluginUIDs alone cannot catch a path that inner_vst3 / inner_clap added
 // before the description reaches it.
 func TestHostedUniqueIDIgnoresPluginPath(t *testing.T) {
+	t.Parallel()
 	clapFixture := buildTracedCLAPFixture(t)
 	vst3Fixture := buildTracedVST3Fixture(t)
 

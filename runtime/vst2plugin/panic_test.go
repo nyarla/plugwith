@@ -77,6 +77,7 @@ func assertPanicReport(t *testing.T, logs *bytes.Buffer, export, detail string) 
 }
 
 func TestDispatchExportRecoversPanic(t *testing.T) {
+	t.Parallel()
 	plugin, logs := newPanicPlugin(t, "Program")
 	if got := dispatchWithRecovery(plugin, opGetProgram, 0, 0, nil, 0); got != 0 {
 		t.Fatalf("dispatchWithRecovery = %d, want 0", got)
@@ -85,6 +86,7 @@ func TestDispatchExportRecoversPanic(t *testing.T) {
 }
 
 func TestDispatchExportReturnsOrdinaryResult(t *testing.T) {
+	t.Parallel()
 	plugin := &Plugin{logger: log.New(&bytes.Buffer{}, "", 0), host: pluginhost.NewNull("null")}
 	if got := dispatchWithRecovery(plugin, opGetVstVersion, 0, 0, nil, 0); got != 2400 {
 		t.Fatalf("dispatchWithRecovery = %d, want 2400", got)
@@ -92,12 +94,14 @@ func TestDispatchExportReturnsOrdinaryResult(t *testing.T) {
 }
 
 func TestSetParameterExportRecoversPanic(t *testing.T) {
+	t.Parallel()
 	plugin, logs := newPanicPlugin(t, "NumParams")
 	setParameterWithRecovery(plugin, 0, 0.5)
 	assertPanicReport(t, logs, "goVST2SetParameter", "NumParams failed")
 }
 
 func TestGetParameterExportRecoversPanic(t *testing.T) {
+	t.Parallel()
 	plugin, logs := newPanicPlugin(t, "NumParams")
 	if got := getParameterWithRecovery(plugin, 0); got != 0 {
 		t.Fatalf("getParameterWithRecovery = %v, want 0", got)
@@ -106,6 +110,7 @@ func TestGetParameterExportRecoversPanic(t *testing.T) {
 }
 
 func TestProcessFloatExportRecoversPanic(t *testing.T) {
+	t.Parallel()
 	plugin, logs := newPanicPlugin(t, "ProcessFloat")
 	plugin.active = true
 	plugin.inputs = 2
@@ -115,6 +120,7 @@ func TestProcessFloatExportRecoversPanic(t *testing.T) {
 }
 
 func TestProcessDoubleExportRecoversPanic(t *testing.T) {
+	t.Parallel()
 	plugin, logs := newPanicPlugin(t, "ProcessDouble")
 	plugin.active = true
 	plugin.inputs = 2
@@ -124,6 +130,7 @@ func TestProcessDoubleExportRecoversPanic(t *testing.T) {
 }
 
 func TestRepeatedPanicDoesNotAbortWrapper(t *testing.T) {
+	t.Parallel()
 	plugin, logs := newPanicPlugin(t, "NumParams")
 	for i := 0; i < 3; i++ {
 		if got := getParameterWithRecovery(plugin, 0); got != 0 {
@@ -142,6 +149,7 @@ func TestRepeatedPanicDoesNotAbortWrapper(t *testing.T) {
 }
 
 func TestLookupPluginRejectsNil(t *testing.T) {
+	t.Parallel()
 	if plugin := lookupPlugin(nil); plugin != nil {
 		t.Fatalf("lookupPlugin(nil) = %v, want nil", plugin)
 	}

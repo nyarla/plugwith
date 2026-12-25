@@ -82,6 +82,7 @@ func TestCurrentProgramAndSetProgram(t *testing.T) {
 }
 
 func TestEmptyProgramList(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "emptyprogram"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -107,6 +108,7 @@ func TestEmptyProgramList(t *testing.T) {
 }
 
 func TestProgramWithoutProgramChangeParameter(t *testing.T) {
+	t.Parallel()
 	// The minimal fixture exposes a program list but no program change
 	// parameter. The names are still available, but the current program is
 	// unknown and switching is unsupported.
@@ -154,6 +156,7 @@ func TestProgramMethodsAfterClose(t *testing.T) {
 }
 
 func TestProgramIndexMapping(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		value        float64
@@ -187,6 +190,7 @@ func TestProgramIndexMapping(t *testing.T) {
 }
 
 func TestNormalizedProgramValueMapping(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		index        int

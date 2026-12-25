@@ -3,66 +3,20 @@ package clap
 import (
 	"flag"
 	"os"
-	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/nyarla/plugwith/internal/clapfixture"
 )
 
-// The adapter tests use the native CLAP fixtures owned by lib/clap. That keeps
-// the adapter and the library on exactly the same plugin ABI and avoids a
-// second copy of the C fixtures. TestMain builds every variant once.
+// The adapter tests use the native CLAP fixtures owned by lib/clap. The
+// shared variant definitions live in internal/clapfixture so the library and
+// adapter use exactly the same plugin ABI and cache entries.
 var (
-	fixtureDir  string
-	fixtureErr  error
-	fixtureSkip string
+	fixturePaths = make(map[string]string)
+	fixtureErr   error
+	fixtureSkip  string
 )
-
-type fixtureSpec struct {
-	name   string
-	source string
-	flags  []string
-}
-
-var fixtureSpecs = []fixtureSpec{
-	{name: "gain", source: "gain"},
-	{name: "gain-bundled", source: "gain", flags: []string{"-DPWCLAP_BUNDLED=1"}},
-	{name: "gain-bundled-broken", source: "gain", flags: []string{
-		"-DPWCLAP_BUNDLED=1",
-		"-DPWCLAP_BAD_SECOND_DESCRIPTOR=1",
-	}},
-	{name: "gain-multi", source: "gain", flags: []string{"-DPWCLAP_MULTI_PORT=1"}},
-	{name: "gain-noaudio", source: "gain", flags: []string{"-DPWCLAP_NO_AUDIO=1"}},
-	{name: "gain-noparams", source: "gain", flags: []string{"-DPWCLAP_NO_PARAMS=1"}},
-	{name: "gain-nostate", source: "gain", flags: []string{"-DPWCLAP_NO_STATE=1"}},
-	{name: "gain-nogui", source: "gain", flags: []string{"-DPWCLAP_NO_GUI=1"}},
-	{name: "gain-waylandgui", source: "gain", flags: []string{"-DPWCLAP_GUI_API=\"wayland\""}},
-	{name: "gain-no64", source: "gain", flags: []string{"-DPWCLAP_NO_64=1"}},
-	{name: "gain-partial64", source: "gain", flags: []string{"-DPWCLAP_PARTIAL_64=1"}},
-	{name: "gain-badinit", source: "gain", flags: []string{"-DPWCLAP_BAD_INIT=1"}},
-	{name: "gain-badentry", source: "gain", flags: []string{"-DPWCLAP_BAD_ENTRY=1"}},
-	{name: "gain-process-error", source: "gain", flags: []string{"-DPWCLAP_RETURN_STATUS=0"}},
-	{name: "gain-process-notquiet", source: "gain", flags: []string{"-DPWCLAP_RETURN_STATUS=2"}},
-	{name: "gain-process-tail", source: "gain", flags: []string{"-DPWCLAP_RETURN_STATUS=3"}},
-	{name: "gain-process-sleep", source: "gain", flags: []string{"-DPWCLAP_RETURN_STATUS=4"}},
-	{name: "gain-clapnotes", source: "gain", flags: []string{"-DPWCLAP_NOTE_DIALECT_CLAP_ONLY=1", "-DPWCLAP_NOTE_ECHO_CLAP_ONLY=1"}},
-	{name: "gain-guifloat", source: "gain", flags: []string{"-DPWCLAP_GUI_PREFER_FLOATING=1"}},
-	{name: "gain-guifail", source: "gain", flags: []string{"-DPWCLAP_GUI_SHOW_FAIL=1"}},
-	{name: "gain-guiclosed", source: "gain", flags: []string{"-DPWCLAP_GUI_CLOSED_ON_HIDE=1"}},
-	{name: "gain-guidestroyed", source: "gain", flags: []string{
-		"-DPWCLAP_GUI_CLOSED_ON_HIDE=1",
-		"-DPWCLAP_GUI_CLOSED_DESTROYED=1",
-	}},
-	{name: "gain-longnames", source: "gain", flags: []string{"-DPWCLAP_LONG_NAMES=1"}},
-	{name: "gain-entrytrack", source: "gain", flags: []string{"-DPWCLAP_ENTRY_TRACE=1"}},
-	{name: "gain-entrytrack-keep", source: "gain", flags: []string{"-DPWCLAP_ENTRY_TRACE=1"}},
-	{name: "gain-entrytrack-badinit", source: "gain", flags: []string{"-DPWCLAP_ENTRY_TRACE=1", "-DPWCLAP_BAD_INIT=1"}},
-	{name: "gain-process-error-after", source: "gain", flags: []string{"-DPWCLAP_PROCESS_ERROR_AFTER=1"}},
-	{name: "badfactory", source: "badfactory"},
-	{name: "nullcreate", source: "nullcreate"},
-	{name: "noentry", source: "noentry"},
-}
 
 func TestMain(m *testing.M) {
 	// testing already parsed the flags it knows; call Parse so that custom
@@ -76,26 +30,12 @@ func TestMain(m *testing.M) {
 			fixtureSkip = "C compiler not available: " + err.Error()
 			return m.Run()
 		}
-		dir, err := os.MkdirTemp("", "plugwith-format-clap-fixtures-")
+		paths, err := clapfixture.BuildAll(clapfixture.Variants())
 		if err != nil {
 			fixtureErr = err
 			return m.Run()
 		}
-		defer os.RemoveAll(dir)
-		fixtureDir = dir
-
-		specs := make([]clapfixture.Spec, 0, len(fixtureSpecs))
-		for _, spec := range fixtureSpecs {
-			specs = append(specs, clapfixture.Spec{
-				Name:   spec.name,
-				Source: spec.source,
-				Flags:  spec.flags,
-			})
-		}
-		if err := clapfixture.BuildAll(dir, specs); err != nil {
-			fixtureErr = err
-			return m.Run()
-		}
+		fixturePaths = paths
 		return m.Run()
 	}()
 	os.Exit(code)
@@ -104,7 +44,11 @@ func TestMain(m *testing.M) {
 func fixtureModule(t *testing.T, name string) string {
 	t.Helper()
 	requireFixture(t)
-	return filepath.Join(fixtureDir, name+".clap")
+	path := fixturePaths[name]
+	if path == "" {
+		t.Fatalf("CLAP fixture %q was not prepared", name)
+	}
+	return path
 }
 
 func requireFixture(t *testing.T) {
@@ -121,7 +65,7 @@ func requireFixture(t *testing.T) {
 	if fixtureErr != nil {
 		t.Fatal(fixtureErr)
 	}
-	if fixtureDir == "" {
+	if len(fixturePaths) == 0 {
 		t.Fatal("CLAP fixture directory was not prepared")
 	}
 }

@@ -9,6 +9,7 @@ import (
 )
 
 func TestOpenModule(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	module, err := Open(path, Options{})
 	if err != nil {
@@ -80,6 +81,7 @@ func TestOpenModule(t *testing.T) {
 }
 
 func TestOpenPluginByID(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	module, err := Open(path, Options{})
 	if err != nil {
@@ -106,6 +108,7 @@ func TestOpenPluginByID(t *testing.T) {
 }
 
 func TestOpenBundledModule(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain-bundled")
 	module, err := Open(path, Options{})
 	if err != nil {
@@ -141,6 +144,7 @@ func TestOpenBundledModule(t *testing.T) {
 }
 
 func TestProbe(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	infos, err := Probe(path, Options{})
 	if err != nil {
@@ -193,6 +197,7 @@ func TestProbe(t *testing.T) {
 }
 
 func TestProbeBundledPartialFailure(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain-bundled-fail")
 	infos, err := Probe(path, Options{})
 	if err != nil {
@@ -213,6 +218,7 @@ func TestProbeBundledPartialFailure(t *testing.T) {
 }
 
 func TestProbeAllFail(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "nullcreate")
 	infos, err := Probe(path, Options{})
 	if err == nil {
@@ -224,6 +230,7 @@ func TestProbeAllFail(t *testing.T) {
 }
 
 func TestOpenErrors(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"badfactory", "noentry"} {
 		_, err := Open(fixtureModule(t, name), Options{})
 		if err == nil {
@@ -255,6 +262,7 @@ func TestOpenErrors(t *testing.T) {
 }
 
 func TestOpenPluginConvenience(t *testing.T) {
+	t.Parallel()
 	inst, err := OpenPluginIndex(fixtureModule(t, "gain-bundled"), 1, OpenOptions{})
 	if err != nil {
 		t.Fatalf("OpenPluginIndex: %v", err)
@@ -271,6 +279,7 @@ func TestOpenPluginConvenience(t *testing.T) {
 }
 
 func TestModuleNilAndProbeNil(t *testing.T) {
+	t.Parallel()
 	var module *Module
 	if module.Path() != "" || module.PluginCount() != 0 || module.Plugins() != nil {
 		t.Fatal("nil Module methods returned data")
@@ -287,6 +296,7 @@ func TestModuleNilAndProbeNil(t *testing.T) {
 }
 
 func TestModuleDebugCallback(t *testing.T) {
+	t.Parallel()
 	var lines []string
 	// KeepModuleLoaded entries from earlier tests or -count runs must not
 	// suppress the load trace, so this test owns a fresh copy of the library.
@@ -303,6 +313,7 @@ func TestModuleDebugCallback(t *testing.T) {
 }
 
 func TestRepeatedOpenClose(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	for i := 0; i < 8; i++ {
 		module, err := Open(path, Options{})
@@ -323,6 +334,7 @@ func TestRepeatedOpenClose(t *testing.T) {
 }
 
 func TestKeepModuleLoaded(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	for i := 0; i < 3; i++ {
 		module, err := Open(path, Options{KeepModuleLoaded: true})
@@ -339,6 +351,7 @@ func TestKeepModuleLoaded(t *testing.T) {
 }
 
 func TestInstanceSurvivesModuleClose(t *testing.T) {
+	t.Parallel()
 	module, err := Open(fixtureModule(t, "gain"), Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -371,6 +384,7 @@ func TestInstanceSurvivesModuleClose(t *testing.T) {
 }
 
 func TestOpenNormalizesRelativeModulePath(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	cwd, err := os.Getwd()
 	if err != nil {

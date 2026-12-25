@@ -18,6 +18,7 @@ const coreVST3Import = "github.com/nyarla/plugwith/lib/vst3"
 // to lib/vst3. format/vst3 may not talk to C or C++ directly anymore, and its
 // production files must go through the local VST3 library.
 func TestFormatVST3UsesLocalLibrary(t *testing.T) {
+	t.Parallel()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +89,7 @@ func TestFormatVST3UsesLocalLibrary(t *testing.T) {
 // vendored VST3 interface headers. The top-level include/vst3 copy was merged
 // into lib/vst3/include; recreating it would make the two copies drift.
 func TestVST3HeadersAreOnlyInLib(t *testing.T) {
+	t.Parallel()
 	topLevel := filepath.Join("..", "..", "include", "vst3")
 	if _, err := os.Stat(topLevel); err == nil {
 		t.Fatalf("%s still exists; VST3 headers must live in lib/vst3/include", topLevel)
@@ -101,6 +103,7 @@ func TestVST3HeadersAreOnlyInLib(t *testing.T) {
 }
 
 func TestMIDIEventIsCoreAlias(t *testing.T) {
+	t.Parallel()
 	event := MIDIEvent{Frame: 3, Data: []byte{0x90, 60, 100}}
 	var coreEvent core.MIDIEvent = event
 	if coreEvent.Frame != 3 || len(coreEvent.Data) != 3 {

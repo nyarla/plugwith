@@ -8,6 +8,7 @@ import (
 )
 
 func TestInstanceUsesLocalEffectHeader(t *testing.T) {
+	t.Parallel()
 	path := buildFixture(t)
 	inst, err := Open(path, Options{SampleRate: 48000, BufferSize: 64})
 	if err != nil {
@@ -67,6 +68,7 @@ func TestInstanceUsesLocalEffectHeader(t *testing.T) {
 }
 
 func TestOpenRejectsDirectory(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(t.TempDir(), Options{})
 	if err == nil {
 		if inst != nil {
@@ -83,6 +85,7 @@ func TestOpenRejectsDirectory(t *testing.T) {
 }
 
 func TestOpenRejectsLibraryWithoutEntryPoint(t *testing.T) {
+	t.Parallel()
 	path := buildSharedLibrary(t, "noentry.c")
 	inst, err := Open(path, Options{})
 	if err == nil {
@@ -97,6 +100,7 @@ func TestOpenRejectsLibraryWithoutEntryPoint(t *testing.T) {
 }
 
 func TestOpenRejectsNullPluginMain(t *testing.T) {
+	t.Parallel()
 	path := buildSharedLibrary(t, "nullmain.c")
 	inst, err := Open(path, Options{})
 	if err == nil {
@@ -114,6 +118,7 @@ func TestOpenRejectsNullPluginMain(t *testing.T) {
 }
 
 func TestOpenProcess(t *testing.T) {
+	t.Parallel()
 	path := buildFixture(t)
 
 	inst, err := Open(path, Options{SampleRate: 48000, BufferSize: 64})

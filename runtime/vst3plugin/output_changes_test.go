@@ -62,6 +62,7 @@ func newOutputChangeBridge(host *outputChangeHosted) *Bridge {
 }
 
 func TestBridgeCollectsOutputParameterChanges(t *testing.T) {
+	t.Parallel()
 	host := &outputChangeHosted{changes: []pluginhost.ParamChange{
 		{Index: 1, ID: 101, Frame: 3, Value: 0.5},
 		{Index: -1, ID: 999, Frame: 4, Value: 0.25},
@@ -100,6 +101,7 @@ func TestBridgeCollectsOutputParameterChanges(t *testing.T) {
 }
 
 func TestBridgeOutputParameterChangesAreClearedOnInactiveOrError(t *testing.T) {
+	t.Parallel()
 	host := &outputChangeHosted{changes: []pluginhost.ParamChange{{Index: 1, Frame: 0, Value: 0.5}}}
 	bridge := newOutputChangeBridge(host)
 	bridge.mu.Lock()
@@ -134,6 +136,7 @@ func TestBridgeOutputParameterChangesAreClearedOnInactiveOrError(t *testing.T) {
 }
 
 func TestBridgeForwardsVST3ProcessContext(t *testing.T) {
+	t.Parallel()
 	host := &outputChangeHosted{}
 	bridge := newOutputChangeBridge(host)
 	ctx := vst3host.ProcessContext{
@@ -169,6 +172,7 @@ func TestBridgeForwardsVST3ProcessContext(t *testing.T) {
 }
 
 func TestOutputParameterChangesUseStableParamIDs(t *testing.T) {
+	t.Parallel()
 	host := &outputChangeHosted{
 		infos: []pluginhost.ParamInfo{{ID: 100}, {ID: 101}, {ID: 102}, {ID: 103}},
 		changes: []pluginhost.ParamChange{

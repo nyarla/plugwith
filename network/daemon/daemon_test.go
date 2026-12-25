@@ -312,7 +312,8 @@ func TestRegistrationValidationAndHandler(t *testing.T) {
 }
 
 func TestHeartbeatTimeoutAndKeepAlive(t *testing.T) {
-	tc := startTestDaemon(t, daemon.Options{HeartbeatTimeout: 250 * time.Millisecond})
+	heartbeatTimeout := 100 * time.Millisecond
+	tc := startTestDaemon(t, daemon.Options{HeartbeatTimeout: heartbeatTimeout})
 
 	conn := dialTestConn(t, tc.url, transport.ClientOptions{})
 	welcome := registerNode(t, conn, &proto.Hello{Role: proto.RoleAgent, Name: "agent-timeout"})
@@ -322,20 +323,20 @@ func TestHeartbeatTimeoutAndKeepAlive(t *testing.T) {
 	heartbeatDone := make(chan struct{})
 	go func() {
 		defer close(heartbeatDone)
-		ticker := time.NewTicker(40 * time.Millisecond)
+		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-stopHeartbeat:
 				return
 			case <-ticker.C:
-				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				ctx, cancel := context.WithTimeout(context.Background(), heartbeatTimeout)
 				_, _ = conn.Request(ctx, proto.TypeHeartbeat, "", &proto.Heartbeat{NodeID: welcome.NodeID})
 				cancel()
 			}
 		}
 	}()
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(2 * heartbeatTimeout)
 	if _, ok := tc.srv.Node(welcome.NodeID); !ok {
 		close(stopHeartbeat)
 		<-heartbeatDone

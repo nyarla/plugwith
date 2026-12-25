@@ -10,6 +10,7 @@ import (
 // format/clap, runtime/jack and runtime/pluginhost import this package; an
 // import back into any project package would create a cycle.
 func TestNoProjectImports(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping go list in short mode")
 	}

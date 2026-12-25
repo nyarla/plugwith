@@ -1,10 +1,6 @@
 package pluginhost
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/nyarla/plugwith/lib/vst2"
@@ -22,34 +18,8 @@ const (
 	testOpOutputPropCall = 0x701a
 )
 
-func buildVST2HostedFixture(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping native plugin build in short mode")
-	}
-	if runtime.GOOS != "linux" {
-		t.Skipf("native fixture is not available on %s", runtime.GOOS)
-	}
-	cc := os.Getenv("CC")
-	if cc == "" {
-		cc = "cc"
-	}
-	ccPath, err := exec.LookPath(cc)
-	if err != nil {
-		t.Skipf("C compiler not available: %v", err)
-	}
-	out := filepath.Join(t.TempDir(), "plugin"+vst2.FileExtension)
-	cmd := exec.Command(ccPath, "-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst2", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "lib", "vst2", "testdata", "plugin.c"))
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build fixture: %v\n%s", err, b)
-	}
-	return out
-}
-
 func TestOpenVST2HostedMetadata(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	hosted, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
 	if err != nil {
@@ -84,6 +54,7 @@ func TestOpenVST2HostedMetadata(t *testing.T) {
 }
 
 func TestVST2HostedParameters(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	hosted, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
 	if err != nil {
@@ -136,6 +107,7 @@ func TestVST2HostedParameters(t *testing.T) {
 }
 
 func TestVST2HostedPrograms(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	hosted, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
 	if err != nil {
@@ -174,6 +146,7 @@ func TestVST2HostedPrograms(t *testing.T) {
 }
 
 func TestVST2HostedChunks(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	hosted, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
 	if err != nil {
@@ -213,6 +186,7 @@ func TestVST2HostedChunks(t *testing.T) {
 }
 
 func TestVST2HostedEditorAndPins(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	hosted, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
 	if err != nil {
@@ -265,6 +239,7 @@ func TestVST2HostedEditorAndPins(t *testing.T) {
 }
 
 func TestVST2HostedProcessAndEvents(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	hosted, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
 	if err != nil {
@@ -340,6 +315,7 @@ func TestVST2HostedProcessAndEvents(t *testing.T) {
 }
 
 func TestVST2HostedReceiveEvents(t *testing.T) {
+	t.Parallel()
 	hosted := &vst2Hosted{}
 	midi := &vst2.MIDIEvent{DeltaFrames: 2, Data: [3]byte{0x90, 1, 2}}
 	sysex := vst2.SysExData([]byte{0xf0, 0x7d, 0xf7})
@@ -364,6 +340,7 @@ func TestVST2HostedReceiveEvents(t *testing.T) {
 }
 
 func TestVST2HostedCloseIsIdempotent(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	hosted, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 )
 
 func TestOpenInfo(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	inst, err := Open(path, OpenOptions{})
 	if err != nil {
@@ -69,6 +70,7 @@ func TestOpenInfo(t *testing.T) {
 }
 
 func TestOpenAudioAndNotePorts(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -114,6 +116,7 @@ func TestOpenAudioAndNotePorts(t *testing.T) {
 }
 
 func TestOpenMultiPort(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-multi"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -139,6 +142,7 @@ func TestOpenMultiPort(t *testing.T) {
 }
 
 func TestOpenRelativePath(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	cwd, err := filepath.Abs(".")
 	if err != nil {
@@ -166,6 +170,7 @@ func TestOpenRelativePath(t *testing.T) {
 }
 
 func TestOpenBundledSelection(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain-bundled")
 
 	byIndex, err := Open(path, OpenOptions{})
@@ -224,6 +229,7 @@ func TestOpenBundledSelection(t *testing.T) {
 }
 
 func TestOpenIndexUsesUsableDescriptors(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain-bundled-broken")
 	// Index 0 is the only usable descriptor. The broken raw factory entry
 	// does not occupy an index.
@@ -244,6 +250,7 @@ func TestOpenIndexUsesUsableDescriptors(t *testing.T) {
 }
 
 func TestOpenErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		path string
@@ -273,8 +280,9 @@ func TestOpenErrors(t *testing.T) {
 }
 
 func TestOpenDebug(t *testing.T) {
+	t.Parallel()
 	var lines []string
-	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{Debug: func(line string) {
+	inst, err := Open(uniqueFixtureModule(t, "gain"), OpenOptions{Debug: func(line string) {
 		lines = append(lines, line)
 	}})
 	if err != nil {
@@ -290,6 +298,7 @@ func TestOpenDebug(t *testing.T) {
 }
 
 func TestOpenDefaultsAndActivate(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -317,6 +326,7 @@ func TestOpenDefaultsAndActivate(t *testing.T) {
 }
 
 func TestOpenNoParams(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-noparams"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -340,6 +350,7 @@ func TestOpenNoParams(t *testing.T) {
 }
 
 func TestOpenNoGUI(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-nogui"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -357,6 +368,7 @@ func TestOpenNoGUI(t *testing.T) {
 }
 
 func TestOpenNoAudio(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-noaudio"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -377,6 +389,7 @@ func TestOpenNoAudio(t *testing.T) {
 }
 
 func TestCloseIsIdempotent(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -436,6 +449,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 }
 
 func TestNilInstance(t *testing.T) {
+	t.Parallel()
 	var inst *Instance
 	if err := inst.Close(); err != nil {
 		t.Errorf("Close: %v", err)
@@ -529,6 +543,7 @@ func TestNilInstance(t *testing.T) {
 }
 
 func TestTimersAndMainThread(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -553,6 +568,7 @@ func TestTimersAndMainThread(t *testing.T) {
 }
 
 func TestEnterAudioThread(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -592,6 +608,7 @@ func makeChannels(channels, frames int) [][]float32 {
 }
 
 func TestActivateUsesOpenOptionsDefaults(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{SampleRate: 48000, MinFrames: 32, MaxFrames: 128})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

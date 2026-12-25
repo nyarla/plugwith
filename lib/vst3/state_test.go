@@ -7,6 +7,7 @@ import (
 )
 
 func TestComponentStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if err := instance.Activate(48000, 32, SampleFloat32); err != nil {
 		t.Fatal(err)
@@ -65,6 +66,7 @@ func mustState(t *testing.T, instance *Instance) []byte {
 }
 
 func TestComponentStateInvalid(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if err := instance.SetComponentState([]byte("bad")); err == nil {
 		t.Error("SetComponentState accepted invalid data")
@@ -80,6 +82,7 @@ func TestComponentStateInvalid(t *testing.T) {
 }
 
 func TestControllerStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	initial, err := instance.ControllerState()
 	if err != nil {
@@ -114,6 +117,7 @@ func TestControllerStateRoundTrip(t *testing.T) {
 }
 
 func TestControllerStateInvalid(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if err := instance.SetControllerState([]byte("bad")); err == nil {
 		t.Error("SetControllerState accepted invalid data")
@@ -124,6 +128,7 @@ func TestControllerStateInvalid(t *testing.T) {
 }
 
 func TestCombinedState(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if !instance.SetParameterValue(0, 0.125) || !instance.SetParameterValue(1, 0) {
 		t.Fatal("SetParameterValue failed")
@@ -159,6 +164,7 @@ func TestCombinedState(t *testing.T) {
 }
 
 func TestCombinedStateEmpty(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	// The fixture implements a state format and rejects an empty stream, so
 	// the error must mention the component half.
@@ -170,6 +176,7 @@ func TestCombinedStateEmpty(t *testing.T) {
 }
 
 func TestStateSizeLimit(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	oversized := make([]byte, (64<<20)+1)
 	if err := instance.SetComponentState(oversized); err == nil {

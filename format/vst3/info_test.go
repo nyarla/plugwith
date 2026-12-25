@@ -10,6 +10,7 @@ import (
 )
 
 func TestFormatMatchesCore(t *testing.T) {
+	t.Parallel()
 	if Format != core.Format {
 		t.Fatalf("Format = %q, want %q", Format, core.Format)
 	}
@@ -19,6 +20,7 @@ func TestFormatMatchesCore(t *testing.T) {
 }
 
 func TestInfoFromCore(t *testing.T) {
+	t.Parallel()
 	info := infoFromCore(core.Info{
 		Path:               "/plugins/Gain.vst3",
 		FileName:           "Gain.vst3",
@@ -120,6 +122,7 @@ func TestInfoFromCore(t *testing.T) {
 }
 
 func TestInfoFromCoreZeroTailPointer(t *testing.T) {
+	t.Parallel()
 	info := infoFromCore(core.Info{})
 	if info.LatencySamples == nil || *info.LatencySamples != 0 {
 		t.Errorf("LatencySamples = %v, want pointer to 0", info.LatencySamples)
@@ -136,6 +139,7 @@ func TestInfoFromCoreZeroTailPointer(t *testing.T) {
 }
 
 func TestProbeInfoFromCore(t *testing.T) {
+	t.Parallel()
 	params := []Parameter{
 		{Index: 0, ID: 0, Name: "Gain", Value: 0.5, Plain: 50, Display: "+50.00"},
 		{Index: 1, ID: 1, Name: "Mode", Value: 1, Plain: 1, Display: "B"},
@@ -169,6 +173,7 @@ func TestProbeInfoFromCore(t *testing.T) {
 }
 
 func TestProbeInfoWithoutController(t *testing.T) {
+	t.Parallel()
 	info := probeInfoFromCore(core.Info{
 		Class:     core.ClassInfo{Name: "Gain"},
 		HasEditor: false,
@@ -189,6 +194,7 @@ func TestProbeInfoWithoutController(t *testing.T) {
 }
 
 func TestProbeInfoWithEmptyController(t *testing.T) {
+	t.Parallel()
 	// A controller that exposes zero parameters still makes the count known.
 	info := probeInfoFromCore(core.Info{HasEditor: true}, nil, nil, nil)
 	if info.NumParams == nil || *info.NumParams != 0 {
@@ -200,6 +206,7 @@ func TestProbeInfoWithEmptyController(t *testing.T) {
 }
 
 func TestProgramListsFromCore(t *testing.T) {
+	t.Parallel()
 	if lists, programs := programListsFromCore(nil); lists != nil || programs != nil {
 		t.Errorf("empty conversion = %v/%v", lists, programs)
 	}
@@ -234,6 +241,7 @@ func TestProgramListsFromCore(t *testing.T) {
 }
 
 func TestKindFromCore(t *testing.T) {
+	t.Parallel()
 	table := []struct {
 		kind core.Kind
 		want host.Kind
@@ -259,6 +267,7 @@ func TestKindFromCore(t *testing.T) {
 }
 
 func TestInfoJSONRoundTrip(t *testing.T) {
+	t.Parallel()
 	params := 2
 	programs := 2
 	latency := uint32(7)

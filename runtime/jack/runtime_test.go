@@ -15,6 +15,7 @@ import (
 )
 
 func TestRuntimePortsUnregisterNilClient(t *testing.T) {
+	t.Parallel()
 	ports := runtimePorts{}
 	ports.Unregister(nil)
 	if _, err := registerRuntimePorts(nil, portPlan{}); err == nil {
@@ -23,6 +24,7 @@ func TestRuntimePortsUnregisterNilClient(t *testing.T) {
 }
 
 func TestSessionStateHelpers(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state.bin")
 	logger := log.New(io.Discard, "", 0)
 	parts := []jackStatePart{{Name: "state", Data: []byte("payload")}}
@@ -56,6 +58,7 @@ func TestSessionStateHelpers(t *testing.T) {
 }
 
 func TestClientLoopHandlesEvents(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := runClientLoop(clientLoop{ctx: ctx}); err != nil {
@@ -105,6 +108,7 @@ func TestClientLoopHandlesEvents(t *testing.T) {
 }
 
 func TestClientLoopReturnsTickError(t *testing.T) {
+	t.Parallel()
 	tickErr := errors.New("tick failed")
 	err := runClientLoop(clientLoop{
 		ctx:    context.Background(),
@@ -119,6 +123,7 @@ func TestClientLoopReturnsTickError(t *testing.T) {
 }
 
 func TestPrintSessionInfo(t *testing.T) {
+	t.Parallel()
 	latency := uint32(42)
 	tail := uint32(0)
 	var buf bytes.Buffer

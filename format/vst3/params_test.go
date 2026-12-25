@@ -9,6 +9,7 @@ import (
 )
 
 func TestInstanceParameters(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -49,6 +50,7 @@ func TestInstanceParameters(t *testing.T) {
 }
 
 func TestParameterFlags(t *testing.T) {
+	t.Parallel()
 	table := []struct {
 		flag   int32
 		name   string
@@ -76,6 +78,7 @@ func TestParameterFlags(t *testing.T) {
 }
 
 func TestParameterOutOfRange(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -101,6 +104,7 @@ func TestParameterOutOfRange(t *testing.T) {
 }
 
 func TestSetParameterValueValidation(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -132,6 +136,7 @@ func TestSetParameterValueValidation(t *testing.T) {
 }
 
 func TestSetParameterValuePersists(t *testing.T) {
+	t.Parallel()
 	info, module := probeMulti(t)
 	inst, err := Open(module, OpenOptions{PluginID: info.UniqueID})
 	if err != nil {
@@ -170,6 +175,7 @@ func TestSetParameterValuePersists(t *testing.T) {
 }
 
 func TestParameterMethodsAfterClose(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {

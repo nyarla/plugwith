@@ -1,17 +1,15 @@
 package vst2
 
 import (
-	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"testing"
 	"unsafe"
+
+	"github.com/nyarla/plugwith/internal/vst2fixture"
 )
 
 var testFixtures struct {
-	dir      string
 	plugin   string
 	noentry  string
 	nullmain string
@@ -25,11 +23,7 @@ func TestMain(m *testing.M) {
 		if err := buildTestFixtures(); err != nil {
 			testFixtures.err = err
 		}
-		code := m.Run()
-		if testFixtures.dir != "" {
-			_ = os.RemoveAll(testFixtures.dir)
-		}
-		return code
+		return m.Run()
 	}()
 	os.Exit(code)
 }
@@ -52,38 +46,21 @@ func buildTestFixtures() error {
 		testFixtures.skip = "native fixtures are only built on linux"
 		return nil
 	}
-	cc := os.Getenv("CC")
-	if cc == "" {
-		cc = "cc"
-	}
-	ccPath, err := exec.LookPath(cc)
-	if err != nil {
+	if _, err := vst2fixture.Compiler(); err != nil {
 		testFixtures.skip = "C compiler not available"
 		return nil
 	}
-	dir, err := os.MkdirTemp("", "plugwith-lib-vst2-test-")
-	if err != nil {
+	var err error
+	if testFixtures.plugin, err = vst2fixture.Testdata("plugin"); err != nil {
 		return err
 	}
-	testFixtures.dir = dir
-	build := func(name, source string) (string, error) {
-		out := filepath.Join(dir, name+FileExtension)
-		cmd := exec.Command(ccPath, "-shared", "-fPIC", "-I", "include", "-o", out, filepath.Join("testdata", source))
-		if b, err := cmd.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("build %s: %w\n%s", source, err, b)
-		}
-		return out, nil
-	}
-	if testFixtures.plugin, err = build("plugin", "plugin.c"); err != nil {
+	if testFixtures.noentry, err = vst2fixture.Testdata("noentry"); err != nil {
 		return err
 	}
-	if testFixtures.noentry, err = build("noentry", "noentry.c"); err != nil {
+	if testFixtures.nullmain, err = vst2fixture.Testdata("nullmain"); err != nil {
 		return err
 	}
-	if testFixtures.nullmain, err = build("nullmain", "nullmain.c"); err != nil {
-		return err
-	}
-	if testFixtures.badmagic, err = build("badmagic", "badmagic.c"); err != nil {
+	if testFixtures.badmagic, err = vst2fixture.Testdata("badmagic"); err != nil {
 		return err
 	}
 	return nil

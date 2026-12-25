@@ -8,6 +8,7 @@ import (
 )
 
 func TestBusesFromCore(t *testing.T) {
+	t.Parallel()
 	if got := busesFromCore(nil); got != nil {
 		t.Fatalf("busesFromCore(nil) = %+v", got)
 	}
@@ -38,6 +39,7 @@ func TestBusesFromCore(t *testing.T) {
 }
 
 func TestBusIsSidechain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		bus  Bus
@@ -56,6 +58,7 @@ func TestBusIsSidechain(t *testing.T) {
 }
 
 func TestOpenMultiBusInfo(t *testing.T) {
+	t.Parallel()
 	bundle := buildBundle(t, fixtureModule(t, "multibus"))
 	inst, err := Open(bundle, OpenOptions{})
 	if err != nil {
@@ -88,6 +91,7 @@ func TestOpenMultiBusInfo(t *testing.T) {
 }
 
 func TestProbeMultiBusInfo(t *testing.T) {
+	t.Parallel()
 	bundle := buildBundle(t, fixtureModule(t, "multibus"))
 	infos, err := Probe(bundle)
 	if err != nil {

@@ -200,6 +200,7 @@ func TestPluginLifecycleAndMetadata(t *testing.T) {
 }
 
 func TestPluginParametersAndPrograms(t *testing.T) {
+	t.Parallel()
 	_, p := openFixture(t)
 	p.Start()
 
@@ -276,6 +277,7 @@ func TestPluginParametersAndPrograms(t *testing.T) {
 }
 
 func TestPluginChunks(t *testing.T) {
+	t.Parallel()
 	_, p := openFixture(t)
 	p.Start()
 
@@ -302,6 +304,7 @@ func TestPluginChunks(t *testing.T) {
 }
 
 func TestPluginProcessFloatAndDouble(t *testing.T) {
+	t.Parallel()
 	_, p := openFixture(t)
 	p.Start()
 	p.SetParamValue(0, 2)
@@ -396,6 +399,7 @@ func TestPluginProcessFloatAndDouble(t *testing.T) {
 }
 
 func TestPluginProcessClampsFramesToSmallerBuffer(t *testing.T) {
+	t.Parallel()
 	_, p := openFixture(t)
 	p.Start()
 	p.SetParamValue(0, 2)
@@ -462,6 +466,7 @@ func TestPluginProcessClampsFramesToSmallerBuffer(t *testing.T) {
 }
 
 func TestPluginProcessIgnoresBuffersWithoutAllChannels(t *testing.T) {
+	t.Parallel()
 	_, p := openFixture(t)
 	p.Start()
 	p.SetParamValue(0, 2)
@@ -514,6 +519,7 @@ func TestPluginProcessIgnoresBuffersWithoutAllChannels(t *testing.T) {
 }
 
 func TestPluginEvents(t *testing.T) {
+	t.Parallel()
 	_, p := openFixture(t)
 
 	midi1 := &MIDIEvent{DeltaFrames: 3, Flags: MIDIEventRealtime, Data: [3]byte{0x90, 60, 100}}
@@ -572,6 +578,7 @@ func TestPluginEvents(t *testing.T) {
 }
 
 func TestPluginCallbackPanicIsRecovered(t *testing.T) {
+	t.Parallel()
 	v, err := Open(fixture(t, testFixtures.plugin))
 	if err != nil {
 		t.Fatal(err)
@@ -659,6 +666,7 @@ func TestPluginDispatchCloseFinishesInstance(t *testing.T) {
 }
 
 func TestPluginConcurrentDispatch(t *testing.T) {
+	t.Parallel()
 	_, p := openFixture(t)
 	p.Start()
 	const goroutines = 8
@@ -686,6 +694,7 @@ func TestPluginConcurrentDispatch(t *testing.T) {
 }
 
 func TestSanitizeMIDIChannels(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		in   int64
 		want int

@@ -9,6 +9,7 @@ import (
 )
 
 func TestPreflightAcceptsVST2Fixture(t *testing.T) {
+	t.Parallel()
 	path := buildFixture(t)
 	if err := Preflight(path); err != nil {
 		t.Fatalf("Preflight(%q): %v", path, err)
@@ -16,6 +17,7 @@ func TestPreflightAcceptsVST2Fixture(t *testing.T) {
 }
 
 func TestPreflightRejectsMissingFile(t *testing.T) {
+	t.Parallel()
 	err := Preflight(filepath.Join(t.TempDir(), "missing.so"))
 	if err == nil {
 		t.Fatal("Preflight accepted a missing file")
@@ -26,6 +28,7 @@ func TestPreflightRejectsMissingFile(t *testing.T) {
 }
 
 func TestPreflightRejectsDirectoryOnLinux(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("directory handling is Linux-specific")
 	}
@@ -39,6 +42,7 @@ func TestPreflightRejectsDirectoryOnLinux(t *testing.T) {
 }
 
 func TestPreflightRejectsInvalidELF(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "not-a-plugin.so")
 	if err := os.WriteFile(path, []byte("not an ELF file"), 0o644); err != nil {
 		t.Fatal(err)
@@ -53,6 +57,7 @@ func TestPreflightRejectsInvalidELF(t *testing.T) {
 }
 
 func TestPreflightRejectsSharedLibraryWithoutEntryPoint(t *testing.T) {
+	t.Parallel()
 	path := buildSharedLibrary(t, "noentry.c")
 	err := Preflight(path)
 	if err == nil {
@@ -64,6 +69,7 @@ func TestPreflightRejectsSharedLibraryWithoutEntryPoint(t *testing.T) {
 }
 
 func TestPreflightAcceptsSharedLibraryWithNullMain(t *testing.T) {
+	t.Parallel()
 	path := buildSharedLibrary(t, "nullmain.c")
 	if err := Preflight(path); err != nil {
 		t.Fatalf("Preflight(%q): %v", path, err)
@@ -71,6 +77,7 @@ func TestPreflightAcceptsSharedLibraryWithNullMain(t *testing.T) {
 }
 
 func TestPlatformSupported(t *testing.T) {
+	t.Parallel()
 	if !platformSupported("linux") {
 		t.Error("platformSupported(linux) = false")
 	}

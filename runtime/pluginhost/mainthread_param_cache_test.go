@@ -126,6 +126,7 @@ func (h *cacheTestHosted) setInfos(infos []ParamInfo, values []float32) {
 }
 
 func TestMainThreadHostedCachesParameterReads(t *testing.T) {
+	t.Parallel()
 	requireThreadIDs(t)
 
 	inner := newCacheTestHosted()
@@ -189,6 +190,7 @@ func TestMainThreadHostedCachesParameterReads(t *testing.T) {
 }
 
 func TestMainThreadHostedRefreshesCachedParameterValues(t *testing.T) {
+	t.Parallel()
 	inner := newCacheTestHosted()
 	main := startMainThread()
 	defer main.shutdown()
@@ -248,6 +250,7 @@ func TestMainThreadHostedRefreshesCachedParameterValues(t *testing.T) {
 }
 
 func TestRefreshParametersRebuildsSnapshot(t *testing.T) {
+	t.Parallel()
 	inner := newCacheTestHosted()
 	main := startMainThread()
 	defer main.shutdown()
@@ -274,6 +277,7 @@ func TestRefreshParametersRebuildsSnapshot(t *testing.T) {
 }
 
 func TestMainThreadHostedSetParameterDoesNotBlockAudio(t *testing.T) {
+	t.Parallel()
 	requireThreadIDs(t)
 
 	inner := newCacheTestHosted()
@@ -330,6 +334,7 @@ func TestMainThreadHostedSetParameterDoesNotBlockAudio(t *testing.T) {
 }
 
 func TestMainThreadHostedDeferredRingReportsLatestValue(t *testing.T) {
+	t.Parallel()
 	requireThreadIDs(t)
 
 	inner := newCacheTestHosted()

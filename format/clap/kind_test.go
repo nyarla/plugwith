@@ -8,6 +8,7 @@ import (
 )
 
 func TestKindOf(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		features []string
 		want     host.Kind

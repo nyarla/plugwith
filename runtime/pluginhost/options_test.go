@@ -3,6 +3,7 @@ package pluginhost
 import "testing"
 
 func TestOpenOptionsDefaults(t *testing.T) {
+	t.Parallel()
 	defaults := OpenOptions{}.withDefaults()
 	if defaults.SampleRate != DefaultSampleRate || defaults.BlockSize != DefaultBlockSize ||
 		defaults.MaxBlockFrames != DefaultMaxBlockFrames {

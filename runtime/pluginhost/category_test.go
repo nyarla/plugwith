@@ -8,6 +8,7 @@ import (
 )
 
 func TestVST2Category(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		kind host.Kind

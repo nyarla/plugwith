@@ -175,6 +175,7 @@ func assertVST3PanicReport(t *testing.T, logs *bytes.Buffer, export string) {
 }
 
 func TestBridgeValueRecoversPanicAndReturnsZeroValue(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		call func(id uint64, report func(string)) any
@@ -238,6 +239,7 @@ func TestBridgeValueRecoversPanicAndReturnsZeroValue(t *testing.T) {
 }
 
 func TestBridgeVoidRecoversPanic(t *testing.T) {
+	t.Parallel()
 	_, logs, id := newPanicBridge(t)
 	bridgeVoid(id, "goVST3SetSampleRate", func(b *Bridge) {
 		b.SetSampleRate(48000)
@@ -246,6 +248,7 @@ func TestBridgeVoidRecoversPanic(t *testing.T) {
 }
 
 func TestBridgeValueRecoversPanicsFromEveryHostedMethod(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		export  string
 		prepare func(*Bridge)
@@ -595,6 +598,7 @@ func TestBridgeValueRecoversPanicsFromEveryHostedMethod(t *testing.T) {
 // still run through the same bridgeValue/bridgeVoid guard; these cases assert
 // the ordinary result rather than a recovered panic.
 func TestVST3ExportsWithoutANativePanicPath(t *testing.T) {
+	t.Parallel()
 	t.Run("SetProcessing", func(t *testing.T) {
 		b, logs, id := newPanicBridge(t)
 		_ = b
@@ -670,6 +674,7 @@ func TestVST3ExportsWithoutANativePanicPath(t *testing.T) {
 }
 
 func TestProcessExportsReleaseBridgeLockOnPanic(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		export string
 		call   func(b *Bridge, id uint64) int
@@ -740,6 +745,7 @@ func TestBridgePanicReportFallsBackToStderr(t *testing.T) {
 }
 
 func TestBridgeValueReportsRepeatedPanics(t *testing.T) {
+	t.Parallel()
 	_, logs, id := newPanicBridge(t)
 	for i := 0; i < 3; i++ {
 		if got := bridgeValue(id, "goVST3ParamCount", func(b *Bridge) int32 {
@@ -754,6 +760,7 @@ func TestBridgeValueReportsRepeatedPanics(t *testing.T) {
 }
 
 func TestBridgeValueHandlesUnknownBridge(t *testing.T) {
+	t.Parallel()
 	const missing = ^uint64(0)
 	if got := bridgeValue(missing, "goVST3ParamCount", func(b *Bridge) int32 {
 		t.Fatal("fn was called for a missing bridge")

@@ -55,6 +55,7 @@ func waitFor(t *testing.T, timeout time.Duration, what string, condition func() 
 }
 
 func TestMainThreadServiceIdlesWithoutAnEditor(t *testing.T) {
+	t.Parallel()
 	main := startMainThread()
 	defer main.shutdown()
 
@@ -78,6 +79,7 @@ func TestMainThreadServiceIdlesWithoutAnEditor(t *testing.T) {
 }
 
 func TestMainThreadServiceRefreshesDirtyParameterTable(t *testing.T) {
+	t.Parallel()
 	main := startMainThread()
 	defer main.shutdown()
 
@@ -132,6 +134,7 @@ func (h *serviceDirtyParamsHosted) ParamInfo(index int) ParamInfo {
 func (h *serviceDirtyParamsHosted) ParamValue(index int) float32 { return 0.5 }
 
 func TestMainThreadServicePanicDoesNotStopOtherHosts(t *testing.T) {
+	t.Parallel()
 	main := startMainThread()
 	defer main.shutdown()
 

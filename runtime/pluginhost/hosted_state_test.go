@@ -2,9 +2,6 @@ package pluginhost
 
 import (
 	"bytes"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"testing"
@@ -13,35 +10,6 @@ import (
 	vst3host "github.com/nyarla/plugwith/format/vst3"
 	"github.com/nyarla/plugwith/lib/vst2"
 )
-
-func buildVST3HostedFixture(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping native plugin build in short mode")
-	}
-	if runtime.GOOS != "linux" {
-		t.Skipf("native fixture is not available on %s", runtime.GOOS)
-	}
-	cxx := os.Getenv("CXX")
-	if cxx == "" {
-		cxx = "g++"
-	}
-	cxxPath, err := exec.LookPath(cxx)
-	if err != nil {
-		t.Skipf("C++ compiler not available: %v", err)
-	}
-	out := filepath.Join(t.TempDir(), "gain.vst3")
-	cmd := exec.Command(cxxPath,
-		"-std=c++17", "-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST3 fixture: %v\n%s", err, output)
-	}
-	return out
-}
 
 func TestHostedVST2LatencyTailNormalization(t *testing.T) {
 	path := buildVST2HostedFixture(t)
@@ -392,6 +360,7 @@ func TestHostedCLAPStateLatencyTailTransportAndAutomation(t *testing.T) {
 }
 
 func TestNullHostedNewCapabilities(t *testing.T) {
+	t.Parallel()
 	host := NewNull("")
 	if host.CanSaveState() || host.CanRestoreState() {
 		t.Error("pass-through plugin advertises state support")
@@ -415,6 +384,7 @@ func TestNullHostedNewCapabilities(t *testing.T) {
 }
 
 func TestHostedTailInfiniteSentinel(t *testing.T) {
+	t.Parallel()
 	infinite := ^uint32(0)
 	vst3 := &vst3Hosted{info: vst3host.Info{TailSamples: &infinite}}
 	if samples, ok := vst3.Tail(); !ok || samples != InfiniteTail {

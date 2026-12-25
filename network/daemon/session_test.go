@@ -445,7 +445,7 @@ func TestInstanceCreateFailureAndTimeoutCleanup(t *testing.T) {
 		var once sync.Once
 		var stub *agentStub
 		tc := startTestDaemon(t, daemon.Options{
-			RequestTimeout: 150 * time.Millisecond,
+			RequestTimeout: 80 * time.Millisecond,
 			CleanupTimeout: time.Second,
 		})
 		stub = newAgentStub(t, tc, "agent-1", gainCatalog("/plugins/gain.clap"), agentHooks{
@@ -730,13 +730,14 @@ func TestSessionOptionsAndConfigAudio(t *testing.T) {
 }
 
 func TestHeartbeatTimeoutSessionCleanup(t *testing.T) {
+	heartbeatTimeout := 100 * time.Millisecond
 	startHeartbeats := func(t *testing.T, conn *transport.Conn, nodeID string) func() {
 		t.Helper()
 		stop := make(chan struct{})
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			ticker := time.NewTicker(40 * time.Millisecond)
+			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
 			for {
 				select {
@@ -757,7 +758,7 @@ func TestHeartbeatTimeoutSessionCleanup(t *testing.T) {
 
 	t.Run("client heartbeat timeout", func(t *testing.T) {
 		tc := startTestDaemon(t, daemon.Options{
-			HeartbeatTimeout: 250 * time.Millisecond,
+			HeartbeatTimeout: heartbeatTimeout,
 			RequestTimeout:   time.Second,
 			CleanupTimeout:   time.Second,
 		})
@@ -792,7 +793,7 @@ func TestHeartbeatTimeoutSessionCleanup(t *testing.T) {
 
 	t.Run("agent heartbeat timeout", func(t *testing.T) {
 		tc := startTestDaemon(t, daemon.Options{
-			HeartbeatTimeout: 250 * time.Millisecond,
+			HeartbeatTimeout: heartbeatTimeout,
 			RequestTimeout:   time.Second,
 			CleanupTimeout:   time.Second,
 		})
@@ -835,7 +836,7 @@ func TestInstanceDestroyFailureStatesAndSessionCloseRetry(t *testing.T) {
 		release := make(chan struct{})
 		var once sync.Once
 		tc := startTestDaemon(t, daemon.Options{
-			RequestTimeout: 150 * time.Millisecond,
+			RequestTimeout: 80 * time.Millisecond,
 			CleanupTimeout: time.Second,
 		})
 		stub := newAgentStub(t, tc, "agent-1", gainCatalog("/plugins/gain.clap"), agentHooks{

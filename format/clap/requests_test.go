@@ -3,6 +3,7 @@ package clap
 import "testing"
 
 func TestTakeRequests(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -52,6 +53,7 @@ func TestTakeRequests(t *testing.T) {
 }
 
 func TestRefreshLatencyTail(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -74,6 +76,7 @@ func TestRefreshLatencyTail(t *testing.T) {
 }
 
 func TestRefreshInfo(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -94,6 +97,7 @@ func TestRefreshInfo(t *testing.T) {
 }
 
 func TestFlushParameters(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -123,6 +127,7 @@ func TestFlushParameters(t *testing.T) {
 }
 
 func TestRequestsEmptyChecksEveryField(t *testing.T) {
+	t.Parallel()
 	clear := []ParameterClear{{ID: 2, Flags: ParamClearAll}}
 	tests := []struct {
 		name     string

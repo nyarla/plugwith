@@ -57,6 +57,7 @@ func (h *paramIDHosted) CanAutomate(index int) bool {
 }
 
 func TestHostParamInfoUsesStableIDs(t *testing.T) {
+	t.Parallel()
 	host := newParamIDHosted(100, 101, 102)
 	bridge, _ := newStateTestBridge(t, config{}, host)
 
@@ -81,6 +82,7 @@ func TestHostParamInfoUsesStableIDs(t *testing.T) {
 }
 
 func TestHostParamInfoFallsBackToIndexWithoutStableIDs(t *testing.T) {
+	t.Parallel()
 	host := newParamIDHosted(0, 0, 0)
 	bridge, _ := newStateTestBridge(t, config{}, host)
 
@@ -94,6 +96,7 @@ func TestHostParamInfoFallsBackToIndexWithoutStableIDs(t *testing.T) {
 }
 
 func TestHostParamInfoFallsBackOnDuplicateIDs(t *testing.T) {
+	t.Parallel()
 	host := newParamIDHosted(100, 100, 102)
 	bridge, _ := newStateTestBridge(t, config{}, host)
 
@@ -107,6 +110,7 @@ func TestHostParamInfoFallsBackOnDuplicateIDs(t *testing.T) {
 }
 
 func TestHostParamDisplayAndAutomationUseStableIDs(t *testing.T) {
+	t.Parallel()
 	host := newParamIDHosted(100, 101)
 	bridge, _ := newStateTestBridge(t, config{}, host)
 
@@ -125,6 +129,7 @@ func TestHostParamDisplayAndAutomationUseStableIDs(t *testing.T) {
 }
 
 func TestBridgeControlEventsUseStableParameterIDs(t *testing.T) {
+	t.Parallel()
 	host := newParamIDHosted(100, 101)
 	bridge, _ := newStateTestBridge(t, config{}, host)
 	callbacks := bridge.callbacks()
@@ -147,6 +152,7 @@ func TestBridgeControlEventsUseStableParameterIDs(t *testing.T) {
 }
 
 func TestSetStateRebuildsTheParameterIDMap(t *testing.T) {
+	t.Parallel()
 	host := newParamIDHosted(100)
 	bridge, logs := newStateTestBridge(t, config{}, host)
 	if _, paramID, ok := bridge.HostParamInfo(0); !ok || paramID != 100 {
@@ -163,6 +169,7 @@ func TestSetStateRebuildsTheParameterIDMap(t *testing.T) {
 }
 
 func TestUpdateDisplayRebuildsTheParameterIDMap(t *testing.T) {
+	t.Parallel()
 	host := newParamIDHosted(100, 101)
 	bridge, _ := newStateTestBridge(t, config{}, host)
 	if _, paramID, ok := bridge.HostParamInfo(1); !ok || paramID != 101 {

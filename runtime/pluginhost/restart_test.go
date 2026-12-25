@@ -74,6 +74,7 @@ func TestCLAPHostedRestartRequests(t *testing.T) {
 // CL-19: clearing parameter references must remove host automation queued for
 // the cleared ID without touching other parameters.
 func TestCLAPHostedParameterClearDropsPendingValues(t *testing.T) {
+	t.Parallel()
 	path := buildTracedCLAPFixture(t)
 	host, err := openCLAPHosted(path, "", OpenOptions{
 		SampleRate: 44100,

@@ -8,6 +8,7 @@ import (
 )
 
 func TestVST2StateEnvelopeRoundTrip(t *testing.T) {
+	t.Parallel()
 	want := hostedVST2State{
 		Bank:    []byte{1, 2, 3},
 		Program: []byte{4, 5},
@@ -38,6 +39,7 @@ func TestVST2StateEnvelopeRoundTrip(t *testing.T) {
 }
 
 func TestVST3StateEnvelopeRoundTrip(t *testing.T) {
+	t.Parallel()
 	want := hostedVST3State{
 		Component:  []byte("component"),
 		Controller: []byte("controller"),
@@ -69,6 +71,7 @@ func TestVST3StateEnvelopeRoundTrip(t *testing.T) {
 }
 
 func TestHostedStateDecodersRejectBadInput(t *testing.T) {
+	t.Parallel()
 	validVST2, err := encodeVST2State(hostedVST2State{Bank: []byte("b")})
 	if err != nil {
 		t.Fatal(err)

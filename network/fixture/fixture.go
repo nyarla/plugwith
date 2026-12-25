@@ -40,10 +40,10 @@ const (
 	WaveformName = "ramp-pair-v1"
 )
 
-// BuildGainCLAP compiles the default gain fixture from lib/clap/testdata into
-// dir and returns the .clap module path.
-func BuildGainCLAP(dir string) (string, error) {
-	return clapfixture.Build(dir, clapfixture.Spec{Name: "gain", Source: "gain"})
+// BuildGainCLAP compiles or reuses the default gain fixture from
+// lib/clap/testdata and returns the shared .clap module path.
+func BuildGainCLAP() (string, error) {
+	return clapfixture.Build(clapfixture.Spec{Name: "gain", Source: "gain"})
 }
 
 // InputSamples returns the fixed test input for all Blocks packets in

@@ -8,6 +8,7 @@ import (
 )
 
 func TestParameters(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if got := instance.ParameterCount(); got != 4 {
 		t.Fatalf("ParameterCount = %d, want 4", got)
@@ -100,6 +101,7 @@ func TestParameters(t *testing.T) {
 }
 
 func TestParameterValueAndSet(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if value, ok := instance.ParameterValue(0); !ok || value != 0.5 {
 		t.Errorf("ParameterValue(0) = %v, %v", value, ok)
@@ -153,6 +155,7 @@ func TestSetParameterValueIgnoresPluginResult(t *testing.T) {
 }
 
 func TestParameterChangesFromEditor(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if changes := instance.TakeParameterChanges(); changes != nil {
 		t.Fatalf("initial parameter changes = %+v", changes)
@@ -182,6 +185,7 @@ func TestParameterChangesFromEditor(t *testing.T) {
 }
 
 func TestPrograms(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	lists := instance.ProgramLists()
 	if len(lists) != 1 {
@@ -209,6 +213,7 @@ func TestPrograms(t *testing.T) {
 }
 
 func TestProgramChangeParameter(t *testing.T) {
+	t.Parallel()
 	module, err := Open(fixtureBundle(t, "gain-programchange"), Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -237,6 +242,7 @@ func TestProgramChangeParameter(t *testing.T) {
 }
 
 func TestLongUTF8Names(t *testing.T) {
+	t.Parallel()
 	module, err := Open(fixtureBundle(t, "gain-longname"), Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -280,6 +286,7 @@ func TestLongUTF8Names(t *testing.T) {
 }
 
 func TestParameterFlagHelpers(t *testing.T) {
+	t.Parallel()
 	parameter := Parameter{Flags: ParameterCanAutomate | ParameterReadOnly | ParameterWrapAround |
 		ParameterIsList | ParameterHidden | ParameterProgramChange | ParameterIsBypass}
 	if !parameter.CanAutomate() || !parameter.ReadOnly() || !parameter.WrapAround() ||
@@ -294,6 +301,7 @@ func TestParameterFlagHelpers(t *testing.T) {
 }
 
 func TestSetParameterValueRejectsNaN(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if instance.SetParameterValue(0, math.NaN()) {
 		t.Error("SetParameterValue accepted NaN")
@@ -310,6 +318,7 @@ func TestSetParameterValueRejectsNaN(t *testing.T) {
 }
 
 func TestRestartFlagValues(t *testing.T) {
+	t.Parallel()
 	// The values are kReloadComponent .. kParamIDMappingChanged from
 	// pluginterfaces/vst/ivsteditcontroller.h. A bit that drifts here would
 	// classify the wrong restart action.

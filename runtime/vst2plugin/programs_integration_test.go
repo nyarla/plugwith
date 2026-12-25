@@ -2,12 +2,11 @@ package vst2plugin_test
 
 import (
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"testing"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 	"github.com/nyarla/plugwith/lib/vst2"
 	"pipelined.dev/signal"
 )
@@ -23,22 +22,14 @@ func buildVST3ProgramFixtureForVST2Wrapper(t *testing.T) string {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cxx, err := exec.LookPath("g++")
-	if err != nil {
+	if _, err := vst3fixture.Compiler(); err != nil {
 		t.Skipf("C++ compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "programs.vst3")
-	cmd := exec.Command(cxx,
-		"-std=c++17", "-shared", "-fPIC",
-		"-DPW_VST3_FIXTURE_PROGRAM_CHANGE=1",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST3 fixture: %v\n%s", err, output)
+	path, err := vst3fixture.BuildVariant("gain-programchange")
+	if err != nil {
+		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
-	return out
+	return path
 }
 
 func TestVST2WrapperExposesVST3Programs(t *testing.T) {

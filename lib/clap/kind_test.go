@@ -3,6 +3,7 @@ package clap
 import "testing"
 
 func TestKindOf(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		features []string
 		want     Kind
@@ -25,6 +26,7 @@ func TestKindOf(t *testing.T) {
 }
 
 func TestKindString(t *testing.T) {
+	t.Parallel()
 	if KindInstrument.String() != "instrument" || !KindInstrument.IsInstrument() {
 		t.Fatal("KindInstrument helpers are inconsistent")
 	}

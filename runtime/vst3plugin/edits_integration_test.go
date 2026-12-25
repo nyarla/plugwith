@@ -1,11 +1,10 @@
 package vst3plugin_test
 
 import (
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"testing"
 
+	"github.com/nyarla/plugwith/internal/vst2fixture"
 	vst3 "github.com/nyarla/plugwith/lib/vst3"
 )
 
@@ -28,31 +27,18 @@ func TestVST3WrapperReturnsInnerAutomationAsParameterChanges(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
+	if _, err := vst2fixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	goTool, err := exec.LookPath("go")
+	inner, err := vst2fixture.Build(vst2fixture.Spec{
+		Name:   "edit_events",
+		Source: "runtime/vst3plugin/testdata/edit_events.c",
+	})
 	if err != nil {
-		t.Skipf("go tool not available: %v", err)
+		t.Fatalf("failed to build the edit-events VST2 fixture: %v", err)
 	}
 
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	inner := filepath.Join(dir, "edit_events.so")
-	build(t, cc, "-shared", "-fPIC", "-o", inner,
-		filepath.Join(root, "runtime", "vst3plugin", "testdata", "edit_events.c"))
-
-	wrapper := filepath.Join(dir, "plugwith-vst3.so")
-	buildCmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", wrapper,
-		filepath.Join(root, "cmd", "plugwith-vst3"))
-	buildCmd.Dir = root
-	if output, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
-	}
+	wrapper := buildVST3Wrapper(t)
 
 	t.Setenv("PLUGWITH_VST3_PLUGIN", inner)
 	t.Setenv("PLUGWITH_VST3_PLUGIN_ID", "")

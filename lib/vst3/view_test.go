@@ -3,6 +3,7 @@ package vst3
 import "testing"
 
 func TestEditorView(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if !instance.HasEditor() {
 		t.Fatal("HasEditor = false")
@@ -95,6 +96,7 @@ func TestEditorView(t *testing.T) {
 }
 
 func TestEditorViewClosed(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if err := instance.CreateView(); err != nil {
 		t.Fatal(err)
@@ -123,6 +125,7 @@ func TestEditorViewClosed(t *testing.T) {
 }
 
 func TestRunLoopNegativeFDIsIgnored(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if err := instance.CreateView(); err != nil {
 		t.Fatal(err)

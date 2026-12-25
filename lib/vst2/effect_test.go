@@ -6,6 +6,7 @@ import (
 )
 
 func TestEffectLayoutAvailable(t *testing.T) {
+	t.Parallel()
 	if !EffectAvailable() {
 		t.Fatal("Effect layout does not match the C shim")
 	}
@@ -23,6 +24,7 @@ func TestEffectLayoutAvailable(t *testing.T) {
 }
 
 func TestEffectHeaderAndLivePointer(t *testing.T) {
+	t.Parallel()
 	_, p := openFixture(t)
 	p.Start()
 
@@ -66,6 +68,7 @@ func TestEffectHeaderAndLivePointer(t *testing.T) {
 }
 
 func TestEffectRejectsBadMagic(t *testing.T) {
+	t.Parallel()
 	v, err := Open(fixture(t, testFixtures.badmagic))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -93,6 +96,7 @@ func TestEffectRejectsBadMagic(t *testing.T) {
 }
 
 func TestEffectAccessorsAfterClose(t *testing.T) {
+	t.Parallel()
 	var nilPlugin *Plugin
 	if nilPlugin.Effect() != nil {
 		t.Error("nil Plugin.Effect returned non-nil")
@@ -127,6 +131,7 @@ func TestEffectAccessorsAfterClose(t *testing.T) {
 }
 
 func TestPluginNegativeCountsAreClamped(t *testing.T) {
+	t.Parallel()
 	_, p := openFixture(t)
 	e := p.Effect()
 	if e == nil {

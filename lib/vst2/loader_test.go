@@ -12,6 +12,7 @@ import (
 )
 
 func TestOpenFixture(t *testing.T) {
+	t.Parallel()
 	path := fixture(t, testFixtures.plugin)
 	v, err := Open(path)
 	if err != nil {
@@ -34,6 +35,7 @@ func TestOpenFixture(t *testing.T) {
 }
 
 func TestOpenRelativePath(t *testing.T) {
+	t.Parallel()
 	path := fixture(t, testFixtures.plugin)
 	wd, err := os.Getwd()
 	if err != nil {
@@ -54,6 +56,7 @@ func TestOpenRelativePath(t *testing.T) {
 }
 
 func TestOpenMissingFile(t *testing.T) {
+	t.Parallel()
 	_, err := Open(filepath.Join(t.TempDir(), "missing"+FileExtension))
 	if err == nil {
 		t.Fatal("Open returned no error")
@@ -71,6 +74,7 @@ func TestOpenMissingFile(t *testing.T) {
 }
 
 func TestOpenDirectory(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	_, err := Open(dir)
 	if err == nil {
@@ -86,6 +90,7 @@ func TestOpenDirectory(t *testing.T) {
 }
 
 func TestOpenNotSharedLibrary(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "plain"+FileExtension)
 	if err := os.WriteFile(path, []byte("not a shared library"), 0o644); err != nil {
 		t.Fatal(err)
@@ -104,6 +109,7 @@ func TestOpenNotSharedLibrary(t *testing.T) {
 }
 
 func TestOpenMissingEntryPoint(t *testing.T) {
+	t.Parallel()
 	path := fixture(t, testFixtures.noentry)
 	_, err := Open(path)
 	if err == nil {
@@ -137,6 +143,7 @@ func TestOpenEntryPointReturnsNull(t *testing.T) {
 }
 
 func TestVSTCloseIsIdempotent(t *testing.T) {
+	t.Parallel()
 	v, err := Open(fixture(t, testFixtures.plugin))
 	if err != nil {
 		t.Fatal(err)
@@ -157,6 +164,7 @@ func TestVSTCloseIsIdempotent(t *testing.T) {
 }
 
 func TestVSTCloseRefusesWhilePluginIsOpen(t *testing.T) {
+	t.Parallel()
 	v, err := Open(fixture(t, testFixtures.plugin))
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +192,7 @@ func TestVSTCloseRefusesWhilePluginIsOpen(t *testing.T) {
 }
 
 func TestVSTPluginAndCloseConcurrently(t *testing.T) {
+	t.Parallel()
 	v, err := Open(fixture(t, testFixtures.plugin))
 	if err != nil {
 		t.Fatal(err)
@@ -234,6 +243,7 @@ func TestVSTPluginAndCloseConcurrently(t *testing.T) {
 }
 
 func TestScanPathsReturnsCopy(t *testing.T) {
+	t.Parallel()
 	first := ScanPaths()
 	if len(first) == 0 {
 		t.Fatal("ScanPaths returned no paths")
@@ -253,6 +263,7 @@ func TestScanPathsReturnsCopy(t *testing.T) {
 }
 
 func TestOpenWithKeepLoaded(t *testing.T) {
+	t.Parallel()
 	v, err := OpenWithOptions(fixture(t, testFixtures.plugin), OpenOptions{KeepLoaded: true})
 	if err != nil {
 		t.Fatalf("OpenWithOptions: %v", err)
@@ -276,6 +287,7 @@ func TestOpenWithKeepLoaded(t *testing.T) {
 }
 
 func TestOpenRepeatedFailuresKeepLoaderUsable(t *testing.T) {
+	t.Parallel()
 	plain := filepath.Join(t.TempDir(), "plain"+FileExtension)
 	if err := os.WriteFile(plain, []byte("not a shared library"), 0o644); err != nil {
 		t.Fatal(err)
@@ -319,6 +331,7 @@ func TestOpenRepeatedFailuresKeepLoaderUsable(t *testing.T) {
 }
 
 func TestOpenEmptyPathFails(t *testing.T) {
+	t.Parallel()
 	_, err := Open("")
 	if err == nil {
 		t.Fatal("Open(\"\") succeeded")

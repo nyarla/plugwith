@@ -7,6 +7,7 @@ import (
 )
 
 func TestPluginOpcodesMatchLocalLibrary(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		got  int32
@@ -57,6 +58,7 @@ func TestPluginOpcodesMatchLocalLibrary(t *testing.T) {
 }
 
 func TestHostOpcodesMatchLocalLibrary(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		got  int32

@@ -5,6 +5,7 @@ import (
 )
 
 func TestVersionNumberPacksEachComponent(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		version string
 		want    int32
@@ -27,6 +28,7 @@ func TestVersionNumberPacksEachComponent(t *testing.T) {
 }
 
 func TestVersionNumberZeroIsLeftToTheWrapper(t *testing.T) {
+	t.Parallel()
 	// 0 is a real numeric version; wrappers turn a zero vendor version into
 	// their own default instead of treating it as a hash collision.
 	if got := VersionNumber("0.0.0"); got != 0 {
@@ -38,6 +40,7 @@ func TestVersionNumberZeroIsLeftToTheWrapper(t *testing.T) {
 }
 
 func TestVersionNumberTreatsMissingComponentsAsZero(t *testing.T) {
+	t.Parallel()
 	if VersionNumber("1.2") != VersionNumber("1.2.0") {
 		t.Error("VersionNumber(1.2) and VersionNumber(1.2.0) differ")
 	}
@@ -47,6 +50,7 @@ func TestVersionNumberTreatsMissingComponentsAsZero(t *testing.T) {
 }
 
 func TestVersionNumberDoesNotCollide(t *testing.T) {
+	t.Parallel()
 	pairs := [][2]string{
 		{"1.2.13", "1.3.3"},
 		{"1.2.13", "1.2.130"},
@@ -63,6 +67,7 @@ func TestVersionNumberDoesNotCollide(t *testing.T) {
 }
 
 func TestVersionNumberFallsBackToStableHash(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"", "   ", "unknown", "1.2.3-beta", "1.2.3.4.5", "1.256.0", "2024.1.0", "128.0.0.0", "1..3", "1.2.3.", "+1.2.3", "99999999999999999999.1"} {
 		first := VersionNumber(version)
 		second := VersionNumber(version)
@@ -76,6 +81,7 @@ func TestVersionNumberFallsBackToStableHash(t *testing.T) {
 }
 
 func TestUniqueIDForIsStableAndNonZero(t *testing.T) {
+	t.Parallel()
 	if got := UniqueIDFor("id", "name"); got != UniqueIDFor("id", "name") {
 		t.Fatal("UniqueIDFor is not stable")
 	}
@@ -94,6 +100,7 @@ func TestUniqueIDForIsStableAndNonZero(t *testing.T) {
 }
 
 func TestApplyConfigUniqueIDIgnoresPathWhenPluginIDIsSet(t *testing.T) {
+	t.Parallel()
 	first := ApplyConfig(Description{Name: "Gain"}, Config{
 		Plugin:   "/a/Gain.clap",
 		PluginID: "jp.example.gain",
@@ -108,6 +115,7 @@ func TestApplyConfigUniqueIDIgnoresPathWhenPluginIDIsSet(t *testing.T) {
 }
 
 func TestApplyConfigUniqueIDIgnoresPathWhenNameIsKnown(t *testing.T) {
+	t.Parallel()
 	first := ApplyConfig(Description{Name: "Gain"}, Config{Plugin: "/a/Gain.so"})
 	second := ApplyConfig(Description{Name: "Gain"}, Config{Plugin: "/b/Gain.so"})
 	if first.UniqueID != second.UniqueID {
@@ -116,6 +124,7 @@ func TestApplyConfigUniqueIDIgnoresPathWhenNameIsKnown(t *testing.T) {
 }
 
 func TestApplyConfigDefaultsAndBounds(t *testing.T) {
+	t.Parallel()
 	got := ApplyConfig(Description{Inputs: -2, Outputs: -3}, Config{})
 	if got.Name != "plugwith" || got.Product != "plugwith" || got.Vendor != "nyarla" {
 		t.Errorf("defaults = %q/%q/%q, want plugwith/plugwith/nyarla", got.Name, got.Product, got.Vendor)
@@ -165,6 +174,7 @@ func TestGetenvReadsLibcEnvironment(t *testing.T) {
 }
 
 func TestFallbackUniqueIDUsesPathOnlyAsLastResort(t *testing.T) {
+	t.Parallel()
 	if FallbackUniqueID("id", "name", "/a/plugin.so") != FallbackUniqueID("id", "name", "/b/plugin.so") {
 		t.Error("FallbackUniqueID changed with the path although a stable ID was present")
 	}
@@ -177,6 +187,7 @@ func TestFallbackUniqueIDUsesPathOnlyAsLastResort(t *testing.T) {
 }
 
 func TestNormalizeHashAvoidsZero(t *testing.T) {
+	t.Parallel()
 	if got := normalizeHash(0); got == 0 {
 		t.Error("normalizeHash(0) = 0, want the FNV offset basis")
 	}

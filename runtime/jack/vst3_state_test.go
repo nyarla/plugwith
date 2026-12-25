@@ -2,13 +2,12 @@ package jack
 
 import (
 	"bytes"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 )
 
 // buildJACKVST3StateFixture builds a real VST3 plugin that stores separate
@@ -23,23 +22,14 @@ func buildJACKVST3StateFixture(t *testing.T) string {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixture is not available on %s", runtime.GOOS)
 	}
-	compiler := os.Getenv("CXX")
-	if compiler == "" {
-		compiler = "g++"
-	}
-	compiler, err := exec.LookPath(compiler)
-	if err != nil {
+	if _, err := vst3fixture.Compiler(); err != nil {
 		t.Skipf("C++ compiler is not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "gain.vst3")
-	cmd := exec.Command(compiler, "-std=c++17", "-shared", "-fPIC", "-O0",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST3 fixture: %v\n%s", err, output)
+	out, err := vst3fixture.BuildVariant("gain")
+	if err != nil {
+		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
-	return out
+	return copyFixtureForTest(t, out)
 }
 
 func openVST3StateFixture(t *testing.T) *vst3host.Instance {
@@ -89,6 +79,7 @@ func changeVST3State(t *testing.T, inst *vst3host.Instance) vst3host.State {
 }
 
 func TestVST3StatePartsRoundTrip(t *testing.T) {
+	t.Parallel()
 	inst := openVST3StateFixture(t)
 
 	before, err := inst.State()
@@ -161,6 +152,7 @@ func TestVST3StatePartsRoundTrip(t *testing.T) {
 }
 
 func TestVST3StatePartsRequireKnownHalf(t *testing.T) {
+	t.Parallel()
 	inst := openVST3StateFixture(t)
 
 	before, err := inst.State()
@@ -194,6 +186,7 @@ func TestVST3StatePartsRequireKnownHalf(t *testing.T) {
 }
 
 func TestVST3StatePartsApplySingleHalf(t *testing.T) {
+	t.Parallel()
 	inst := openVST3StateFixture(t)
 
 	before, err := inst.State()
@@ -241,6 +234,7 @@ func TestVST3StatePartsApplySingleHalf(t *testing.T) {
 }
 
 func TestVST3StatePartsRejectsClosedInstance(t *testing.T) {
+	t.Parallel()
 	inst := openVST3StateFixture(t)
 	if err := inst.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

@@ -2,7 +2,6 @@ package vst3plugin_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -10,6 +9,7 @@ import (
 	"testing"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 )
 
 type vst3ThreadEvent struct {
@@ -53,40 +53,12 @@ func buildTracedVST3Inner(t *testing.T) string {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cxx, err := exec.LookPath("g++")
-	if err != nil {
+	if _, err := vst3fixture.Compiler(); err != nil {
 		t.Skipf("C++ compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "inner.vst3")
-	cmd := exec.Command(cxx,
-		"-std=c++17", "-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		"-DPW_VST3_THREAD_TRACE=1",
-		"-o", out,
-		filepath.Join("..", "..", "format", "vst3", "testdata", "minimal.cpp"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the traced VST3 fixture: %v\n%s", err, output)
-	}
-	return out
-}
-
-func buildVST3WrapperForThreadTest(t *testing.T) string {
-	t.Helper()
-	goTool, err := exec.LookPath("go")
+	out, err := vst3fixture.BuildVariant("minimal-traced")
 	if err != nil {
-		t.Skipf("go tool not available: %v", err)
-	}
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(t.TempDir(), "plugwith-vst3.so")
-	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", out,
-		filepath.Join(root, "cmd", "plugwith-vst3"))
-	cmd.Dir = root
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
+		t.Fatalf("failed to build the traced VST3 fixture: %v", err)
 	}
 	return out
 }
@@ -102,7 +74,7 @@ func callVST3OnAnotherThread(t *testing.T, fn func() error) {
 
 func TestVST3WrapperKeepsVST3MainThread(t *testing.T) {
 	inner := buildTracedVST3Inner(t)
-	wrapper := buildVST3WrapperForThreadTest(t)
+	wrapper := buildVST3Wrapper(t)
 	trace := filepath.Join(t.TempDir(), "vst3-thread-trace")
 
 	t.Setenv("PLUGWITH_VST3_PLUGIN", inner)

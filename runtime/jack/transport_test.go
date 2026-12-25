@@ -11,6 +11,7 @@ import (
 )
 
 func TestJACKTransportTimeInfo(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		snapshot jackTransport
@@ -147,6 +148,7 @@ func TestJACKTransportTimeInfo(t *testing.T) {
 }
 
 func TestJACKTransportContexts(t *testing.T) {
+	t.Parallel()
 	info := jackTransport{
 		State:        jackTransportRoll,
 		Valid:        jackPositionBBT,
@@ -184,6 +186,7 @@ func TestJACKTransportContexts(t *testing.T) {
 }
 
 func TestJACKTransportTimeInfoFunc(t *testing.T) {
+	t.Parallel()
 	runtime := &vst2Runtime{}
 	if got := runtime.timeInfoFunc(0); got != nil {
 		t.Fatalf("timeInfoFunc without transport = %+v, want nil", got)
@@ -196,6 +199,7 @@ func TestJACKTransportTimeInfoFunc(t *testing.T) {
 }
 
 func TestLatencyTailStrings(t *testing.T) {
+	t.Parallel()
 	zero := uint32(0)
 	finite := uint32(321)
 	infinite := ^uint32(0)
@@ -224,6 +228,7 @@ func TestLatencyTailStrings(t *testing.T) {
 }
 
 func TestJACKTransportTimeInfoFuncConcurrent(t *testing.T) {
+	t.Parallel()
 	runtime := &vst2Runtime{}
 	info := vst2.TimeInfo{SamplePos: 1}
 	runtime.timeInfo.Store(&info)
@@ -246,6 +251,7 @@ func TestJACKTransportTimeInfoFuncConcurrent(t *testing.T) {
 }
 
 func TestLatencyToPublish(t *testing.T) {
+	t.Parallel()
 	zero := uint32(0)
 	finite := uint32(64)
 	infinite := ^uint32(0)

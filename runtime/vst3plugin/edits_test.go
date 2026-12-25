@@ -31,6 +31,7 @@ func drainEdits(t *testing.T, pop func() (editEvent, bool)) []editEvent {
 }
 
 func TestEditQueueEmpty(t *testing.T) {
+	t.Parallel()
 	var queue editQueue
 	if event, ok := queue.pop(); ok || event != (editEvent{}) {
 		t.Fatalf("pop on an empty queue = %+v, %v; want zero, false", event, ok)
@@ -41,6 +42,7 @@ func TestEditQueueEmpty(t *testing.T) {
 }
 
 func TestEditQueueFIFOAcrossWrapAround(t *testing.T) {
+	t.Parallel()
 	var queue editQueue
 	for index := 0; index < maxPendingEditEvents; index++ {
 		if accepted, firstDrop := queue.push(editEvent{kind: editAutomate, param: int32(index)}); !accepted || firstDrop {
@@ -77,6 +79,7 @@ func TestEditQueueFIFOAcrossWrapAround(t *testing.T) {
 }
 
 func TestEditQueueFIFOWithPartiallyWrappedRing(t *testing.T) {
+	t.Parallel()
 	var queue editQueue
 	const (
 		initial = 4000
@@ -116,6 +119,7 @@ func TestEditQueueFIFOWithPartiallyWrappedRing(t *testing.T) {
 }
 
 func TestEditQueueRejectsNewEventsWhenFull(t *testing.T) {
+	t.Parallel()
 	var queue editQueue
 	for index := 0; index < maxPendingEditEvents-1; index++ {
 		if accepted, _ := queue.push(editEvent{kind: editAutomate, param: int32(index), value: float32(index)}); !accepted {
@@ -161,6 +165,7 @@ func TestEditQueueRejectsNewEventsWhenFull(t *testing.T) {
 }
 
 func TestEditQueueWithZeroCapacityDropsWithoutPanicking(t *testing.T) {
+	t.Parallel()
 	// maxPendingEditEvents is a constant, so a zero-length ring can only be
 	// constructed directly. push must reject instead of dividing by zero.
 	queue := editQueue{events: make([]editEvent, 0)}
@@ -176,6 +181,7 @@ func TestEditQueueWithZeroCapacityDropsWithoutPanicking(t *testing.T) {
 }
 
 func TestEditQueueReset(t *testing.T) {
+	t.Parallel()
 	var queue editQueue
 	queue.push(editEvent{kind: editBeginEdit, param: 1})
 	queue.push(editEvent{kind: editEndEdit, param: 1})
@@ -203,6 +209,7 @@ func TestEditQueueReset(t *testing.T) {
 }
 
 func TestEditQueueConcurrentProducersAndConsumer(t *testing.T) {
+	t.Parallel()
 	var queue editQueue
 	const (
 		producers   = 8
@@ -281,6 +288,7 @@ func TestEditQueueConcurrentProducersAndConsumer(t *testing.T) {
 }
 
 func TestBridgeRoutesAutomationAndControlToSeparateQueues(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newEditTestBridge(t)
 	callbacks := bridge.callbacks()
 
@@ -323,6 +331,7 @@ func TestBridgeRoutesAutomationAndControlToSeparateQueues(t *testing.T) {
 }
 
 func TestBridgeConsumersCannotStealEachOthersEvents(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newEditTestBridge(t)
 	callbacks := bridge.callbacks()
 
@@ -368,6 +377,7 @@ func TestBridgeConsumersCannotStealEachOthersEvents(t *testing.T) {
 }
 
 func TestBridgeKeepsBeginAndEndEditAcrossManyProcessDrains(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newEditTestBridge(t)
 	callbacks := bridge.callbacks()
 
@@ -398,6 +408,7 @@ func TestBridgeKeepsBeginAndEndEditAcrossManyProcessDrains(t *testing.T) {
 }
 
 func TestBridgeOverflowLogsOncePerQueue(t *testing.T) {
+	t.Parallel()
 	bridge, logs := newEditTestBridge(t)
 	callbacks := bridge.callbacks()
 
@@ -446,6 +457,7 @@ func TestBridgeOverflowLogsOncePerQueue(t *testing.T) {
 }
 
 func TestBridgeCloseClearsEditQueues(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newEditTestBridge(t)
 	host := newStateTestHosted(1)
 	bridge.host = host
@@ -472,6 +484,7 @@ func TestBridgeCloseClearsEditQueues(t *testing.T) {
 }
 
 func TestBridgeSetStateClearsPendingEdits(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, newStateTestHosted(1))
 	callbacks := bridge.callbacks()
 	callbacks.Automate(0, 0.5)
@@ -490,6 +503,7 @@ func TestBridgeSetStateClearsPendingEdits(t *testing.T) {
 }
 
 func TestBridgeRejectedSetStateKeepsPendingEdits(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, newStateTestHosted(1))
 	callbacks := bridge.callbacks()
 	callbacks.Automate(0, 0.5)
@@ -509,6 +523,7 @@ func TestBridgeRejectedSetStateKeepsPendingEdits(t *testing.T) {
 }
 
 func TestBridgeFailedInnerChunkKeepsPendingEdits(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(1)
 	host.chunkErr = errors.New("inner chunk rejected")
 	bridge, logs := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
@@ -533,6 +548,7 @@ func TestBridgeFailedInnerChunkKeepsPendingEdits(t *testing.T) {
 }
 
 func TestBridgeAutomationUsesStableParameterIDs(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(3)
 	bridge, _ := newStateTestBridge(t, config{}, host)
 	callbacks := bridge.callbacks()
@@ -561,6 +577,7 @@ func TestBridgeAutomationUsesStableParameterIDs(t *testing.T) {
 }
 
 func TestBridgeAutomationUsesIndexWithoutHost(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newEditTestBridge(t)
 	callbacks := bridge.callbacks()
 	callbacks.Automate(0, 0.2)
@@ -575,6 +592,7 @@ func TestBridgeAutomationUsesIndexWithoutHost(t *testing.T) {
 }
 
 func TestBridgeCallbackWiringMatchesHostedCallbacks(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newEditTestBridge(t)
 	var callbacks pluginhost.Callbacks = bridge.callbacks()
 	if callbacks.Automate == nil || callbacks.BeginEdit == nil || callbacks.EndEdit == nil ||
@@ -584,6 +602,7 @@ func TestBridgeCallbackWiringMatchesHostedCallbacks(t *testing.T) {
 }
 
 func TestBridgeServiceIdleWithoutControllerIsSafe(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newEditTestBridge(t)
 	// No outer controller was created, so the C++ registry lookup is empty.
 	bridge.ServiceIdle()
@@ -593,6 +612,7 @@ func TestBridgeServiceIdleWithoutControllerIsSafe(t *testing.T) {
 }
 
 func TestTakeEventCoresReadTheirOwnQueue(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newEditTestBridge(t)
 	bridge.queueAutomationEdit(7, 0.25)
 	bridge.queueControlEdit(editBeginEdit, 7, 0.5)
@@ -615,6 +635,7 @@ func TestTakeEventCoresReadTheirOwnQueue(t *testing.T) {
 }
 
 func TestTakeEventCoreOrderIsFIFO(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newEditTestBridge(t)
 	for index := 0; index < 8; index++ {
 		bridge.queueAutomationEdit(int32(index), float32(index)/8)

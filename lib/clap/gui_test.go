@@ -7,6 +7,7 @@ import (
 )
 
 func TestGUIEmbedded(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if !inst.HasGUI() || !inst.HasEditor() {
 		t.Fatal("fixture does not expose clap.gui")
@@ -96,6 +97,7 @@ func TestGUIEmbedded(t *testing.T) {
 }
 
 func TestGUIFloating(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-guifloat", OpenOptions{})
 	api, floating, ok := inst.GUIPreferredAPI()
 	if !ok || api != GUIApiX11 || !floating {
@@ -130,6 +132,7 @@ func TestGUIFloating(t *testing.T) {
 }
 
 func TestGUIShowFailure(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-guifail", OpenOptions{})
 	if err := inst.CreateGUI(GUIApiX11, false); err != nil {
 		t.Fatal(err)
@@ -141,6 +144,7 @@ func TestGUIShowFailure(t *testing.T) {
 }
 
 func TestGUINoExtension(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-nogui", OpenOptions{})
 	if inst.HasGUI() || inst.HasEditor() {
 		t.Fatal("HasGUI/HasEditor = true")
@@ -166,6 +170,7 @@ func TestGUINoExtension(t *testing.T) {
 }
 
 func TestGUIErrors(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if err := inst.ShowGUI(); err == nil {
 		t.Fatal("ShowGUI before create succeeded")
@@ -227,6 +232,7 @@ func TestGUIErrors(t *testing.T) {
 }
 
 func TestGUICloseDestroys(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if err := inst.CreateGUI(GUIApiX11, false); err != nil {
 		t.Fatal(err)
@@ -240,6 +246,7 @@ func TestGUICloseDestroys(t *testing.T) {
 }
 
 func TestGUIClosedRequests(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		fixture      string
 		wasDestroyed bool

@@ -9,6 +9,7 @@ import (
 )
 
 func TestStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "floatonly"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -46,6 +47,7 @@ func TestStateRoundTrip(t *testing.T) {
 }
 
 func TestStateComponentOnlyForPluginWithoutController(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "nocontroller"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -68,6 +70,7 @@ func TestStateComponentOnlyForPluginWithoutController(t *testing.T) {
 }
 
 func TestSetStateRejectsMalformedComponent(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "floatonly"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -88,6 +91,7 @@ func TestSetStateRejectsMalformedComponent(t *testing.T) {
 }
 
 func TestStateAfterClose(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "floatonly"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -104,6 +108,7 @@ func TestStateAfterClose(t *testing.T) {
 }
 
 func TestOutputParameterChanges(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "floatonly"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -136,6 +141,7 @@ func TestOutputParameterChanges(t *testing.T) {
 }
 
 func TestProcessContextRoundTripAndClear(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "floatonly"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -172,6 +178,7 @@ func TestProcessContextRoundTripAndClear(t *testing.T) {
 }
 
 func TestSetStateFailureClearsPendingParameters(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name  string
 		state State
@@ -214,6 +221,7 @@ func TestSetStateFailureClearsPendingParameters(t *testing.T) {
 }
 
 func TestSetStateEmptyIsNoOp(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "floatonly"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

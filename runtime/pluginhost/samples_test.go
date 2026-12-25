@@ -3,6 +3,7 @@ package pluginhost
 import "testing"
 
 func TestSamplesToInt(t *testing.T) {
+	t.Parallel()
 	for _, value := range []uint32{0, 1, 42, 1 << 30} {
 		if got := samplesToInt(value); got != int(value) {
 			t.Errorf("samplesToInt(%d) = %d, want %d", value, got, value)
@@ -21,6 +22,7 @@ func TestSamplesToInt(t *testing.T) {
 }
 
 func TestOptionalLatencyAndTail(t *testing.T) {
+	t.Parallel()
 	if _, ok := optionalLatency(nil); ok {
 		t.Error("optionalLatency(nil) reported ok")
 	}

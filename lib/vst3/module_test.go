@@ -9,6 +9,7 @@ import (
 )
 
 func TestOpenModule(t *testing.T) {
+	t.Parallel()
 	bundle := fixtureBundle(t, "gain")
 	module, err := Open(bundle, Options{})
 	if err != nil {
@@ -79,6 +80,7 @@ func TestOpenModule(t *testing.T) {
 }
 
 func TestOpenModuleFile(t *testing.T) {
+	t.Parallel()
 	modulePath := fixtureModule(t, "gain")
 	module, err := Open(modulePath, Options{})
 	if err != nil {
@@ -97,6 +99,7 @@ func TestOpenModuleFile(t *testing.T) {
 }
 
 func TestProbe(t *testing.T) {
+	t.Parallel()
 	bundle := fixtureBundle(t, "gain")
 	infos, err := Probe(bundle, Options{})
 	if err != nil {
@@ -190,6 +193,7 @@ func TestProbe(t *testing.T) {
 }
 
 func TestProbeMultipleClasses(t *testing.T) {
+	t.Parallel()
 	modulePath := fixtureModule(t, "gain-multi")
 	infos, err := Probe(modulePath, Options{})
 	if err != nil {
@@ -233,6 +237,7 @@ func TestProbeMultipleClasses(t *testing.T) {
 }
 
 func TestModuleClose(t *testing.T) {
+	t.Parallel()
 	bundle := fixtureBundle(t, "gain")
 	module, err := Open(bundle, Options{})
 	if err != nil {
@@ -256,6 +261,7 @@ func TestModuleClose(t *testing.T) {
 }
 
 func TestModuleCloseWithLiveInstance(t *testing.T) {
+	t.Parallel()
 	bundle := fixtureBundle(t, "gain")
 	module, err := Open(bundle, Options{})
 	if err != nil {
@@ -283,6 +289,7 @@ func TestModuleCloseWithLiveInstance(t *testing.T) {
 }
 
 func TestOpenErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		path string
@@ -307,6 +314,7 @@ func TestOpenErrors(t *testing.T) {
 }
 
 func TestBadFactoryAndEntry(t *testing.T) {
+	t.Parallel()
 	if _, err := Open(fixtureModule(t, "badfactory"), Options{}); err == nil ||
 		!strings.Contains(err.Error(), "nullptr") {
 		t.Errorf("badfactory error = %v", err)
@@ -318,6 +326,7 @@ func TestBadFactoryAndEntry(t *testing.T) {
 }
 
 func TestProbeErrors(t *testing.T) {
+	t.Parallel()
 	if _, err := Probe(fixtureModule(t, "noentry"), Options{}); !errors.Is(err, ErrNotVST3) {
 		t.Errorf("Probe(noentry) = %v, want ErrNotVST3", err)
 	}
@@ -327,6 +336,7 @@ func TestProbeErrors(t *testing.T) {
 }
 
 func TestModuleNil(t *testing.T) {
+	t.Parallel()
 	var module *Module
 	if module.Path() != "" || module.ModulePath() != "" {
 		t.Error("nil Module path accessors are not empty")
@@ -349,6 +359,7 @@ func TestModuleNil(t *testing.T) {
 }
 
 func TestProbeSkipsFailingClass(t *testing.T) {
+	t.Parallel()
 	modulePath := fixtureModule(t, "gain-multi-fail")
 	infos, err := Probe(modulePath, Options{})
 	if err != nil {
@@ -368,6 +379,7 @@ func TestProbeSkipsFailingClass(t *testing.T) {
 }
 
 func TestKeepModuleLoaded(t *testing.T) {
+	t.Parallel()
 	modulePath := fixtureModule(t, "gain")
 	module, err := Open(modulePath, Options{KeepModuleLoaded: true})
 	if err != nil {
@@ -397,6 +409,7 @@ func TestKeepModuleLoaded(t *testing.T) {
 }
 
 func TestNoAudioClassModule(t *testing.T) {
+	t.Parallel()
 	modulePath := fixtureModule(t, "controlleronly")
 	module, err := Open(modulePath, Options{})
 	if err != nil {
@@ -418,6 +431,7 @@ func TestNoAudioClassModule(t *testing.T) {
 }
 
 func TestOpenNormalizesRelativeModulePath(t *testing.T) {
+	t.Parallel()
 	bundle := fixtureBundle(t, "gain")
 	cwd, err := os.Getwd()
 	if err != nil {

@@ -2,7 +2,6 @@ package vst2plugin_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -10,6 +9,8 @@ import (
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/internal/vst2fixture"
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 	"github.com/nyarla/plugwith/internal/wrapperconfig"
 	"github.com/nyarla/plugwith/internal/wrapperstate"
 	"github.com/nyarla/plugwith/lib/vst2"
@@ -24,21 +25,14 @@ func buildVST3InnerForVST2Wrapper(t *testing.T) string {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cxx, err := exec.LookPath("g++")
-	if err != nil {
+	if _, err := vst3fixture.Compiler(); err != nil {
 		t.Skipf("C++ compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "inner.vst3")
-	cmd := exec.Command(cxx,
-		"-std=c++17", "-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "lib", "vst3", "testdata", "gain.cpp"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST3 fixture: %v\n%s", err, output)
+	path, err := vst3fixture.BuildVariant("gain")
+	if err != nil {
+		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
-	return out
+	return path
 }
 
 func clearVST2WrapperEnvironment(t *testing.T) {
@@ -200,20 +194,17 @@ func buildTimeInfoVST2Fixture(t *testing.T) string {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
+	if _, err := vst2fixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "time_info.so")
-	cmd := exec.Command(cc,
-		"-shared", "-fPIC",
-		"-o", out,
-		filepath.Join("testdata", "time_info.c"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the time-info VST2 fixture: %v\n%s", err, output)
+	path, err := vst2fixture.Build(vst2fixture.Spec{
+		Name:   "time_info",
+		Source: filepath.Join("runtime", "vst2plugin", "testdata", "time_info.c"),
+	})
+	if err != nil {
+		t.Fatalf("failed to build the time-info VST2 fixture: %v", err)
 	}
-	return out
+	return path
 }
 
 func processVST2Block(t *testing.T, plugin *vst2.Plugin) [][]float32 {

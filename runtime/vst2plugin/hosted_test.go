@@ -3,10 +3,12 @@ package vst2plugin
 import (
 	"io"
 	"log"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/nyarla/plugwith/internal/clapfixture"
+	"github.com/nyarla/plugwith/internal/vst2fixture"
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 )
 
 func testOuter(t *testing.T) *Plugin {
@@ -18,7 +20,7 @@ func testOuter(t *testing.T) *Plugin {
 	}
 }
 
-func buildNative(t *testing.T, compiler string, args ...string) string {
+func requireFixtureCompiler(t *testing.T, kind string) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping native plugin build in short mode")
@@ -26,41 +28,58 @@ func buildNative(t *testing.T, compiler string, args ...string) string {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixture is not available on %s", runtime.GOOS)
 	}
-	path, err := exec.LookPath(compiler)
+	var err error
+	switch kind {
+	case "C++":
+		_, err = vst3fixture.Compiler()
+	default:
+		_, err = clapfixture.Compiler()
+	}
 	if err != nil {
-		t.Skipf("%s not available: %v", compiler, err)
+		t.Skipf("%s compiler not available: %v", kind, err)
 	}
-	out := filepath.Join(t.TempDir(), "fixture.so")
-	cmdArgs := append([]string{"-shared", "-fPIC"}, args...)
-	cmdArgs = append(cmdArgs, "-o", out)
-	cmd := exec.Command(path, cmdArgs...)
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build fixture: %v\n%s", err, b)
-	}
-	return out
 }
 
 func buildVST2Fixture(t *testing.T) string {
-	return buildNative(t, "cc",
-		filepath.Join("..", "..", "format", "vst2", "testdata", "gain.c"))
+	t.Helper()
+	requireFixtureCompiler(t, "C")
+	path, err := vst2fixture.Gain()
+	if err != nil {
+		t.Fatalf("failed to build the VST2 fixture: %v", err)
+	}
+	return path
 }
 
 func buildCLAPFixture(t *testing.T) string {
-	return buildNative(t, "cc",
-		"-I", filepath.Join("..", "..", "lib", "clap", "include"),
-		"-DPWCLAP_NO_STATE=1", "-DPWCLAP_NO_GUI=1", "-DPWCLAP_NO_TIMER=1",
-		filepath.Join("..", "..", "lib", "clap", "testdata", "gain.c"),
-		"-lm")
+	t.Helper()
+	requireFixtureCompiler(t, "C")
+	path, err := clapfixture.Build(clapfixture.Spec{
+		Name:   "gain-nostate-nogui-notimer",
+		Source: "gain",
+		Flags: []string{
+			"-DPWCLAP_NO_STATE=1",
+			"-DPWCLAP_NO_GUI=1",
+			"-DPWCLAP_NO_TIMER=1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to build the CLAP fixture: %v", err)
+	}
+	return path
 }
 
 func buildVST3Fixture(t *testing.T) string {
-	return buildNative(t, "g++",
-		"-std=c++17",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		filepath.Join("..", "..", "format", "vst3", "testdata", "minimal.cpp"))
+	t.Helper()
+	requireFixtureCompiler(t, "C++")
+	path, err := vst3fixture.BuildVariant("minimal")
+	if err != nil {
+		t.Fatalf("failed to build the VST3 fixture: %v", err)
+	}
+	return path
 }
 
 func TestVST2HostedProcess(t *testing.T) {
+	t.Parallel()
 	path := buildVST2Fixture(t)
 	host, err := openVST2Hosted(path, openOptions{sampleRate: 48000, blockSize: 64}, testOuter(t))
 	if err != nil {
@@ -120,6 +139,7 @@ func TestVST2HostedProcess(t *testing.T) {
 }
 
 func TestVST3HostedProcess(t *testing.T) {
+	t.Parallel()
 	path := buildVST3Fixture(t)
 	host, err := openVST3Hosted(path, "", testOuter(t))
 	if err != nil {
@@ -181,6 +201,7 @@ func TestVST3HostedProcess(t *testing.T) {
 }
 
 func TestCLAPHostedProcessAndParameters(t *testing.T) {
+	t.Parallel()
 	path := buildCLAPFixture(t)
 	host, err := openCLAPHosted(path, "", testOuter(t))
 	if err != nil {

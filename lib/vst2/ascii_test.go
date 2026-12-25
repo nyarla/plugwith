@@ -9,6 +9,7 @@ import (
 )
 
 func TestCopyASCII(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		size int
 		in   string
@@ -29,6 +30,7 @@ func TestCopyASCII(t *testing.T) {
 }
 
 func TestASCIIString(t *testing.T) {
+	t.Parallel()
 	var a8 ascii8
 	copy(a8[:], "Mode\x00xxx")
 	if got := a8.String(); got != "Mode" {
@@ -52,6 +54,7 @@ func TestASCIIString(t *testing.T) {
 }
 
 func TestCString(t *testing.T) {
+	t.Parallel()
 	buf := append([]byte("sendVstMidiEvent"), 0, 'x')
 	if got := cString(&buf[0]); got != "sendVstMidiEvent" {
 		t.Errorf("cString = %q", got)
@@ -74,6 +77,7 @@ func bytesOf(b byte, n int) []byte {
 }
 
 func TestASCIIBuffersAreFixedSize(t *testing.T) {
+	t.Parallel()
 	if got := unsafe.Sizeof(ascii8{}); got != 8 {
 		t.Errorf("ascii8 size = %d", got)
 	}

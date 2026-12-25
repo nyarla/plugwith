@@ -10,6 +10,7 @@ import (
 )
 
 func TestCoreEventsConvertsMIDI(t *testing.T) {
+	t.Parallel()
 	events := coreEvents([]MIDIEvent{
 		{Frame: 10, Data: []byte{0x90, 60, 100}},
 		{},
@@ -40,6 +41,7 @@ func TestCoreEventsConvertsMIDI(t *testing.T) {
 }
 
 func TestCoreEventsCopyData(t *testing.T) {
+	t.Parallel()
 	midi := []byte{0x90, 60, 100}
 	sysex := []byte{0xF0, 0x7D, 0xF7}
 	events := coreEvents([]MIDIEvent{
@@ -57,6 +59,7 @@ func TestCoreEventsCopyData(t *testing.T) {
 }
 
 func TestMIDIEventsFromCore(t *testing.T) {
+	t.Parallel()
 	sysex := []byte{0xF0, 0x7D, 0x01, 0xF7}
 	events := []core.Event{
 		{Type: core.EventMIDI, Time: 10, Data: []byte{0x90, 60, 100, 1}},
@@ -104,6 +107,7 @@ func TestMIDIEventsFromCore(t *testing.T) {
 }
 
 func TestMIDIEventsFromCoreCopiesData(t *testing.T) {
+	t.Parallel()
 	data := []byte{0xF0, 1, 2, 0xF7}
 	events := midiEventsFromCore([]core.Event{{Type: core.EventMIDISysEx, Data: data}})
 	data[1] = 9
@@ -113,6 +117,7 @@ func TestMIDIEventsFromCoreCopiesData(t *testing.T) {
 }
 
 func TestMIDIEventsFromCoreEmpty(t *testing.T) {
+	t.Parallel()
 	if events := midiEventsFromCore(nil); events != nil {
 		t.Errorf("nil = %+v", events)
 	}
@@ -122,6 +127,7 @@ func TestMIDIEventsFromCoreEmpty(t *testing.T) {
 }
 
 func TestMIDIMessageLength(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		status byte
 		want   int
@@ -140,6 +146,7 @@ func TestMIDIMessageLength(t *testing.T) {
 }
 
 func TestChooseNoteInputModeUsesThePortThatAcceptsTheDialect(t *testing.T) {
+	t.Parallel()
 	inputs := []NotePort{
 		{SupportedDialects: NoteDialectCLAP},
 		{SupportedDialects: NoteDialectMIDI},

@@ -20,11 +20,17 @@ import (
 	"github.com/nyarla/plugwith/network/transport"
 )
 
+const loopbackTestDuration = 100 * time.Millisecond
+
 var (
 	harnessOnce sync.Once
 	harnessBins loopback.Binaries
 	harnessErr  error
 	harnessDir  string
+
+	nativeGainOnce sync.Once
+	nativeGainPath string
+	nativeGainErr  error
 )
 
 func TestMain(m *testing.M) {
@@ -63,11 +69,13 @@ func nativeGainFixture(t *testing.T) string {
 	if _, err := clapfixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	path, err := fixture.BuildGainCLAP(t.TempDir())
-	if err != nil {
-		t.Fatalf("BuildGainCLAP: %v", err)
+	nativeGainOnce.Do(func() {
+		nativeGainPath, nativeGainErr = fixture.BuildGainCLAP()
+	})
+	if nativeGainErr != nil {
+		t.Fatalf("BuildGainCLAP: %v", nativeGainErr)
 	}
-	return path
+	return nativeGainPath
 }
 
 func writePluginHostWrapper(t *testing.T, pluginHost, pidFile string) string {
@@ -92,7 +100,7 @@ func readPositivePID(path string) int {
 	return pid
 }
 
-func ctlArgs(url, pluginPath string, ctlPort uint16, outputPath string) []string {
+func ctlArgs(url, pluginPath string, ctlPort uint16, outputPath string, duration time.Duration) []string {
 	port := strconv.Itoa(int(ctlPort))
 	return []string{
 		"-daemon-url", url,
@@ -102,7 +110,7 @@ func ctlArgs(url, pluginPath string, ctlPort uint16, outputPath string) []string
 		"-udp-port-max", port,
 		"-plugin", pluginPath,
 		"-target-node-id", "agent-poc",
-		"-duration", "500ms",
+		"-duration", duration.String(),
 		"-output", outputPath,
 	}
 }
@@ -129,7 +137,7 @@ attemptLoop:
 				waitErr := proc.Wait(time.Second)
 				lastStderr = proc.Stderr()
 				if strings.Contains(lastStderr, "node_unavailable") && time.Now().Before(deadline) {
-					time.Sleep(20 * time.Millisecond)
+					time.Sleep(5 * time.Millisecond)
 					continue attemptLoop
 				}
 				t.Fatalf("control client attempt %d exited before starting plugin host: %v (stderr: %s)",
@@ -140,7 +148,7 @@ attemptLoop:
 				proc.Cleanup()
 				t.Fatalf("timed out waiting for plugin host PID file; last control client stderr: %s", lastStderr)
 			}
-			time.Sleep(5 * time.Millisecond)
+			time.Sleep(2 * time.Millisecond)
 		}
 	}
 }
@@ -201,7 +209,7 @@ func TestPoCLoopbackAudioRoundTripAndCleanup(t *testing.T) {
 		t.Fatalf("agent control socket not open: %v (agent stderr: %s)", err, agentProc.Stderr())
 	}
 
-	args := ctlArgs(daemonURL, pluginPath, ctlPort, outputPath)
+	args := ctlArgs(daemonURL, pluginPath, ctlPort, outputPath, loopbackTestDuration)
 	ctlProc, pluginHostPID := startCtlAndPluginHost(t, bins, args, runDir, pluginHostPIDFile, outputPath)
 	if err := loopback.WaitProcessChild(agentProc.PID(), pluginHostPID, 1, 3*time.Second); err != nil {
 		t.Fatalf("plugin host is not the sole child of agent: %v", err)
