@@ -10,6 +10,7 @@ import (
 // future migration can import this package from format/vst3, runtime/jack and
 // runtime/pluginhost without creating a cycle or pulling in project packages.
 func TestNoProjectImports(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping go list in short mode")
 	}

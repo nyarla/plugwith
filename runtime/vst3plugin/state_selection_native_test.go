@@ -47,6 +47,7 @@ func copyPluginFile(t *testing.T, src, dst string) {
 // TestBridgeSetStateKeepsTheLoadedVST3Plugin uses the real VST3 loader. A
 // state chunk naming another copy of the plugin must not cause a reload.
 func TestBridgeSetStateKeepsTheLoadedVST3Plugin(t *testing.T) {
+	t.Parallel()
 	source := buildVST3StateFixture(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, filepath.Base(source))

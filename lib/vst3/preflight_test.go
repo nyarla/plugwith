@@ -9,6 +9,7 @@ import (
 )
 
 func TestModulePathFile(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "gain")
 	got, err := ModulePath(module)
 	if err != nil {
@@ -23,6 +24,7 @@ func TestModulePathFile(t *testing.T) {
 }
 
 func TestModulePathBundle(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "gain")
 	bundle := fixtureBundle(t, "gain")
 	got, err := ModulePath(bundle)
@@ -43,6 +45,7 @@ func TestModulePathBundle(t *testing.T) {
 }
 
 func TestModulePathErrors(t *testing.T) {
+	t.Parallel()
 	if _, err := ModulePath(""); err == nil {
 		t.Error("ModulePath(\"\") returned no error")
 	}
@@ -56,6 +59,7 @@ func TestModulePathErrors(t *testing.T) {
 }
 
 func TestLooksLikeVST3(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "gain")
 	bundle := fixtureBundle(t, "gain")
 	noentry := fixtureModule(t, "noentry")
@@ -87,6 +91,7 @@ func TestLooksLikeVST3(t *testing.T) {
 }
 
 func TestPreflight(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "gain")
 	bundle := fixtureBundle(t, "gain")
 	for _, path := range []string{module, bundle} {
@@ -97,6 +102,7 @@ func TestPreflight(t *testing.T) {
 }
 
 func TestPreflightRejects(t *testing.T) {
+	t.Parallel()
 	noentry := fixtureModule(t, "noentry")
 	text := filepath.Join(t.TempDir(), "notes.txt")
 	if err := os.WriteFile(text, []byte("not a module"), 0o644); err != nil {
@@ -129,6 +135,7 @@ func TestPreflightRejects(t *testing.T) {
 }
 
 func TestBadFactoryPassesPreflight(t *testing.T) {
+	t.Parallel()
 	// The entry symbol exists, so preflight must let the module through and
 	// leave the failure to the dynamic loader path.
 	if err := Preflight(fixtureModule(t, "badfactory")); err != nil {
@@ -137,6 +144,7 @@ func TestBadFactoryPassesPreflight(t *testing.T) {
 }
 
 func TestMachineName(t *testing.T) {
+	t.Parallel()
 	name := machineName()
 	if name == "" {
 		t.Fatal("machineName returned an empty string")
@@ -147,6 +155,7 @@ func TestMachineName(t *testing.T) {
 }
 
 func TestModulePathGlobCharacters(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "gain")
 	bundle := filepath.Join(t.TempDir(), "Gain[1].vst3")
 	dir := filepath.Join(bundle, "Contents", machineName()+"-linux")
@@ -172,6 +181,7 @@ func TestModulePathGlobCharacters(t *testing.T) {
 }
 
 func TestModulePathPrefersMachineDirectory(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "gain")
 	bundle := filepath.Join(t.TempDir(), "Gain.vst3")
 	data, err := os.ReadFile(module)
@@ -198,6 +208,7 @@ func TestModulePathPrefersMachineDirectory(t *testing.T) {
 }
 
 func TestModulePathRejectsOtherArchitecture(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "gain")
 	bundle := filepath.Join(t.TempDir(), "OtherArch.vst3")
 	dir := filepath.Join(bundle, "Contents", "other-linux")
@@ -217,6 +228,7 @@ func TestModulePathRejectsOtherArchitecture(t *testing.T) {
 }
 
 func TestModulePathRejectsAmbiguousModules(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "gain")
 	bundle := filepath.Join(t.TempDir(), "Ambiguous.vst3")
 	dir := filepath.Join(bundle, "Contents", machineName()+"-linux")

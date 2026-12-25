@@ -360,6 +360,7 @@ func TestHostedCLAPStateLatencyTailTransportAndAutomation(t *testing.T) {
 }
 
 func TestNullHostedNewCapabilities(t *testing.T) {
+	t.Parallel()
 	host := NewNull("")
 	if host.CanSaveState() || host.CanRestoreState() {
 		t.Error("pass-through plugin advertises state support")
@@ -383,6 +384,7 @@ func TestNullHostedNewCapabilities(t *testing.T) {
 }
 
 func TestHostedTailInfiniteSentinel(t *testing.T) {
+	t.Parallel()
 	infinite := ^uint32(0)
 	vst3 := &vst3Hosted{info: vst3host.Info{TailSamples: &infinite}}
 	if samples, ok := vst3.Tail(); !ok || samples != InfiniteTail {

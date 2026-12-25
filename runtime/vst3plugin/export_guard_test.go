@@ -13,6 +13,7 @@ import (
 // The behaviour tests cover the helpers; this test catches a newly added
 // export that calls a Bridge method directly and bypasses the recovery.
 func TestEveryCgoExportHasPanicRecovery(t *testing.T) {
+	t.Parallel()
 	file, err := parser.ParseFile(token.NewFileSet(), "bridge.go", nil, parser.ParseComments)
 	if err != nil {
 		t.Fatalf("parse bridge.go: %v", err)

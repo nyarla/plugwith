@@ -79,6 +79,7 @@ func changeVST3State(t *testing.T, inst *vst3host.Instance) vst3host.State {
 }
 
 func TestVST3StatePartsRoundTrip(t *testing.T) {
+	t.Parallel()
 	inst := openVST3StateFixture(t)
 
 	before, err := inst.State()
@@ -151,6 +152,7 @@ func TestVST3StatePartsRoundTrip(t *testing.T) {
 }
 
 func TestVST3StatePartsRequireKnownHalf(t *testing.T) {
+	t.Parallel()
 	inst := openVST3StateFixture(t)
 
 	before, err := inst.State()
@@ -184,6 +186,7 @@ func TestVST3StatePartsRequireKnownHalf(t *testing.T) {
 }
 
 func TestVST3StatePartsApplySingleHalf(t *testing.T) {
+	t.Parallel()
 	inst := openVST3StateFixture(t)
 
 	before, err := inst.State()
@@ -231,6 +234,7 @@ func TestVST3StatePartsApplySingleHalf(t *testing.T) {
 }
 
 func TestVST3StatePartsRejectsClosedInstance(t *testing.T) {
+	t.Parallel()
 	inst := openVST3StateFixture(t)
 	if err := inst.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

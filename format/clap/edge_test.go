@@ -10,6 +10,7 @@ import (
 )
 
 func TestOpenOptionsWithDefaults(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		in   OpenOptions
@@ -48,6 +49,7 @@ func TestOpenOptionsWithDefaults(t *testing.T) {
 }
 
 func TestActivateLimits(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -65,6 +67,7 @@ func TestActivateLimits(t *testing.T) {
 }
 
 func TestActivateInvalidSampleRates(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -83,6 +86,7 @@ func TestActivateInvalidSampleRates(t *testing.T) {
 }
 
 func TestProcessInputEventLimit(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -118,6 +122,7 @@ func TestProcessInputEventLimit(t *testing.T) {
 }
 
 func TestPendingParameterLimit(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -154,6 +159,7 @@ func TestPendingParameterLimit(t *testing.T) {
 }
 
 func TestProcessPartialError(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-process-error-after"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -197,6 +203,7 @@ func TestProcessPartialError(t *testing.T) {
 }
 
 func TestProcessInputEventFrameBoundaries(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

@@ -361,6 +361,7 @@ func TestPluginMainThreadIsSharedBetweenFormats(t *testing.T) {
 }
 
 func TestMainThreadHostedReturnsNestedErrors(t *testing.T) {
+	t.Parallel()
 	// A small direct test for the decorator: Close and Resume must return the
 	// inner error instead of losing it while crossing the executor.
 	inner := &errorHosted{closeErr: fmt.Errorf("inner close"), resumeErr: fmt.Errorf("inner resume")}

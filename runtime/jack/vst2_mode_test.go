@@ -8,6 +8,7 @@ import (
 )
 
 func TestChooseVST2ProcessMode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		info *vst2host.Info
@@ -38,6 +39,7 @@ func TestChooseVST2ProcessMode(t *testing.T) {
 }
 
 func TestVST2ProcessLevelAroundBlock(t *testing.T) {
+	t.Parallel()
 	host := &vst2host.Host{ProcessLevel: vst2.ProcessLevelUser}
 	runtime := &vst2Runtime{host: host}
 	runtime.processLevel.Store(int32(vst2.ProcessLevelUser))

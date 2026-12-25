@@ -79,6 +79,7 @@ func buildVST3Fixture(t *testing.T) string {
 }
 
 func TestVST2HostedProcess(t *testing.T) {
+	t.Parallel()
 	path := buildVST2Fixture(t)
 	host, err := openVST2Hosted(path, openOptions{sampleRate: 48000, blockSize: 64}, testOuter(t))
 	if err != nil {
@@ -138,6 +139,7 @@ func TestVST2HostedProcess(t *testing.T) {
 }
 
 func TestVST3HostedProcess(t *testing.T) {
+	t.Parallel()
 	path := buildVST3Fixture(t)
 	host, err := openVST3Hosted(path, "", testOuter(t))
 	if err != nil {
@@ -199,6 +201,7 @@ func TestVST3HostedProcess(t *testing.T) {
 }
 
 func TestCLAPHostedProcessAndParameters(t *testing.T) {
+	t.Parallel()
 	path := buildCLAPFixture(t)
 	host, err := openCLAPHosted(path, "", testOuter(t))
 	if err != nil {

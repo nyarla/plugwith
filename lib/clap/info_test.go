@@ -6,6 +6,7 @@ import (
 )
 
 func TestAudioPortHelpers(t *testing.T) {
+	t.Parallel()
 	port := AudioPort{
 		ID:           7,
 		Name:         "Main In",
@@ -37,6 +38,7 @@ func TestAudioPortHelpers(t *testing.T) {
 }
 
 func TestNotePortHelpers(t *testing.T) {
+	t.Parallel()
 	port := NotePort{
 		ID:                3,
 		Name:              "Notes",
@@ -63,6 +65,7 @@ func TestNotePortHelpers(t *testing.T) {
 }
 
 func TestInfoHelpers(t *testing.T) {
+	t.Parallel()
 	info := Info{Kind: KindInstrument}
 	if !info.IsInstrument() {
 		t.Fatal("IsInstrument = false")
@@ -89,6 +92,7 @@ func TestInfoHelpers(t *testing.T) {
 }
 
 func TestInstanceMetadataAndPorts(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if inst.CLAPVersion().String() != "1.2.10" {
 		t.Fatalf("CLAPVersion = %s", inst.CLAPVersion())
@@ -120,6 +124,7 @@ func TestInstanceMetadataAndPorts(t *testing.T) {
 }
 
 func TestParameterFlagHelpers(t *testing.T) {
+	t.Parallel()
 	param := Parameter{Flags: ParamIsPeriodic | ParamIsModulatable | ParamRequiresProcess | ParamIsBypass}
 	if !param.Periodic() || !param.Modulatable() || !param.RequiresProcess() || !param.IsBypass() {
 		t.Fatalf("parameter helpers = %+v", param)

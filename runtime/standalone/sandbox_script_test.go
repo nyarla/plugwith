@@ -247,6 +247,7 @@ exit 0
 }
 
 func TestReadProbeResultHonorsDeadline(t *testing.T) {
+	t.Parallel()
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("os.Pipe: %v", err)
@@ -284,6 +285,7 @@ func TestReadProbeResultHonorsDeadline(t *testing.T) {
 }
 
 func TestReadProbeResultReturnsBufferedDataAtEOF(t *testing.T) {
+	t.Parallel()
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("os.Pipe: %v", err)

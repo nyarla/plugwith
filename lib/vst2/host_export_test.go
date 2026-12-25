@@ -94,6 +94,7 @@ func TestRepeatedOpenCloseDoesNotLeakCallbacks(t *testing.T) {
 }
 
 func TestNilCallbackIsRejected(t *testing.T) {
+	t.Parallel()
 	v, err := Open(fixture(t, testFixtures.plugin))
 	if err != nil {
 		t.Fatal(err)
@@ -106,6 +107,7 @@ func TestNilCallbackIsRejected(t *testing.T) {
 }
 
 func TestNilVSTPlugin(t *testing.T) {
+	t.Parallel()
 	var v *VST
 	if p := v.Plugin(func(HostOpcode, int32, int64, unsafe.Pointer, float32) int64 { return 0 }); p != nil {
 		p.Close()

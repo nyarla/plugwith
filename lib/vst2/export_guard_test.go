@@ -12,6 +12,7 @@ import (
 // the same recovery path as the wrapper exports. A panic that reaches the cgo
 // boundary would abort the host process.
 func TestHostCallbackBridgeHasPanicRecovery(t *testing.T) {
+	t.Parallel()
 	file, err := parser.ParseFile(token.NewFileSet(), "host_export.go", nil, parser.ParseComments)
 	if err != nil {
 		t.Fatalf("parse host_export.go: %v", err)

@@ -7,6 +7,7 @@ import (
 )
 
 func TestSetChunkRejectsMalformedStateWithoutChanges(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so", Name: "Configured"}, host)
 	before := append([]float32(nil), host.params...)
@@ -35,6 +36,7 @@ func TestSetChunkRejectsMalformedStateWithoutChanges(t *testing.T) {
 }
 
 func TestSetChunkRejectsRestoreAfterLoadFailure(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so", Name: "Configured"}, host)
 	p.loadErr = errors.New("cannot load /opt/plugins/one.so: missing")
@@ -71,6 +73,7 @@ func TestSetChunkRejectsRestoreAfterLoadFailure(t *testing.T) {
 }
 
 func TestCanDoTimeInfoFollowsProbe(t *testing.T) {
+	t.Parallel()
 	p := &Plugin{}
 	if got := p.canDo("receiveVstTimeInfo"); got != 0 {
 		t.Errorf("canDo(receiveVstTimeInfo) without a probe = %d, want 0", got)

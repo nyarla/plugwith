@@ -11,6 +11,7 @@ import (
 )
 
 func TestRTLogDrainsInOrder(t *testing.T) {
+	t.Parallel()
 	var logs rtLog
 	for _, message := range []string{"first", "second", "third"} {
 		logs.enqueueString(message)
@@ -26,6 +27,7 @@ func TestRTLogDrainsInOrder(t *testing.T) {
 }
 
 func TestRTLogDropsWhenFull(t *testing.T) {
+	t.Parallel()
 	var logs rtLog
 	const total = rtLogSlots + 5
 	for index := 0; index < total; index++ {
@@ -56,6 +58,7 @@ func TestRTLogDropsWhenFull(t *testing.T) {
 }
 
 func TestRTLogTruncatesLongMessages(t *testing.T) {
+	t.Parallel()
 	var logs rtLog
 	logs.enqueueString(strings.Repeat("x", rtLogMessageSize+32))
 	var output bytes.Buffer
@@ -76,6 +79,7 @@ func TestRTLogEnqueueDoesNotAllocate(t *testing.T) {
 }
 
 func TestRTLogConcurrentProducerAndDrain(t *testing.T) {
+	t.Parallel()
 	var logs rtLog
 	var output bytes.Buffer
 	var outputMu sync.Mutex

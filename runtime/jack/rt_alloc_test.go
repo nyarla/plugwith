@@ -7,6 +7,7 @@ import (
 )
 
 func TestVST2RealtimeBufferFrames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		buffer int
 		want   int
@@ -23,6 +24,7 @@ func TestVST2RealtimeBufferFrames(t *testing.T) {
 }
 
 func TestVST2RuntimePreallocatesRealtimeBuffers(t *testing.T) {
+	t.Parallel()
 	r := &vst2Runtime{
 		mode:        processModeFloat,
 		inChannels:  1,
@@ -43,6 +45,7 @@ func TestVST2RuntimePreallocatesRealtimeBuffers(t *testing.T) {
 }
 
 func TestCLAPRuntimeReusesChannelViews(t *testing.T) {
+	t.Parallel()
 	r := &clapRuntime{
 		mode:        processModeFloat,
 		inChannels:  2,
@@ -66,6 +69,7 @@ func TestCLAPRuntimeReusesChannelViews(t *testing.T) {
 }
 
 func TestVST3RuntimeReusesChannelViews(t *testing.T) {
+	t.Parallel()
 	r := &vst3Runtime{
 		mode:        processModeFloat,
 		inChannels:  2,
@@ -94,6 +98,7 @@ func TestVST3RuntimeReusesChannelViews(t *testing.T) {
 }
 
 func TestCLAPRuntimeReusesMIDIScratch(t *testing.T) {
+	t.Parallel()
 	r := &clapRuntime{}
 	events := []*jacklib.MidiData{
 		{Time: 1, Buffer: []byte{0x90, 60, 100}},
@@ -114,6 +119,7 @@ func TestCLAPRuntimeReusesMIDIScratch(t *testing.T) {
 }
 
 func TestVST3RuntimeReusesMIDIScratch(t *testing.T) {
+	t.Parallel()
 	r := &vst3Runtime{}
 	events := []*jacklib.MidiData{
 		{Time: 1, Buffer: []byte{0x90, 60, 100}},

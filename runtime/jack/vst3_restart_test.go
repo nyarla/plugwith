@@ -41,6 +41,7 @@ func openJACKVST3GainInstance(t *testing.T) *vst3host.Instance {
 }
 
 func TestClassifyVST3Restart(t *testing.T) {
+	t.Parallel()
 	flags := vst3host.RestartReloadComponent | vst3host.RestartIOChanged |
 		vst3host.RestartParamValuesChanged | vst3host.RestartLatencyChanged |
 		vst3host.RestartMIDICCAssignmentChanged | vst3host.RestartRoutingInfoChanged
@@ -200,6 +201,7 @@ func TestVST3RuntimeRestartActivationFailureIsFatal(t *testing.T) {
 }
 
 func TestVST3RuntimeServiceHandlesNilLogger(t *testing.T) {
+	t.Parallel()
 	inst := openJACKVST3GainInstance(t)
 	r := newJACKVST3TestRuntime(t, inst)
 	r.logger = nil

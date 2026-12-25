@@ -26,6 +26,7 @@ func activatedDoubleInstance(t *testing.T, maxFrames int) *Instance {
 }
 
 func TestProcessFloatGain(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 64)
 	if !instance.SetParameterValue(0, 0.25) {
 		t.Fatal("SetParameterValue failed")
@@ -64,6 +65,7 @@ func TestProcessFloatGain(t *testing.T) {
 }
 
 func TestProcessDoubleGain(t *testing.T) {
+	t.Parallel()
 	instance := activatedDoubleInstance(t, 64)
 	if !instance.SetParameterValue(0, 0.75) {
 		t.Fatal("SetParameterValue failed")
@@ -84,6 +86,7 @@ func TestProcessDoubleGain(t *testing.T) {
 }
 
 func TestProcessInPlace(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 16)
 	if !instance.SetParameterValue(0, 0.5) {
 		t.Fatal("SetParameterValue failed")
@@ -103,6 +106,7 @@ func TestProcessInPlace(t *testing.T) {
 }
 
 func TestProcessValidation(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 8)
 	goodIn := [][]float32{make([]float32, 8), make([]float32, 8)}
 	goodOut := [][]float32{make([]float32, 8), make([]float32, 8)}
@@ -137,6 +141,7 @@ func TestProcessValidation(t *testing.T) {
 }
 
 func TestProcessValidationDouble(t *testing.T) {
+	t.Parallel()
 	instance := activatedDoubleInstance(t, 8)
 	goodIn := [][]float64{make([]float64, 8), make([]float64, 8)}
 	goodOut := [][]float64{make([]float64, 8), make([]float64, 8)}
@@ -153,6 +158,7 @@ func TestProcessValidationDouble(t *testing.T) {
 }
 
 func TestProcessMIDIEvents(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 64)
 	inputs := [][]float32{{0, 0, 0, 0}, {0, 0, 0, 0}}
 	outputs := [][]float32{make([]float32, 4), make([]float32, 4)}
@@ -191,6 +197,7 @@ func TestProcessMIDIEvents(t *testing.T) {
 }
 
 func TestProcessMIDIEventFrameClamp(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 64)
 	inputs := [][]float32{{0, 0}, {0, 0}}
 	outputs := [][]float32{make([]float32, 2), make([]float32, 2)}
@@ -213,6 +220,7 @@ func TestProcessMIDIEventFrameClamp(t *testing.T) {
 }
 
 func TestProcessEmptyAndOversizedMIDIEvent(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 64)
 	inputs := [][]float32{{0}, {0}}
 	outputs := [][]float32{make([]float32, 1), make([]float32, 1)}
@@ -240,6 +248,7 @@ func TestProcessEmptyAndOversizedMIDIEvent(t *testing.T) {
 }
 
 func TestProcessContext(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 64)
 	ctx := ProcessContext{
 		State:                 ProcessPlaying | ProcessTempoValid | ProcessTimeSigValid,
@@ -285,6 +294,7 @@ func TestProcessContext(t *testing.T) {
 }
 
 func TestDeactivateStopsProcessing(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 8)
 	instance.Deactivate()
 	if instance.IsActive() {
@@ -301,6 +311,7 @@ func contains(value, substring string) bool {
 }
 
 func TestProcessFrameBoundaries(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	if err := instance.Activate(48000, 1, SampleFloat32); err != nil {
 		t.Fatal(err)
@@ -322,6 +333,7 @@ func TestProcessFrameBoundaries(t *testing.T) {
 }
 
 func TestConcurrentProcess(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 16)
 	if !instance.SetParameterValue(0, 0.5) {
 		t.Fatal("SetParameterValue failed")
@@ -359,6 +371,7 @@ func TestConcurrentProcess(t *testing.T) {
 }
 
 func TestOutputEventsAfterDeactivateAndClose(t *testing.T) {
+	t.Parallel()
 	instance := activatedFloatInstance(t, 8)
 	inputs := [][]float32{{0}, {0}}
 	outputs := [][]float32{{0}, {0}}
@@ -393,6 +406,7 @@ func TestOutputEventsAfterDeactivateAndClose(t *testing.T) {
 // pointer arrays are allocated at Activate and reused by every process call
 // instead of being malloc'd per block.
 func TestProcessReusesChannelPointerBuffers(t *testing.T) {
+	t.Parallel()
 	instance := openFixtureInstance(t)
 	info := instance.Info()
 	if info.Inputs <= 0 || info.Outputs <= 0 {

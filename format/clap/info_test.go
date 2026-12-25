@@ -10,6 +10,7 @@ import (
 )
 
 func TestInfoFromCoreDescriptor(t *testing.T) {
+	t.Parallel()
 	features := []string{"instrument", "synthesizer"}
 	info := infoFromCore(core.Info{
 		Path:        "/plugins/synth.clap",
@@ -86,6 +87,7 @@ func TestInfoFromCoreDescriptor(t *testing.T) {
 }
 
 func TestInfoKindMapping(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		kind core.Kind
 		want host.Kind
@@ -105,6 +107,7 @@ func TestInfoKindMapping(t *testing.T) {
 }
 
 func TestInfoFromInstanceFillsCapabilities(t *testing.T) {
+	t.Parallel()
 	info := infoFromInstance(core.Info{
 		Path:               "/plugins/gain.clap",
 		FileName:           "gain.clap",
@@ -158,6 +161,7 @@ func TestInfoFromInstanceFillsCapabilities(t *testing.T) {
 }
 
 func TestInfoJSONShapeDescriptorOnly(t *testing.T) {
+	t.Parallel()
 	info := infoFromCore(core.Info{
 		Path:        "/plugins/gain.clap",
 		FileName:    "gain.clap",
@@ -210,6 +214,7 @@ func TestInfoJSONShapeDescriptorOnly(t *testing.T) {
 }
 
 func TestInfoJSONShapeOpened(t *testing.T) {
+	t.Parallel()
 	info := infoFromInstance(core.Info{
 		Path:               "/plugins/gain.clap",
 		FileName:           "gain.clap",
@@ -255,6 +260,7 @@ func TestInfoJSONShapeOpened(t *testing.T) {
 }
 
 func TestInfoJSONRoundTrip(t *testing.T) {
+	t.Parallel()
 	inputs, outputs, midiIn, midiOut, numParams, numPrograms := 2, 2, 1, 1, 10, 0
 	want := Info{
 		Path:               "/plugins/gain.clap",

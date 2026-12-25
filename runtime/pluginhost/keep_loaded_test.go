@@ -64,6 +64,7 @@ func vst2LibraryMapped(t *testing.T, path string) bool {
 }
 
 func TestVST2KeepLoadedLeavesMapping(t *testing.T) {
+	t.Parallel()
 	path := copyFixtureForTest(t, buildVST2HostedFixture(t))
 	host, err := openVST2Hosted(path, OpenOptions{SampleRate: 44100, BlockSize: 512, KeepLoaded: true})
 	if err != nil {
@@ -81,6 +82,7 @@ func TestVST2KeepLoadedLeavesMapping(t *testing.T) {
 }
 
 func TestVST2UnloadsByDefault(t *testing.T) {
+	t.Parallel()
 	path := copyFixtureForTest(t, buildVST2HostedFixture(t))
 	host, err := openVST2Hosted(path, OpenOptions{SampleRate: 44100, BlockSize: 512})
 	if err != nil {

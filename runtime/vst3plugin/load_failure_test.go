@@ -18,6 +18,7 @@ func missingPluginPath(t *testing.T) string {
 }
 
 func TestSetStateRejectsMalformedStateWithoutChanges(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	b, logs := newStateTestBridge(t, config{Plugin: "/plugins/inner.vst3", Name: "Configured"}, host)
 	before := append([]float32(nil), host.params...)
@@ -44,6 +45,7 @@ func TestSetStateRejectsMalformedStateWithoutChanges(t *testing.T) {
 }
 
 func TestInitializeRejectsInnerLoadFailure(t *testing.T) {
+	t.Parallel()
 	missing := missingPluginPath(t)
 	b, logs := newStateTestBridge(t, config{Plugin: missing}, nil)
 
@@ -72,6 +74,7 @@ func TestInitializeRejectsInnerLoadFailure(t *testing.T) {
 }
 
 func TestInitializeKeepsUnconfiguredWrapperUsable(t *testing.T) {
+	t.Parallel()
 	b, logs := newStateTestBridge(t, config{}, nil)
 
 	if !b.Initialize() {
@@ -83,6 +86,7 @@ func TestInitializeKeepsUnconfiguredWrapperUsable(t *testing.T) {
 }
 
 func TestInitializeKeepsLoadedWrapperUsable(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(1)
 	b, _ := newStateTestBridge(t, config{Plugin: "/plugins/inner.vst3"}, host)
 
@@ -95,6 +99,7 @@ func TestInitializeKeepsLoadedWrapperUsable(t *testing.T) {
 }
 
 func TestSetStateRejectsInnerLoadFailure(t *testing.T) {
+	t.Parallel()
 	missing := missingPluginPath(t)
 	b, logs := newStateTestBridge(t, config{Plugin: missing, Name: "Configured"}, nil)
 	state := vst3StateFor(t, config{
@@ -128,6 +133,7 @@ func TestSetStateRejectsInnerLoadFailure(t *testing.T) {
 // parameter fallback and the inner chunk would both succeed if SetState ran
 // them. The bridge-level load failure must short-circuit before either.
 func TestSetStateLoadFailureKeepsTheBridgeUntouched(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	b, logs := newStateTestBridge(t, config{Plugin: "/plugins/inner.vst3", Name: "Configured"}, host)
 	b.hostErr = errors.New("cannot load /plugins/inner.vst3: boom")

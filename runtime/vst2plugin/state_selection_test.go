@@ -124,6 +124,7 @@ func stateFor(t *testing.T, cfg config, params []stateParam, chunk []byte) []byt
 }
 
 func TestSetChunkRejectsStateForDifferentPlugin(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		cfg        config
@@ -360,6 +361,7 @@ func TestSetChunkAcceptsStateForConfiguredPlugin(t *testing.T) {
 }
 
 func TestSetChunkRejectionKeepsTheRunningPlugin(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so"}, host)
 	p.active = true
@@ -382,6 +384,7 @@ func TestSetChunkRejectionKeepsTheRunningPlugin(t *testing.T) {
 }
 
 func TestGetChunkRecordsTheConfiguredSelection(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so", PluginID: "abc", Name: "One"}, host)
 	host.params[0] = 0.4
@@ -427,6 +430,7 @@ func (p *Plugin) getChunkBytes(isProgram bool) ([]byte, int) {
 }
 
 func TestSetChunkRoundTripThroughGetChunk(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so", Name: "One"}, host)
 	host.params[0] = 0.4
@@ -592,6 +596,7 @@ func (h *completeStateHosted) SetState(data []byte) error {
 }
 
 func TestGetChunkPrefersCompleteState(t *testing.T) {
+	t.Parallel()
 	base := newStateTestHosted(1)
 	host := &completeStateHosted{stateTestHosted: base, state: []byte("complete-state")}
 	plugin := newStateTestPlugin(config{Plugin: "/plugins/complete.so"}, base)
@@ -621,6 +626,7 @@ func TestGetChunkPrefersCompleteState(t *testing.T) {
 }
 
 func TestSetChunkPrefersCompleteStateAndFallsBack(t *testing.T) {
+	t.Parallel()
 	base := newStateTestHosted(1)
 	host := &completeStateHosted{stateTestHosted: base}
 	plugin := newStateTestPlugin(config{Plugin: "/plugins/complete.so"}, base)
@@ -643,6 +649,7 @@ func TestSetChunkPrefersCompleteStateAndFallsBack(t *testing.T) {
 }
 
 func TestSetChunkDoesNotFallBackForChunkFailures(t *testing.T) {
+	t.Parallel()
 	base := newStateTestHosted(1)
 	host := &completeStateHosted{stateTestHosted: base}
 	plugin := newStateTestPlugin(config{Plugin: "/plugins/complete.so"}, base)
@@ -660,6 +667,7 @@ func TestSetChunkDoesNotFallBackForChunkFailures(t *testing.T) {
 }
 
 func TestSetChunkRestoresParametersByStableID(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(3)
 	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so"}, host)
 	p.setChunk(false, stateFor(t, config{Plugin: "/opt/plugins/one.so"}, []stateParam{
@@ -686,6 +694,7 @@ func TestSetChunkRestoresParametersByStableID(t *testing.T) {
 }
 
 func TestSetChunkFallsBackToIndexForDuplicateIDs(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(3)
 	host.infos[0].ID = 100
 	host.infos[1].ID = 100
@@ -703,6 +712,7 @@ func TestSetChunkFallsBackToIndexForDuplicateIDs(t *testing.T) {
 }
 
 func TestSetChunkSkipsOutOfRangeParameterIndexes(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so"}, host)
 	p.setChunk(false, stateFor(t, config{Plugin: "/opt/plugins/one.so"}, []stateParam{

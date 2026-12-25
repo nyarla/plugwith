@@ -8,6 +8,7 @@ import (
 )
 
 func TestMakeVST3PortPlan(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		info *vst3host.Info
@@ -69,6 +70,7 @@ func TestMakeVST3PortPlan(t *testing.T) {
 }
 
 func TestMakeVST3PortPlanErrors(t *testing.T) {
+	t.Parallel()
 	for _, info := range []*vst3host.Info{
 		nil,
 		{Inputs: -1, Outputs: 2},
@@ -90,6 +92,7 @@ func TestMakeVST3PortPlanErrors(t *testing.T) {
 }
 
 func TestVST3AudioInputPortNames(t *testing.T) {
+	t.Parallel()
 	plan := portPlan{
 		audioIn:          3,
 		audioInSidechain: []bool{false, false, true},
@@ -111,6 +114,7 @@ func TestVST3AudioInputPortNames(t *testing.T) {
 }
 
 func TestVST3EventSlice(t *testing.T) {
+	t.Parallel()
 	runtime := &vst3Runtime{}
 	events := []vst3host.MIDIEvent{
 		{Frame: 0, Data: []byte{0x90, 60, 100}},
@@ -130,6 +134,7 @@ func TestVST3EventSlice(t *testing.T) {
 }
 
 func TestVST3ClientName(t *testing.T) {
+	t.Parallel()
 	info := &vst3host.Info{PluginName: "My Synth: 1", FileName: "synth.vst3"}
 	if got, want := vst3ClientName("", info), "My_Synth__1"; got != want {
 		t.Errorf("vst3ClientName = %q, want %q", got, want)

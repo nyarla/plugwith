@@ -88,6 +88,7 @@ func countJACKTraceEvent(events []jackThreadEvent, name string) int {
 }
 
 func TestCLAPRuntimeServiceHandlesNilLogger(t *testing.T) {
+	t.Parallel()
 	path := buildJACKCLAPFixture(t)
 	inst, err := clap.Open(path, clap.OpenOptions{})
 	if err != nil {
@@ -112,6 +113,7 @@ func TestCLAPRuntimeServiceHandlesNilLogger(t *testing.T) {
 }
 
 func TestCLAPDoubleUnsupportedFailsBeforeJACK(t *testing.T) {
+	t.Parallel()
 	path := buildJACKCLAPFixture(t, "-DPWCLAP_NO_64=1")
 	err := runCLAPClient(path, config{double: true})
 	if err == nil || !strings.Contains(err.Error(), "64-bit audio") {
@@ -120,6 +122,7 @@ func TestCLAPDoubleUnsupportedFailsBeforeJACK(t *testing.T) {
 }
 
 func TestRunRejectsDoubleForNonCLAP(t *testing.T) {
+	t.Parallel()
 	// format.Detect decides from the extension, so no plugin file is needed.
 	path := filepath.Join(t.TempDir(), "fake.vst3")
 	err := Run([]string{"-double", path})

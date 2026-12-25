@@ -8,6 +8,7 @@ import (
 )
 
 func TestModulePathResolvesBundle(t *testing.T) {
+	t.Parallel()
 	bundle := buildBundle(t, buildModule(t))
 	module, err := ModulePath(bundle)
 	if err != nil {
@@ -23,6 +24,7 @@ func TestModulePathResolvesBundle(t *testing.T) {
 }
 
 func TestModulePathReturnsAbsoluteModule(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "minimal")
 	workDir, err := os.Getwd()
 	if err != nil {
@@ -45,6 +47,7 @@ func TestModulePathReturnsAbsoluteModule(t *testing.T) {
 }
 
 func TestModulePathRejectsMissingPath(t *testing.T) {
+	t.Parallel()
 	if _, err := ModulePath(""); err == nil {
 		t.Error("ModulePath accepted an empty path")
 	}
@@ -61,6 +64,7 @@ func TestModulePathRejectsMissingPath(t *testing.T) {
 }
 
 func TestModulePathPrefersBundleName(t *testing.T) {
+	t.Parallel()
 	bundle := filepath.Join(t.TempDir(), "Foo.vst3")
 	dir := filepath.Join(bundle, "Contents", machineName()+"-linux")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -81,6 +85,7 @@ func TestModulePathPrefersBundleName(t *testing.T) {
 }
 
 func TestModulePathPrefersCurrentArchitecture(t *testing.T) {
+	t.Parallel()
 	bundle := filepath.Join(t.TempDir(), "Foo.vst3")
 	preferred := filepath.Join(bundle, "Contents", machineName()+"-linux")
 	foreign := filepath.Join(bundle, "Contents", "other-linux")
@@ -102,6 +107,7 @@ func TestModulePathPrefersCurrentArchitecture(t *testing.T) {
 }
 
 func TestLooksLikeVST3(t *testing.T) {
+	t.Parallel()
 	text := filepath.Join(t.TempDir(), "notes.txt")
 	if err := os.WriteFile(text, []byte("not a plugin"), 0o644); err != nil {
 		t.Fatal(err)
@@ -136,6 +142,7 @@ func TestLooksLikeVST3(t *testing.T) {
 }
 
 func TestPreflightAcceptsBundleAndModule(t *testing.T) {
+	t.Parallel()
 	bundle := buildBundle(t, buildModule(t))
 	if err := Preflight(bundle); err != nil {
 		t.Errorf("Preflight(bundle): %v", err)
@@ -147,6 +154,7 @@ func TestPreflightAcceptsBundleAndModule(t *testing.T) {
 }
 
 func TestPreflightErrorsMentionTheReason(t *testing.T) {
+	t.Parallel()
 	text := filepath.Join(t.TempDir(), "notes.txt")
 	if err := os.WriteFile(text, []byte("not a plugin"), 0o644); err != nil {
 		t.Fatal(err)

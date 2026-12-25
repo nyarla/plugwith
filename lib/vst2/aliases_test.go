@@ -9,6 +9,7 @@ import (
 )
 
 func TestReusedTypesAreAliases(t *testing.T) {
+	t.Parallel()
 	// These assignments only compile if the local names are aliases of the
 	// upstream types rather than copies.
 	var upstreamFloat upstream.FloatBuffer = NewFloatBuffer(1, 1)
@@ -51,6 +52,7 @@ func TestReusedTypesAreAliases(t *testing.T) {
 }
 
 func TestReusedConstants(t *testing.T) {
+	t.Parallel()
 	if EffectMagic != upstream.EffectMagic {
 		t.Errorf("EffectMagic = %#x", EffectMagic)
 	}
@@ -80,6 +82,7 @@ func TestReusedConstants(t *testing.T) {
 }
 
 func TestReusedEventsAndBuffers(t *testing.T) {
+	t.Parallel()
 	midi := &MIDIEvent{Data: [3]byte{0x90, 60, 100}}
 	events := Events(midi)
 	defer events.Free()
@@ -106,6 +109,7 @@ func TestReusedEventsAndBuffers(t *testing.T) {
 }
 
 func TestScanPathsMatchesUpstream(t *testing.T) {
+	t.Parallel()
 	local := ScanPaths()
 	want := upstream.ScanPaths()
 	if len(local) != len(want) {
@@ -119,6 +123,7 @@ func TestScanPathsMatchesUpstream(t *testing.T) {
 }
 
 func TestReusedPointerTypes(t *testing.T) {
+	t.Parallel()
 	var p *Plugin
 	_ = p
 	var events *EventsPtr

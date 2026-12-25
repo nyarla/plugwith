@@ -13,6 +13,7 @@ import (
 )
 
 func TestSetChunkRefreshesDisplayIdentity(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(1)
 	p := newStateTestPlugin(config{Plugin: "/opt/plugins/one.so"}, host)
 	data := stateFor(t, config{
@@ -48,6 +49,7 @@ func (h *resumeFailHosted) Describe() pluginhost.Description {
 }
 
 func TestResumeFailureIsReportedAndSilencesProcess(t *testing.T) {
+	t.Parallel()
 	var logs bytes.Buffer
 	host := &resumeFailHosted{err: errors.New("fixture resume failure")}
 	p := &Plugin{host: host, logger: log.New(&logs, "", 0)}

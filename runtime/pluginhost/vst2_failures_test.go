@@ -60,6 +60,7 @@ func TestVST2HostedSetChunkWithoutChunkSupport(t *testing.T) {
 }
 
 func TestVST2HostedParamDisplayAtValue(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	hosted, err := openVST2Hosted(path, OpenOptions{SampleRate: 48000, BlockSize: 64})
 	if err != nil {
@@ -80,6 +81,7 @@ func TestVST2HostedParamDisplayAtValue(t *testing.T) {
 }
 
 func TestVST2HostedTimeInfoCapability(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	name := append([]byte("sendVstTimeInfo"), 0)
 
@@ -120,6 +122,7 @@ func TestVST2HostedTimeInfoCapability(t *testing.T) {
 }
 
 func TestVST2HostedSetCallbacksUpdatesTimeInfoCapability(t *testing.T) {
+	t.Parallel()
 	path := buildVST2HostedFixture(t)
 	name := append([]byte("sendVstTimeInfo"), 0)
 

@@ -9,6 +9,7 @@ import (
 )
 
 func TestWrapperStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	want := wrapperState{
 		Config: config{
 			Plugin:   "/usr/lib/vst/example.so",
@@ -46,6 +47,7 @@ func TestWrapperStateRoundTrip(t *testing.T) {
 }
 
 func TestWrapperStateHasInnerFollowsTheChunk(t *testing.T) {
+	t.Parallel()
 	// HasInner used to be written from a flag even when no chunk was saved.
 	// The current format derives it from the stored chunk (X-16).
 	data := encodeWrapperState(wrapperState{HasInner: true})
@@ -59,6 +61,7 @@ func TestWrapperStateHasInnerFollowsTheChunk(t *testing.T) {
 }
 
 func TestWrapperStateRejectsChecksumMismatch(t *testing.T) {
+	t.Parallel()
 	data := encodeWrapperState(wrapperState{
 		Config:     config{Plugin: "/usr/lib/vst/example.so"},
 		InnerChunk: []byte{1, 2, 3, 4},
@@ -71,6 +74,7 @@ func TestWrapperStateRejectsChecksumMismatch(t *testing.T) {
 }
 
 func TestWrapperStateRejectsTrailingBytes(t *testing.T) {
+	t.Parallel()
 	data := encodeWrapperState(wrapperState{Config: config{Plugin: "/usr/lib/vst/example.so"}})
 	_, err := decodeWrapperState(append(data, 0))
 	if err == nil || !strings.Contains(err.Error(), "length") {
@@ -79,6 +83,7 @@ func TestWrapperStateRejectsTrailingBytes(t *testing.T) {
 }
 
 func TestWrapperStateSkipsUnknownFields(t *testing.T) {
+	t.Parallel()
 	want := wrapperState{
 		Config:     config{Plugin: "/usr/lib/vst/example.so", Name: "Example"},
 		InnerChunk: []byte{5, 6},
@@ -101,6 +106,7 @@ func TestWrapperStateSkipsUnknownFields(t *testing.T) {
 }
 
 func TestWrapperStateReadsLegacyFormat(t *testing.T) {
+	t.Parallel()
 	want := wrapperState{
 		Config: config{
 			Plugin:   "/usr/lib/vst/example.so",
@@ -136,6 +142,7 @@ func TestWrapperStateReadsLegacyFormat(t *testing.T) {
 }
 
 func TestWrapperStateRejectsTruncatedField(t *testing.T) {
+	t.Parallel()
 	payload := []byte{
 		1, 0, 0, 0, // stateFieldPlugin, reserved
 		10, 0, 0, 0, // claimed length
@@ -148,6 +155,7 @@ func TestWrapperStateRejectsTruncatedField(t *testing.T) {
 }
 
 func TestWrapperStateRejectsInvalidParameterField(t *testing.T) {
+	t.Parallel()
 	var record bytes.Buffer
 	writeStateField(&record, stateParamFieldID, []byte{1, 2})
 	var params bytes.Buffer
@@ -161,6 +169,7 @@ func TestWrapperStateRejectsInvalidParameterField(t *testing.T) {
 }
 
 func TestWrapperStateRejectsOversizedPayload(t *testing.T) {
+	t.Parallel()
 	data := make([]byte, stateHeaderSize)
 	copy(data, stateMagic[:])
 	binary.LittleEndian.PutUint16(data[len(stateMagic):], stateVersion)
@@ -172,6 +181,7 @@ func TestWrapperStateRejectsOversizedPayload(t *testing.T) {
 }
 
 func TestWrapperStateRejectsTooManyParameters(t *testing.T) {
+	t.Parallel()
 	var params bytes.Buffer
 	for index := 0; index <= maxStateParams; index++ {
 		writeStateField(&params, stateParamRecord, nil)
@@ -185,6 +195,7 @@ func TestWrapperStateRejectsTooManyParameters(t *testing.T) {
 }
 
 func TestWrapperStateLegacyHasInnerNeedsAChunk(t *testing.T) {
+	t.Parallel()
 	got, err := decodeWrapperState(legacyStateDataForTest(wrapperState{HasInner: true}))
 	if err != nil {
 		t.Fatalf("decodeWrapperState: %v", err)
@@ -195,6 +206,7 @@ func TestWrapperStateLegacyHasInnerNeedsAChunk(t *testing.T) {
 }
 
 func TestWrapperStateRejectsGarbage(t *testing.T) {
+	t.Parallel()
 	for _, data := range [][]byte{
 		nil,
 		[]byte("short"),

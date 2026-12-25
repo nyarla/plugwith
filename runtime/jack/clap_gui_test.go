@@ -6,6 +6,7 @@ import (
 )
 
 func TestCLAPGUIError(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		hasGUI    bool

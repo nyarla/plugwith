@@ -7,6 +7,7 @@ import (
 )
 
 func TestEventTypeString(t *testing.T) {
+	t.Parallel()
 	tests := map[EventType]string{
 		EventNoteOn:            "note-on",
 		EventNoteOff:           "note-off",
@@ -37,6 +38,7 @@ func TestEventTypeString(t *testing.T) {
 }
 
 func TestEventToCValidation(t *testing.T) {
+	t.Parallel()
 	tests := []Event{
 		{Type: EventMIDI},
 		{Type: EventMIDI, Data: []byte{0x90, 60, 100, 1}},
@@ -52,6 +54,7 @@ func TestEventToCValidation(t *testing.T) {
 }
 
 func TestEventListRoundTrip(t *testing.T) {
+	t.Parallel()
 	list, err := newEventList(32)
 	if err != nil {
 		t.Fatal(err)
@@ -125,6 +128,7 @@ func TestEventListRoundTrip(t *testing.T) {
 }
 
 func TestEventListSysexCopy(t *testing.T) {
+	t.Parallel()
 	list, err := newEventList(4)
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +146,7 @@ func TestEventListSysexCopy(t *testing.T) {
 }
 
 func TestEventListMIDILength(t *testing.T) {
+	t.Parallel()
 	list, err := newEventList(4)
 	if err != nil {
 		t.Fatal(err)
@@ -157,6 +162,7 @@ func TestEventListMIDILength(t *testing.T) {
 }
 
 func TestEventListCapacityAndErrors(t *testing.T) {
+	t.Parallel()
 	list, err := newEventList(2)
 	if err != nil {
 		t.Fatal(err)
@@ -186,6 +192,7 @@ func TestEventListCapacityAndErrors(t *testing.T) {
 }
 
 func TestEventListSorting(t *testing.T) {
+	t.Parallel()
 	list, err := newEventList(8)
 	if err != nil {
 		t.Fatal(err)
@@ -206,6 +213,7 @@ func TestEventListSorting(t *testing.T) {
 }
 
 func TestProcessContextFixedPoint(t *testing.T) {
+	t.Parallel()
 	context := ProcessContext{SongPosBeats: 1 << 31, SongPosSeconds: 1 << 32}
 	roundTrip := processContextFromC(context.toC())
 	if roundTrip.SongPosBeats != context.SongPosBeats || roundTrip.SongPosSeconds != context.SongPosSeconds {
@@ -217,6 +225,7 @@ func TestProcessContextFixedPoint(t *testing.T) {
 }
 
 func TestEventConstructors(t *testing.T) {
+	t.Parallel()
 	event := NoteEvent(EventNoteOff, 7, 1, 2, 64, 0.5)
 	if event.Type != EventNoteOff || event.Time != 7 || event.NoteID != -1 ||
 		event.Port != 1 || event.Channel != 2 || event.Key != 64 || event.Velocity != 0.5 {
@@ -238,6 +247,7 @@ func TestEventConstructors(t *testing.T) {
 }
 
 func TestEventErrorsAreWrapped(t *testing.T) {
+	t.Parallel()
 	list, err := newEventList(1)
 	if err != nil {
 		t.Fatal(err)

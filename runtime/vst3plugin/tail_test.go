@@ -30,6 +30,7 @@ func newTailBridge(host pluginhost.Hosted) *Bridge {
 }
 
 func TestBridgeTailSamples(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		samples int
@@ -71,6 +72,7 @@ func TestBridgeTailSamples(t *testing.T) {
 }
 
 func TestBridgeLatencySamples(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		samples int

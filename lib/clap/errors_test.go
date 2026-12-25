@@ -7,6 +7,7 @@ import (
 )
 
 func TestErrorUnwrapAndString(t *testing.T) {
+	t.Parallel()
 	err := &Error{Path: "/tmp/a.clap", Op: "open", Message: "failed", Kind: ErrNotCLAP}
 	if !errors.Is(err, ErrNotCLAP) {
 		t.Fatal("errors.Is did not match the sentinel")
@@ -20,6 +21,7 @@ func TestErrorUnwrapAndString(t *testing.T) {
 }
 
 func TestWithPath(t *testing.T) {
+	t.Parallel()
 	base := &Error{Message: "boom", Kind: ErrClosed}
 	err := withPath(base, "/tmp/a.clap", "open")
 	var target *Error
@@ -46,6 +48,7 @@ func TestWithPath(t *testing.T) {
 }
 
 func TestIsUnsupported(t *testing.T) {
+	t.Parallel()
 	if !IsUnsupported(&Error{Kind: ErrUnsupported}) {
 		t.Fatal("IsUnsupported missed a wrapped sentinel")
 	}

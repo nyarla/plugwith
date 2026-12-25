@@ -12,6 +12,7 @@ import (
 )
 
 func TestVST2RuntimeCallbacksProcessAndShutdown(t *testing.T) {
+	t.Parallel()
 	inst, err := vst2host.Open(buildJACKVST2Fixture(t), vst2host.Options{
 		SampleRate: 48000,
 		BufferSize: 256,
@@ -78,6 +79,7 @@ func TestVST2RuntimeCallbacksProcessAndShutdown(t *testing.T) {
 }
 
 func TestCLAPRuntimeCallbacksServiceAndShutdown(t *testing.T) {
+	t.Parallel()
 	inst := openJACKCLAPFixtureInstance(t)
 	r := newJACKCLAPTestRuntime(inst)
 	r.mode = processModeFloat
@@ -121,6 +123,7 @@ func TestCLAPRuntimeCallbacksServiceAndShutdown(t *testing.T) {
 }
 
 func TestVST3RuntimeCallbacksServiceAndShutdown(t *testing.T) {
+	t.Parallel()
 	inst := openJACKVST3FixtureInstance(t)
 	r := newJACKVST3TestRuntime(t, inst)
 	if got := r.bufferSizeChanged(128); got != 0 {
@@ -163,6 +166,7 @@ func TestVST3RuntimeCallbacksServiceAndShutdown(t *testing.T) {
 }
 
 func TestCLAPStatePartsRoundTrip(t *testing.T) {
+	t.Parallel()
 	inst, err := claphost.Open(buildJACKCLAPFixture(t), claphost.OpenOptions{})
 	if err != nil {
 		t.Fatalf("clap.Open: %v", err)
@@ -206,6 +210,7 @@ func TestCLAPStatePartsRoundTrip(t *testing.T) {
 }
 
 func TestVST2StatePartsRoundTrip(t *testing.T) {
+	t.Parallel()
 	path := buildVST2ChunkFixture(t)
 	inst, err := vst2host.Open(path, vst2host.Options{SampleRate: 48000, BufferSize: 64})
 	if err != nil {

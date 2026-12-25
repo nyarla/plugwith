@@ -180,6 +180,7 @@ func TestProbeUnavailableHeaderKeepsTail(t *testing.T) {
 }
 
 func TestProbeDebug(t *testing.T) {
+	t.Parallel()
 	path := buildFixture(t)
 	var lines []string
 	_, err := ProbeWith(path, Options{Debug: func(line string) { lines = append(lines, line) }})
@@ -204,12 +205,14 @@ func TestProbeDebug(t *testing.T) {
 }
 
 func TestProbeMissingFile(t *testing.T) {
+	t.Parallel()
 	if _, err := Probe(filepath.Join(t.TempDir(), "missing.so")); err == nil {
 		t.Fatal("Probe returned no error for a missing plugin")
 	}
 }
 
 func TestScan(t *testing.T) {
+	t.Parallel()
 	path := copyFixtureForTest(t, buildFixture(t))
 	dir := filepath.Dir(path)
 
@@ -242,6 +245,7 @@ func TestScan(t *testing.T) {
 }
 
 func TestPluginPaths(t *testing.T) {
+	t.Parallel()
 	path := copyFixtureForTest(t, buildFixture(t))
 	dir := filepath.Dir(path)
 
@@ -274,6 +278,7 @@ func TestPluginPaths(t *testing.T) {
 }
 
 func TestProbeNormalizesRelativePath(t *testing.T) {
+	t.Parallel()
 	path := buildFixture(t)
 	cwd, err := os.Getwd()
 	if err != nil {

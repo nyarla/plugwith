@@ -11,6 +11,7 @@ import (
 )
 
 func TestVST2VersionString(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		version int32
 		want    string
@@ -28,6 +29,7 @@ func TestVST2VersionString(t *testing.T) {
 }
 
 func TestVST2UniqueIDString(t *testing.T) {
+	t.Parallel()
 	if got := vst2UniqueIDString(&vst2host.Info{HeaderAvailable: false}); got != "unknown" {
 		t.Errorf("unavailable header = %q, want unknown", got)
 	}
@@ -40,6 +42,7 @@ func TestVST2UniqueIDString(t *testing.T) {
 }
 
 func TestVST2IOString(t *testing.T) {
+	t.Parallel()
 	if got := vst2IOString(&vst2host.Info{HeaderAvailable: false, Inputs: 2, Outputs: 2}); got != "unknown" {
 		t.Errorf("unavailable header = %q", got)
 	}
@@ -49,6 +52,7 @@ func TestVST2IOString(t *testing.T) {
 }
 
 func TestVST2PrecisionString(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		info *vst2host.Info
 		want string
@@ -65,6 +69,7 @@ func TestVST2PrecisionString(t *testing.T) {
 }
 
 func TestVST2ParameterKind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		param vst2host.Parameter
 		want  string
@@ -81,6 +86,7 @@ func TestVST2ParameterKind(t *testing.T) {
 }
 
 func TestVST2AnswerString(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		answer int8
 		want   string
@@ -96,6 +102,7 @@ func TestVST2AnswerString(t *testing.T) {
 }
 
 func TestWriteVST2Info(t *testing.T) {
+	t.Parallel()
 	latency := uint32(42)
 	tail := uint32(321)
 	info := &vst2host.Info{
@@ -160,6 +167,7 @@ func TestWriteVST2Info(t *testing.T) {
 }
 
 func TestWriteVST2InfoUnknownLatencyTail(t *testing.T) {
+	t.Parallel()
 	info := &vst2host.Info{
 		Path:            "/tmp/gain.so",
 		PluginName:      "Gain",
@@ -176,6 +184,7 @@ func TestWriteVST2InfoUnknownLatencyTail(t *testing.T) {
 }
 
 func TestWriteVST2InfoInfiniteTail(t *testing.T) {
+	t.Parallel()
 	latency := uint32(0)
 	tail := ^uint32(0)
 	info := &vst2host.Info{
@@ -196,6 +205,7 @@ func TestWriteVST2InfoInfiniteTail(t *testing.T) {
 }
 
 func TestWriteVST2InfoUnavailableHeader(t *testing.T) {
+	t.Parallel()
 	info := &vst2host.Info{
 		Path:            "/tmp/unknown.so",
 		PluginName:      "Unknown",

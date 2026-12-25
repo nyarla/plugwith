@@ -9,6 +9,7 @@ import (
 )
 
 func TestGUIEmbedded(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -141,6 +142,7 @@ func TestGUIEmbedded(t *testing.T) {
 }
 
 func TestGUINonX11IsNotAnEditor(t *testing.T) {
+	t.Parallel()
 	// clap.gui without an X11 windowing API is a GUI, but not an editor this
 	// host can open. Keeping the two flags separate is X-26 / CL-08.
 	inst, err := Open(fixtureModule(t, "gain-waylandgui"), OpenOptions{})
@@ -160,6 +162,7 @@ func TestGUINonX11IsNotAnEditor(t *testing.T) {
 }
 
 func TestGUIAbsentIsNotAGUIOrEditor(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-nogui"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -172,6 +175,7 @@ func TestGUIAbsentIsNotAGUIOrEditor(t *testing.T) {
 }
 
 func TestGUIFloating(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-guifloat"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -213,6 +217,7 @@ func TestGUIFloating(t *testing.T) {
 }
 
 func TestGUIShowFailure(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-guifail"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -230,6 +235,7 @@ func TestGUIShowFailure(t *testing.T) {
 }
 
 func TestGUIClosedRequests(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		fixture      string
 		wasDestroyed bool

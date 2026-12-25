@@ -12,6 +12,7 @@ type sampleTestCase struct {
 }
 
 func TestNormalizeLatencySamples(t *testing.T) {
+	t.Parallel()
 	tests := []sampleTestCase{
 		{"negative", -1, 0},
 		{"large negative", -42, 0},
@@ -29,6 +30,7 @@ func TestNormalizeLatencySamples(t *testing.T) {
 }
 
 func TestNormalizeTailSamples(t *testing.T) {
+	t.Parallel()
 	tests := []sampleTestCase{
 		{"negative", -1, 0},
 		{"large negative", -42, 0},

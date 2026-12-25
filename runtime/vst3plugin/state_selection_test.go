@@ -124,6 +124,7 @@ func vst3StateFor(t *testing.T, cfg config, params []stateParam, chunk []byte) [
 }
 
 func TestSetStateRejectsStateForDifferentPlugin(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		cfg        config
@@ -369,6 +370,7 @@ func TestSetStateAcceptsStateForConfiguredPlugin(t *testing.T) {
 }
 
 func TestSetStateRejectionKeepsTheRunningPlugin(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	b, _ := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
 	b.active = true
@@ -389,6 +391,7 @@ func TestSetStateRejectionKeepsTheRunningPlugin(t *testing.T) {
 }
 
 func TestSetStateRejectedWhenClosed(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(1)
 	b, _ := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
 	b.closed.Store(true)
@@ -405,6 +408,7 @@ func TestSetStateRejectedWhenClosed(t *testing.T) {
 // bridge open a shared library. The bridge has no host yet, so any load would
 // be caused by the state alone.
 func TestSetStateNeverLoadsFromState(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	configured := filepath.Join(dir, "missing.vst3")
 	foreign := filepath.Join(dir, "foreign.vst3")
@@ -447,6 +451,7 @@ func TestSetStateNeverLoadsFromState(t *testing.T) {
 }
 
 func TestGetStateRecordsTheConfiguredSelection(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	host.params[0] = 0.4
 	b, _ := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3", PluginID: "abc", Name: "One"}, host)
@@ -467,6 +472,7 @@ func TestGetStateRecordsTheConfiguredSelection(t *testing.T) {
 }
 
 func TestGetStateWithoutHostRecordsTheSelection(t *testing.T) {
+	t.Parallel()
 	b, _ := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, nil)
 	state, err := decodeWrapperState(b.GetState())
 	if err != nil {
@@ -515,6 +521,7 @@ func (h *completeStateHosted) SetState(data []byte) error {
 }
 
 func TestGetStatePrefersCompleteState(t *testing.T) {
+	t.Parallel()
 	base := newStateTestHosted(1)
 	host := &completeStateHosted{stateTestHosted: base, state: []byte("complete-state")}
 	b, _ := newStateTestBridge(t, config{Plugin: "/plugins/complete.vst3"}, base)
@@ -536,6 +543,7 @@ func TestGetStatePrefersCompleteState(t *testing.T) {
 }
 
 func TestSetStatePrefersCompleteStateAndFallsBack(t *testing.T) {
+	t.Parallel()
 	base := newStateTestHosted(1)
 	host := &completeStateHosted{stateTestHosted: base}
 	b, _ := newStateTestBridge(t, config{Plugin: "/plugins/complete.vst3"}, base)
@@ -562,6 +570,7 @@ func TestSetStatePrefersCompleteStateAndFallsBack(t *testing.T) {
 }
 
 func TestSetStateRestoresParametersByStableID(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(3)
 	b, logs := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
 	ok := b.SetState(vst3StateFor(t, config{Plugin: "/opt/plugins/one.vst3"}, []stateParam{
@@ -590,6 +599,7 @@ func TestSetStateRestoresParametersByStableID(t *testing.T) {
 }
 
 func TestSetStateFallsBackToIndexForDuplicateIDs(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(3)
 	host.infos[0].ID = 100
 	host.infos[1].ID = 100
@@ -609,6 +619,7 @@ func TestSetStateFallsBackToIndexForDuplicateIDs(t *testing.T) {
 }
 
 func TestSetStateSkipsOutOfRangeParameterIndexes(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	b, logs := newStateTestBridge(t, config{Plugin: "/opt/plugins/one.vst3"}, host)
 	ok := b.SetState(vst3StateFor(t, config{Plugin: "/opt/plugins/one.vst3"}, []stateParam{

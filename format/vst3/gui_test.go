@@ -5,6 +5,7 @@ import (
 )
 
 func TestViewBeforeCreate(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -39,6 +40,7 @@ func TestViewBeforeCreate(t *testing.T) {
 }
 
 func TestViewSizeValidation(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -73,6 +75,7 @@ func TestViewSizeValidation(t *testing.T) {
 }
 
 func TestDestroyViewIdempotent(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -94,6 +97,7 @@ func TestDestroyViewIdempotent(t *testing.T) {
 }
 
 func TestCloseWithOpenView(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {

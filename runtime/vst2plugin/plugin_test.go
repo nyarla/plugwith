@@ -12,6 +12,7 @@ import (
 )
 
 func TestFillParameterProperties(t *testing.T) {
+	t.Parallel()
 	if got := unsafe.Sizeof(vst2.ParameterProperties{}); got != 152 {
 		t.Fatalf("ParameterProperties size = %d, want 152", got)
 	}
@@ -49,6 +50,7 @@ func TestFillParameterProperties(t *testing.T) {
 }
 
 func TestPinProperties(t *testing.T) {
+	t.Parallel()
 	plugin := &Plugin{inputs: 2, outputs: 2}
 	var props vst2.PinProperties
 	if got := plugin.pinProperties(unsafe.Pointer(&props), 0, true); got != 1 {
@@ -155,6 +157,7 @@ func TestPluginDispatchAndState(t *testing.T) {
 }
 
 func TestParseEvents(t *testing.T) {
+	t.Parallel()
 	events := vst2.Events(&vst2.MIDIEvent{
 		DeltaFrames: 3,
 		Data:        [3]byte{0x90, 60, 100},
@@ -179,6 +182,7 @@ type tailHosted struct {
 func (h *tailHosted) Tail() (int, bool) { return h.samples, h.ok }
 
 func TestGetTailSizeUsesInnerTail(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		samples int
@@ -205,6 +209,7 @@ func TestGetTailSizeUsesInnerTail(t *testing.T) {
 }
 
 func TestClampInitialDelay(t *testing.T) {
+	t.Parallel()
 	type testCase struct {
 		name    string
 		samples int
@@ -233,6 +238,7 @@ func TestClampInitialDelay(t *testing.T) {
 }
 
 func TestDecodeMIDIEvent(t *testing.T) {
+	t.Parallel()
 	validSize := int32(unsafe.Sizeof(vst2.MIDIEvent{}))
 	tests := []struct {
 		name     string

@@ -9,6 +9,7 @@ import (
 )
 
 func TestWriteASCII(t *testing.T) {
+	t.Parallel()
 	buf := make([]byte, 8)
 	for i := range buf {
 		buf[i] = 'x'
@@ -21,6 +22,7 @@ func TestWriteASCII(t *testing.T) {
 }
 
 func TestAsciiString(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		in   string
 		want string
@@ -37,6 +39,7 @@ func TestAsciiString(t *testing.T) {
 }
 
 func TestUniqueIDString(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		id   int32
 		want string
@@ -52,6 +55,7 @@ func TestUniqueIDString(t *testing.T) {
 }
 
 func TestFlagNames(t *testing.T) {
+	t.Parallel()
 	got := FlagNames(vst2.PluginHasEditor | vst2.PluginDoubleProcessing)
 	want := []string{"hasEditor", "doubleProcessing"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -63,6 +67,7 @@ func TestFlagNames(t *testing.T) {
 }
 
 func TestCategoryName(t *testing.T) {
+	t.Parallel()
 	if got := CategoryName(vst2.PluginCategorySynth); got != "Instrument" {
 		t.Errorf("CategoryName(Synth) = %q", got)
 	}
@@ -72,6 +77,7 @@ func TestCategoryName(t *testing.T) {
 }
 
 func TestHostCallbackDefaults(t *testing.T) {
+	t.Parallel()
 	h := &Host{}
 	cb := h.Callback()
 
@@ -146,6 +152,7 @@ func TestHostCallbackDefaults(t *testing.T) {
 }
 
 func TestHostCanDo(t *testing.T) {
+	t.Parallel()
 	h := &Host{}
 	cb := h.Callback()
 	canDo := func(name string) int64 {
@@ -196,6 +203,7 @@ func TestHostCanDo(t *testing.T) {
 }
 
 func TestHostProcessEvents(t *testing.T) {
+	t.Parallel()
 	h := &Host{}
 	events := vst2.Events()
 	defer events.Free()
@@ -215,6 +223,7 @@ func TestHostProcessEvents(t *testing.T) {
 }
 
 func TestCString(t *testing.T) {
+	t.Parallel()
 	buf := append([]byte("sendVstMidiEvent"), 0, 'x')
 	if got := cString(unsafe.Pointer(&buf[0])); got != "sendVstMidiEvent" {
 		t.Errorf("cString = %q", got)
@@ -225,6 +234,7 @@ func TestCString(t *testing.T) {
 }
 
 func TestHostForwardAndHooks(t *testing.T) {
+	t.Parallel()
 	h := &Host{}
 	cb := h.Callback()
 
@@ -274,6 +284,7 @@ func TestHostForwardAndHooks(t *testing.T) {
 }
 
 func TestHostTimeInfoFunc(t *testing.T) {
+	t.Parallel()
 	h := &Host{}
 	info := &vst2.TimeInfo{Tempo: 123}
 	h.TimeInfoFunc = func(flags vst2.TimeInfoFlag) *vst2.TimeInfo { return info }
@@ -287,6 +298,7 @@ func TestHostTimeInfoFunc(t *testing.T) {
 }
 
 func TestHostProcessLevelFuncTakesPrecedence(t *testing.T) {
+	t.Parallel()
 	h := &Host{ProcessLevel: vst2.ProcessLevelUser}
 	level := vst2.ProcessLevelRealtime
 	h.ProcessLevelFunc = func() vst2.ProcessLevel { return level }

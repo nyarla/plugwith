@@ -9,6 +9,7 @@ import (
 )
 
 func TestStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if !inst.HasState() {
 		t.Fatal("fixture has no state extension")
@@ -57,6 +58,7 @@ func TestStateRoundTrip(t *testing.T) {
 }
 
 func TestStateErrors(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	if err := inst.SetStateData([]byte("nope")); err == nil {
 		t.Fatal("short state was accepted")
@@ -73,6 +75,7 @@ func TestStateErrors(t *testing.T) {
 }
 
 func TestStateUnsupported(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-nostate", OpenOptions{})
 	if inst.HasState() {
 		t.Fatal("HasState = true")
@@ -89,6 +92,7 @@ func TestStateUnsupported(t *testing.T) {
 }
 
 func TestStatePluginFailure(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-statefail", OpenOptions{})
 	if !inst.HasState() {
 		t.Fatal("state-fail fixture lost clap.state")
@@ -102,6 +106,7 @@ func TestStatePluginFailure(t *testing.T) {
 }
 
 func TestStateAfterClose(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	_ = inst.Close()
 	if _, err := inst.State(); !errors.Is(err, ErrClosed) {

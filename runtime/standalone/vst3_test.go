@@ -9,6 +9,7 @@ import (
 )
 
 func TestVST3BusSummary(t *testing.T) {
+	t.Parallel()
 	if got := vst3BusSummary(nil); got != "none" {
 		t.Errorf("vst3BusSummary(nil) = %q", got)
 	}
@@ -35,6 +36,7 @@ func TestVST3BusSummary(t *testing.T) {
 }
 
 func TestWriteVST3InfoBuses(t *testing.T) {
+	t.Parallel()
 	info := &vst3host.Info{
 		Path:               "/plugins/Gain.vst3",
 		Format:             vst3host.Format,

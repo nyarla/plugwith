@@ -11,6 +11,7 @@ import (
 )
 
 func TestActivateValidation(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -51,6 +52,7 @@ func TestActivateValidation(t *testing.T) {
 }
 
 func TestReactivateWithoutDeactivate(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -76,6 +78,7 @@ func TestReactivateWithoutDeactivate(t *testing.T) {
 }
 
 func TestFloatOnlyRejectsDouble(t *testing.T) {
+	t.Parallel()
 	module := fixtureModule(t, "floatonly")
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -101,6 +104,7 @@ func TestFloatOnlyRejectsDouble(t *testing.T) {
 }
 
 func TestProcessValidation(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -150,6 +154,7 @@ func TestProcessValidation(t *testing.T) {
 }
 
 func TestInPlaceProcessing(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -182,6 +187,7 @@ func TestInPlaceProcessing(t *testing.T) {
 }
 
 func TestTakeRestartFlags(t *testing.T) {
+	t.Parallel()
 	info, module := probeMulti(t)
 	inst, err := Open(module, OpenOptions{PluginID: info.UniqueID})
 	if err != nil {
@@ -207,6 +213,7 @@ func TestTakeRestartFlags(t *testing.T) {
 }
 
 func TestClosedInstance(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -276,6 +283,7 @@ func TestClosedInstance(t *testing.T) {
 }
 
 func TestNilInstance(t *testing.T) {
+	t.Parallel()
 	var inst *Instance
 	if inst.SupportsFloat() || inst.SupportsDouble() {
 		t.Error("nil instance supports processing")
@@ -322,6 +330,7 @@ func TestNilInstance(t *testing.T) {
 }
 
 func TestConcurrentProcessSerialized(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {
@@ -374,6 +383,7 @@ func TestConcurrentProcessSerialized(t *testing.T) {
 }
 
 func TestOpenRejectsNonPlugin(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/notes.txt"
 	if err := os.WriteFile(path, []byte("not a plugin"), 0o644); err != nil {
 		t.Fatal(err)
@@ -387,6 +397,7 @@ func TestOpenRejectsNonPlugin(t *testing.T) {
 }
 
 func TestConcurrentCloseAndProcess(t *testing.T) {
+	t.Parallel()
 	module := buildModule(t)
 	inst, err := Open(module, OpenOptions{})
 	if err != nil {

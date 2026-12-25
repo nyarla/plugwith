@@ -8,6 +8,7 @@ import (
 )
 
 func TestOpenInfoLatencyAndTail(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -31,6 +32,7 @@ func TestOpenInfoLatencyAndTail(t *testing.T) {
 }
 
 func TestStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -75,6 +77,7 @@ func TestStateRoundTrip(t *testing.T) {
 }
 
 func TestStateWithoutExtension(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-nostate"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -93,6 +96,7 @@ func TestStateWithoutExtension(t *testing.T) {
 }
 
 func TestProcessOutputParameterChanges(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -123,6 +127,7 @@ func TestProcessOutputParameterChanges(t *testing.T) {
 }
 
 func TestProcessContextIsDeliveredToThePlugin(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

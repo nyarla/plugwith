@@ -28,6 +28,7 @@ func buildJACKVST2Fixture(t *testing.T) string {
 }
 
 func TestVST2RuntimeNotifiesPluginOfBufferSize(t *testing.T) {
+	t.Parallel()
 	inst, err := vst2host.Open(buildJACKVST2Fixture(t), vst2host.Options{
 		SampleRate: 48000,
 		BufferSize: 512,

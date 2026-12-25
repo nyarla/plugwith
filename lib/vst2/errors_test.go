@@ -6,6 +6,7 @@ import (
 )
 
 func TestLoadError(t *testing.T) {
+	t.Parallel()
 	var nilErr *LoadError
 	if got := nilErr.Error(); got != "<nil>" {
 		t.Errorf("nil LoadError = %q", got)
@@ -21,6 +22,7 @@ func TestLoadError(t *testing.T) {
 }
 
 func TestNilPluginMethods(t *testing.T) {
+	t.Parallel()
 	var p *Plugin
 	if got := p.Dispatch(PlugOpen, 0, 0, nil, 0); got != 0 {
 		t.Errorf("nil Dispatch = %d", got)
@@ -127,6 +129,7 @@ func TestNilPluginMethods(t *testing.T) {
 }
 
 func TestNoopHostCallback(t *testing.T) {
+	t.Parallel()
 	callback := NoopHostCallback()
 	if callback == nil {
 		t.Fatal("NoopHostCallback returned nil")

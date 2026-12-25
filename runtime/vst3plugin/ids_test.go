@@ -20,6 +20,7 @@ func testDescription() pluginhost.Description {
 }
 
 func TestPluginUIDsIgnoreSourcePathWithSourceID(t *testing.T) {
+	t.Parallel()
 	first := testDescription()
 	second := testDescription()
 	second.SourcePath = "/somewhere/else/Gain.vst3"
@@ -35,6 +36,7 @@ func TestPluginUIDsIgnoreSourcePathWithSourceID(t *testing.T) {
 }
 
 func TestPluginUIDsIgnoreSourcePathWithUniqueIDOnly(t *testing.T) {
+	t.Parallel()
 	first := testDescription()
 	first.SourceID = ""
 	second := first
@@ -48,6 +50,7 @@ func TestPluginUIDsIgnoreSourcePathWithUniqueIDOnly(t *testing.T) {
 }
 
 func TestPluginUIDsUseSourcePathWithoutStableIDs(t *testing.T) {
+	t.Parallel()
 	first := testDescription()
 	first.SourceID = ""
 	first.UniqueID = 0
@@ -62,6 +65,7 @@ func TestPluginUIDsUseSourcePathWithoutStableIDs(t *testing.T) {
 }
 
 func TestPluginUIDsDistinguishSourceAndController(t *testing.T) {
+	t.Parallel()
 	processor, controller := pluginUIDs(testDescription())
 	if isZeroUID(processor) {
 		t.Error("processor class ID is all zero")
@@ -75,6 +79,7 @@ func TestPluginUIDsDistinguishSourceAndController(t *testing.T) {
 }
 
 func TestPluginUIDsChangeWithSidecarIdentity(t *testing.T) {
+	t.Parallel()
 	first := testDescription()
 	second := first
 	second.Name = "Gain (wrapped)"

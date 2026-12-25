@@ -175,6 +175,7 @@ func TestKeepModuleLoadedFailureDoesNotStick(t *testing.T) {
 }
 
 func TestDescriptorErrors(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain-bundled-broken")
 	module, err := Open(path, Options{})
 	if err != nil {
@@ -213,6 +214,7 @@ func TestDescriptorErrors(t *testing.T) {
 }
 
 func TestSharedEntryProbe(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	infos, err := Probe(path, Options{})
 	if err != nil {
@@ -230,6 +232,7 @@ func TestSharedEntryProbe(t *testing.T) {
 }
 
 func TestConcurrentModuleCloseAndInstance(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	module, err := Open(path, Options{})
 	if err != nil {
@@ -259,6 +262,7 @@ func TestConcurrentModuleCloseAndInstance(t *testing.T) {
 }
 
 func TestConcurrentModuleOpenClose(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	module, err := Open(path, Options{})
 	if err != nil {
@@ -390,6 +394,7 @@ func TestModulesShareEntryByPath(t *testing.T) {
 }
 
 func TestSelectPluginCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain-bundled")
 	module, err := Open(path, Options{})
 	if err != nil {

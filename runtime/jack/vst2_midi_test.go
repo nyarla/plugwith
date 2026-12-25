@@ -18,6 +18,7 @@ func freeVST2Events(events *vst2.EventsPtr, sysex []vst2.SysExDataPtr) {
 }
 
 func TestMIDIToVST2(t *testing.T) {
+	t.Parallel()
 	events, sysex := midiToVST2([]*jacklib.MidiData{
 		{Time: 0, Buffer: []byte{0x90, 60, 100}},
 		{Time: 5, Buffer: []byte{0xC0, 5}},
@@ -86,6 +87,7 @@ func TestMIDIToVST2(t *testing.T) {
 }
 
 func TestMIDIToVST2DoesNotClampWithoutFrames(t *testing.T) {
+	t.Parallel()
 	events, sysex := midiToVST2([]*jacklib.MidiData{
 		{Time: 99, Buffer: []byte{0x90, 1, 2}},
 	}, 0)
@@ -103,6 +105,7 @@ func TestMIDIToVST2DoesNotClampWithoutFrames(t *testing.T) {
 }
 
 func TestMIDIToVST2Empty(t *testing.T) {
+	t.Parallel()
 	events, sysex := midiToVST2([]*jacklib.MidiData{
 		nil,
 		{Buffer: nil},
@@ -118,6 +121,7 @@ func TestMIDIToVST2Empty(t *testing.T) {
 }
 
 func TestVST2MIDIBytes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		event *vst2.MIDIEvent

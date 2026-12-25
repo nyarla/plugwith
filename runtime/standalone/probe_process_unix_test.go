@@ -10,6 +10,7 @@ import (
 )
 
 func TestConfigureProbeProcessSetsOwnProcessGroup(t *testing.T) {
+	t.Parallel()
 	cmd := exec.Command("/bin/sh", "-c", "exit 0")
 	configureProbeProcess(cmd)
 	if cmd.SysProcAttr == nil {
@@ -21,12 +22,14 @@ func TestConfigureProbeProcessSetsOwnProcessGroup(t *testing.T) {
 }
 
 func TestKillProbeProcessNilProcess(t *testing.T) {
+	t.Parallel()
 	if err := killProbeProcess(nil); !errors.Is(err, os.ErrProcessDone) {
 		t.Errorf("killProbeProcess(nil) = %v, want os.ErrProcessDone", err)
 	}
 }
 
 func TestKillProbeProcessAlreadyExited(t *testing.T) {
+	t.Parallel()
 	cmd := exec.Command("/bin/sh", "-c", "exit 0")
 	configureProbeProcess(cmd)
 	if err := cmd.Run(); err != nil {

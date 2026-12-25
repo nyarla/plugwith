@@ -19,6 +19,7 @@ func waitForTimer(t *testing.T, inst *Instance) {
 }
 
 func TestFireTimers(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	_ = inst.TakeRequests() // clear the requests made by Activate
 	if value, _ := inst.ParameterValue(5); value != 0 {
@@ -35,6 +36,7 @@ func TestFireTimers(t *testing.T) {
 }
 
 func TestFireTimersWithoutExtension(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain-notimer", OpenOptions{})
 	time.Sleep(30 * time.Millisecond)
 	inst.FireTimers()
@@ -44,6 +46,7 @@ func TestFireTimersWithoutExtension(t *testing.T) {
 }
 
 func TestFireTimersAfterClose(t *testing.T) {
+	t.Parallel()
 	inst := openFixture(t, "gain", OpenOptions{})
 	_ = inst.Close()
 	inst.FireTimers()

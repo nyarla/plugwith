@@ -11,6 +11,7 @@ import (
 )
 
 func TestProbeDescriptorOnly(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	infos, err := Probe(path)
 	if err != nil {
@@ -77,6 +78,7 @@ func TestProbeDescriptorOnly(t *testing.T) {
 }
 
 func TestProbeBundled(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain-bundled")
 	infos, err := Probe(path)
 	if err != nil {
@@ -108,6 +110,7 @@ func TestProbeBundled(t *testing.T) {
 }
 
 func TestProbeReportsBrokenBundledDescriptor(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain-bundled-broken")
 	infos, err := Probe(path)
 	if err == nil {
@@ -125,7 +128,8 @@ func TestProbeReportsBrokenBundledDescriptor(t *testing.T) {
 }
 
 func TestProbeDebug(t *testing.T) {
-	path := fixtureModule(t, "gain")
+	t.Parallel()
+	path := uniqueFixtureModule(t, "gain")
 	var lines []string
 	infos, err := ProbeWith(path, Options{Debug: func(line string) {
 		lines = append(lines, line)
@@ -145,6 +149,7 @@ func TestProbeDebug(t *testing.T) {
 }
 
 func TestProbeFilesystemErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		path string
@@ -168,6 +173,7 @@ func TestProbeFilesystemErrors(t *testing.T) {
 }
 
 func TestProbeFixtureErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		path string
@@ -191,6 +197,7 @@ func TestProbeFixtureErrors(t *testing.T) {
 }
 
 func TestProbeDescriptorOnlyPluginFailures(t *testing.T) {
+	t.Parallel()
 	// Probe never creates a plugin instance, so a broken create or init
 	// callback must not hide the descriptor.
 	for _, name := range []string{"nullcreate", "gain-badinit"} {
@@ -207,6 +214,7 @@ func TestProbeDescriptorOnlyPluginFailures(t *testing.T) {
 }
 
 func TestPreflightFilesystem(t *testing.T) {
+	t.Parallel()
 	if err := Preflight(""); err == nil {
 		t.Error("Preflight accepted an empty path")
 	}
@@ -223,6 +231,7 @@ func TestPreflightFilesystem(t *testing.T) {
 }
 
 func TestPreflightFixtures(t *testing.T) {
+	t.Parallel()
 	if err := Preflight(fixtureModule(t, "gain")); err != nil {
 		t.Errorf("Preflight(valid): %v", err)
 	}
@@ -239,6 +248,7 @@ func TestPreflightFixtures(t *testing.T) {
 }
 
 func TestPreflightReturnsCoreError(t *testing.T) {
+	t.Parallel()
 	err := Preflight(fixtureModule(t, "noentry"))
 	var coreErr *core.Error
 	if !errors.As(err, &coreErr) {
@@ -250,6 +260,7 @@ func TestPreflightReturnsCoreError(t *testing.T) {
 }
 
 func TestVersionAlias(t *testing.T) {
+	t.Parallel()
 	v := Version{Major: 1, Minor: 2, Revision: 10}
 	if !v.IsCompatible() || v.String() != "1.2.10" {
 		t.Errorf("version = %s (%v)", v, v.IsCompatible())
@@ -269,6 +280,7 @@ func writeTextFile(t *testing.T, content string) string {
 }
 
 func TestProbeNormalizesRelativePath(t *testing.T) {
+	t.Parallel()
 	path := fixtureModule(t, "gain")
 	cwd, err := os.Getwd()
 	if err != nil {

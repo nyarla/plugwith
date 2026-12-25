@@ -15,6 +15,7 @@ import (
 // the only place allowed to import the upstream vocabulary package; every
 // format, runtime, GUI and command package must use lib/vst2 instead.
 func TestVST2ImplementationUsesLocalLibrary(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

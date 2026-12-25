@@ -11,6 +11,7 @@ import (
 )
 
 func TestMakeVST2PortPlan(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		info *vst2host.Info
@@ -84,6 +85,7 @@ func TestMakeVST2PortPlan(t *testing.T) {
 }
 
 func TestMakeVST2PortPlanErrors(t *testing.T) {
+	t.Parallel()
 	for _, info := range []*vst2host.Info{
 		nil,
 		{HeaderAvailable: false, Kind: host.KindEffect, Inputs: 2, Outputs: 2},
@@ -96,6 +98,7 @@ func TestMakeVST2PortPlanErrors(t *testing.T) {
 }
 
 func TestVST2ClientName(t *testing.T) {
+	t.Parallel()
 	info := &vst2host.Info{PluginName: "My Synth: 1", FileName: "synth.so"}
 	if got, want := vst2ClientName("", info), "My_Synth__1"; got != want {
 		t.Errorf("vst2ClientName = %q, want %q", got, want)
@@ -109,6 +112,7 @@ func TestVST2ClientName(t *testing.T) {
 }
 
 func TestMIDIMessageLength(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status byte
 		want   int

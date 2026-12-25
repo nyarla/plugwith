@@ -311,6 +311,7 @@ func TestVST3HostedReactivateFailureKeepsPreviousSetup(t *testing.T) {
 }
 
 func TestReconfigureActiveRollsBackOnce(t *testing.T) {
+	t.Parallel()
 	var events []string
 	rate, block := 48000.0, 128
 	failed := false
@@ -358,6 +359,7 @@ func TestReconfigureActiveRollsBackOnce(t *testing.T) {
 }
 
 func TestReconfigureActiveFailsWhenRollbackFails(t *testing.T) {
+	t.Parallel()
 	rate, block := 44100.0, 64
 	var failure error
 	reconfigureActive(reactivation{
@@ -387,6 +389,7 @@ func TestReconfigureActiveFailsWhenRollbackFails(t *testing.T) {
 }
 
 func TestReconfigureActiveWithoutSettingsChange(t *testing.T) {
+	t.Parallel()
 	var failure error
 	activations := 0
 	reconfigureActive(reactivation{

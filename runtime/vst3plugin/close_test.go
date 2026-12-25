@@ -7,6 +7,7 @@ import (
 )
 
 func TestBridgeCloseMarksClosedAndRejectsExports(t *testing.T) {
+	t.Parallel()
 	host := newStateTestHosted(2)
 	bridge, _ := newStateTestBridge(t, config{Plugin: "/plugins/inner.vst3"}, host)
 	bridge.active = true
@@ -170,6 +171,7 @@ func TestBridgeCloseMarksClosedAndRejectsExports(t *testing.T) {
 }
 
 func TestBridgeCloseResetsStateWithoutHost(t *testing.T) {
+	t.Parallel()
 	bridge, _ := newStateTestBridge(t, config{}, nil)
 	bridge.active = true
 	bridge.editorOpen = true
@@ -185,6 +187,7 @@ func TestBridgeCloseResetsStateWithoutHost(t *testing.T) {
 }
 
 func TestBridgeValueRejectsClosedBridge(t *testing.T) {
+	t.Parallel()
 	_, _, id := newPanicBridge(t)
 	bridge := lookupBridge(id)
 	if bridge == nil {

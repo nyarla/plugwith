@@ -10,6 +10,7 @@ import (
 )
 
 func TestVST3ProcessContextFromTimeInfo(t *testing.T) {
+	t.Parallel()
 	if got := vst3ProcessContextFromTimeInfo(nil); got != (vst3host.ProcessContext{}) {
 		t.Errorf("nil time info = %+v, want zero context", got)
 	}
@@ -71,6 +72,7 @@ func TestVST3ProcessContextFromTimeInfo(t *testing.T) {
 }
 
 func TestCLAPContextFromTimeInfo(t *testing.T) {
+	t.Parallel()
 	if got := clapContextFromTimeInfo(nil); got != nil {
 		t.Errorf("nil time info = %+v, want nil", got)
 	}
@@ -123,6 +125,7 @@ func TestCLAPContextFromTimeInfo(t *testing.T) {
 }
 
 func TestFixedPointConversion(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		value float64
@@ -146,6 +149,7 @@ func TestFixedPointConversion(t *testing.T) {
 }
 
 func TestTimeInfoFromVST3ProcessContext(t *testing.T) {
+	t.Parallel()
 	ctx := vst3host.ProcessContext{
 		State: vst3host.ProcessPlaying | vst3host.ProcessCycleActive |
 			vst3host.ProcessRecording | vst3host.ProcessSystemTimeValid |
@@ -194,6 +198,7 @@ func TestTimeInfoFromVST3ProcessContext(t *testing.T) {
 }
 
 func TestVST3ContextRoundTrip(t *testing.T) {
+	t.Parallel()
 	original := &vst2.TimeInfo{
 		SamplePos:          100,
 		SampleRate:         44100,

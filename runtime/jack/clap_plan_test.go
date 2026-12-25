@@ -8,6 +8,7 @@ import (
 )
 
 func TestMakeCLAPPortPlan(t *testing.T) {
+	t.Parallel()
 	plan, err := makeCLAPPortPlan(
 		[]clap.AudioPort{{ChannelCount: 2}},
 		[]clap.AudioPort{{ChannelCount: 2}},
@@ -24,6 +25,7 @@ func TestMakeCLAPPortPlan(t *testing.T) {
 }
 
 func TestMakeCLAPPortPlanMIDIOnly(t *testing.T) {
+	t.Parallel()
 	plan, err := makeCLAPPortPlan(nil, nil, nil, []clap.NotePort{{ID: 1}})
 	if err != nil {
 		t.Fatalf("makeCLAPPortPlan: %v", err)
@@ -34,12 +36,14 @@ func TestMakeCLAPPortPlanMIDIOnly(t *testing.T) {
 }
 
 func TestMakeCLAPPortPlanEmpty(t *testing.T) {
+	t.Parallel()
 	if _, err := makeCLAPPortPlan(nil, nil, nil, nil); err == nil {
 		t.Fatal("makeCLAPPortPlan accepted a plugin without ports")
 	}
 }
 
 func TestChooseCLAPProcessMode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		supportsDouble bool
@@ -71,6 +75,7 @@ func TestChooseCLAPProcessMode(t *testing.T) {
 }
 
 func TestCLAPRuntimeDoubleBuffers(t *testing.T) {
+	t.Parallel()
 	r := &clapRuntime{
 		mode:        processModeDouble,
 		inChannels:  2,

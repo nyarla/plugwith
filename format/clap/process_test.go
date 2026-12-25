@@ -11,6 +11,7 @@ import (
 )
 
 func TestProcessCopiesAudioAndEvents(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{SampleRate: 48000, MaxFrames: 512})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -73,6 +74,7 @@ func TestProcessCopiesAudioAndEvents(t *testing.T) {
 }
 
 func TestProcessSplitsLargeBlocks(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -131,6 +133,7 @@ func TestProcessSplitsLargeBlocks(t *testing.T) {
 }
 
 func TestProcessEventTimeFiltering(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -163,6 +166,7 @@ func TestProcessEventTimeFiltering(t *testing.T) {
 }
 
 func TestProcessValidation(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -243,6 +247,7 @@ func TestProcessValidation(t *testing.T) {
 }
 
 func TestProcessInPlace(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -278,6 +283,7 @@ func TestProcessInPlace(t *testing.T) {
 }
 
 func TestProcessQueueParameter(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -327,6 +333,7 @@ func TestProcessQueueParameter(t *testing.T) {
 }
 
 func TestProcessStatusValues(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		fixture string
 		status  int32
@@ -367,6 +374,7 @@ func TestProcessStatusValues(t *testing.T) {
 }
 
 func TestProcessReset(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -401,6 +409,7 @@ func TestProcessReset(t *testing.T) {
 }
 
 func TestConcurrentProcess(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -438,6 +447,7 @@ func TestConcurrentProcess(t *testing.T) {
 }
 
 func TestProcessDoubleCopiesAudio(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{SampleRate: 48000, MaxFrames: 64})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -480,6 +490,7 @@ func TestProcessDoubleCopiesAudio(t *testing.T) {
 }
 
 func TestProcessDoubleRequiresEveryPort(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-partial64"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -499,6 +510,7 @@ func TestProcessDoubleRequiresEveryPort(t *testing.T) {
 }
 
 func TestProcessDoubleUnsupported(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-no64"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -518,6 +530,7 @@ func TestProcessDoubleUnsupported(t *testing.T) {
 }
 
 func TestProcessSleepStopsSplittingTheBlock(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-process-sleep"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -567,6 +580,7 @@ func TestProcessSleepStopsSplittingTheBlock(t *testing.T) {
 }
 
 func TestProcessTailKeepsSplittingTheBlock(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-process-tail"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -601,6 +615,7 @@ func TestProcessTailKeepsSplittingTheBlock(t *testing.T) {
 }
 
 func TestProcessRejectsMoreEventsThanTheBlockLimit(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -626,6 +641,7 @@ func TestProcessRejectsMoreEventsThanTheBlockLimit(t *testing.T) {
 }
 
 func TestProcessConvertsNotesForCLAPOnlyDialects(t *testing.T) {
+	t.Parallel()
 	inst, err := Open(fixtureModule(t, "gain-clapnotes"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

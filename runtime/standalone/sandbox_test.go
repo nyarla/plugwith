@@ -89,6 +89,7 @@ func requireProbeFixture(t *testing.T, path string) string {
 }
 
 func TestProbeTimeoutsDefaults(t *testing.T) {
+	t.Parallel()
 	if defaultProbeTimeouts.waitDelay != probeWaitDelay {
 		t.Errorf("default wait delay = %s, want %s", defaultProbeTimeouts.waitDelay, probeWaitDelay)
 	}
@@ -108,6 +109,7 @@ func TestProbeTimeoutsDefaults(t *testing.T) {
 }
 
 func TestProbePluginValidVST2(t *testing.T) {
+	t.Parallel()
 	path := requireProbeFixture(t, probeFixtures.valid)
 
 	infos, err := probePlugin(path, options{timeout: 10 * time.Second})
@@ -136,6 +138,7 @@ func TestProbePluginValidVST2(t *testing.T) {
 }
 
 func TestProbePluginMissingPluginIsReported(t *testing.T) {
+	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "missing.so")
 	infos, err := probePlugin(missing, options{timeout: 5 * time.Second})
 	if err == nil {
@@ -150,6 +153,7 @@ func TestProbePluginMissingPluginIsReported(t *testing.T) {
 }
 
 func TestProbePluginTimeoutKillsHangingPlugin(t *testing.T) {
+	t.Parallel()
 	path := requireProbeFixture(t, probeFixtures.hanging)
 
 	start := time.Now()
@@ -180,6 +184,7 @@ func TestProbePluginTimeoutKillsHangingPlugin(t *testing.T) {
 // longer writes results to stdout. It can only run as a child of plugwith,
 // where fd 3 is the private result pipe.
 func TestRunProbeChildRejectsDirectExecution(t *testing.T) {
+	t.Parallel()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -208,6 +213,7 @@ func TestRunProbeChildRejectsDirectExecution(t *testing.T) {
 // private result file and checks the wire format. It also verifies that the
 // plugin produces no output on stdout.
 func TestRunProbeChildWritesResultToFD3(t *testing.T) {
+	t.Parallel()
 	path := requireProbeFixture(t, probeFixtures.valid)
 	exe, err := os.Executable()
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 )
 
 func TestNormalizePluginPath(t *testing.T) {
+	t.Parallel()
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +102,7 @@ func TestSamePluginPath(t *testing.T) {
 }
 
 func TestSamePluginID(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		a    string

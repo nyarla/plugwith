@@ -240,6 +240,7 @@ func (h *recordingHosted) ProcessDouble(frames int, inputs, outputs [][]float64,
 }
 
 func TestMainThreadHostedDispatchesEveryMethod(t *testing.T) {
+	t.Parallel()
 	requireThreadIDs(t)
 
 	recorded := newRecordingHosted()
@@ -366,6 +367,7 @@ func (h *panicResumeHosted) Describe() Description {
 }
 
 func TestMainThreadHostedRecoversInnerPanic(t *testing.T) {
+	t.Parallel()
 	inner := &panicResumeHosted{}
 	main := startMainThread()
 	defer main.shutdown()
@@ -389,6 +391,7 @@ func TestMainThreadHostedRecoversInnerPanic(t *testing.T) {
 }
 
 func TestMainThreadHostedWithoutExecutorRunsInline(t *testing.T) {
+	t.Parallel()
 	recorded := newRecordingHosted()
 	host := newMainThreadHosted(recorded, nil, nil)
 	callerTID := currentThreadID()
