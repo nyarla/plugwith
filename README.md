@@ -510,8 +510,34 @@ $ PLUGWITH_VST3_PLUGIN=/usr/lib/vst/some-synth.so \
 | `PLUGWITH_VST3_VENDOR` | ベンダー名（既定: 内部プラグインのベンダー） |
 | `PLUGWITH_VST3_PRODUCT` | プロダクト名 |
 | `PLUGWITH_VST3_CONFIG` | 下記の設定ファイルを明示する |
-| `PLUGWITH_VST3_DEBUG` | `1` で読み込みとホストコールバックを stderr に表示する |
+| `PLUGWITH_VST3_LOG_LEVEL` | ログの最小レベル（`debug` / `info` / `warn` / `error`、既定 `info`） |
+| `PLUGWITH_VST3_LOG_FILE` | ログを標準エラー出力の代わりにファイルへ追記する |
+| `PLUGWITH_VST3_DEBUG` | `1` で debug ログを有効にする（`PLUGWITH_VST3_LOG_LEVEL=debug` の別名） |
 | `PLUGWITH_VST3_IDLE_THREAD` | `1` で `IRunLoop` の無いホスト向け補助 idle スレッドを有効にする（CLAP / JUCE では非推奨） |
+
+VST3 ラッパーはコマンドライン引数を受け取らないため、ログ設定は環境変数で
+指定します。`PLUGWITH_VST3_LOG_LEVEL` / `PLUGWITH_VST3_LOG_FILE` が設定されて
+いる場合は共通の `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE`
+（`plugwith-jack-client` と共通）より優先され、どちらも未指定なら既定の
+`info` と標準エラー出力を使います。`PLUGWITH_VST3_LOG_LEVEL` が未指定なら
+`PLUGWITH_VST3_DEBUG=1` が共通の `PLUGWITH_LOG_LEVEL` より優先され、
+`PLUGWITH_VST3_LOG_LEVEL` は旧 `PLUGWITH_VST3_DEBUG` より優先されます。不正な
+レベルや開けないログファイルでは stderr に警告を出し、既定の `info`・標準
+エラー出力へフォールバックします。ログは次の粒度で出力します。
+
+- `debug`: 代表的な VST3 ホスト呼び出し、C++ shim の editor timer / idle
+  診断、内部プラグインホストの診断に加え、サンプルレート、バッファサイズ、
+  チャンネル数、パラメータ / プログラム数、MIDI イベント数、処理ブロック数、
+  処理精度、レイテンシ / tail、transport、エディタサイズ、state・editor
+  状態、編集キューを含む詳細なストリーム状態
+- `info`: プラグインの読み込み、サンプルレート・バッファサイズの変更、
+  activate / deactivate、state 復元、エディタ開閉・リサイズ、終了などの
+  イベント
+- `warn`: 設定読み込み失敗、state 復元拒否・失敗、state 保存失敗・サイズ超過、
+  エディタ開始・リサイズ失敗、編集キュー溢れ、無音処理へのフォールバック、
+  process 失敗、内部プラグインの close 失敗など継続可能な問題
+- `error`: 内部プラグインの検査・読み込み失敗、activate 失敗、内部プラグイン
+  の停止、パニック回収など処理の継続が難しいエラー
 
 同じ `.so` を複数のプラグインで使う場合は、`.so` の隣に設定ファイルを
 置きます。設定ファイルは `<plugwith-vst3.so>.conf`、または拡張子を除いた
@@ -576,7 +602,7 @@ component / controller、CLAP は `clap.state`）、正規化パラメータ値�
 state はホストのプロジェクトファイルに保存されるため、読み込む側では
 中身を信頼しません。state に記録された内部プラグインのパス・ID は、
 現在の設定と照合し、一致しない state はパラメータも内部 chunk も含めて
-丸ごと拒否します。`setState` はその場合に失敗を返し、理由を stderr に
+丸ごと拒否します。`setState` はその場合に失敗を返し、理由をログに
 出力します。state から内部プラグインを切り替えることはできないため、
 別のプラグインへ差し替えたい場合は設定を変更してラッパーを読み込み直して
 ください。パスの比較では相対パス・絶対パス・シンボリックリンクの違いを
@@ -615,7 +641,7 @@ VST3 のクラス ID は内部プラグインの class ID / CLAP ID と表示名
 
 設定が見つからない場合や内部プラグインの読み込みに失敗した場合でも、
 `plugwith-vst3` は 2 in / 2 out のパススルー・プラグインとして読み込まれ、
-理由を stderr に出力します。
+理由をログに出力します。
 
 ## ネットワーク PoC
 
@@ -705,6 +731,8 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `bridge.go` — cgo export、内部プラグインのインスタンス管理、
   パラメータ・state・MIDI・エディタ操作。
 - `config` / `state` — `PLUGWITH_VST3_*`、sidecar、VST3 用の state chunk。
+  ログ設定は `PLUGWITH_VST3_LOG_LEVEL` / `PLUGWITH_VST3_LOG_FILE` と共通の
+  `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` から読み取る。
 
 `gui/x11` パッケージ:
 
@@ -733,9 +761,9 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `ConfigFromEnv` / `RegisterFlags` — `PLUGWITH_LOG_LEVEL` /
   `PLUGWITH_LOG_FILE` と `-log-level` / `-log-file` から設定を読み取る。
   環境変数を既定値にして、コマンドライン引数で上書きできる。
-- `plugwith-jack-client` と `plugwith-vst2` はこのパッケージを使ってログを
-  出力する。`plugwith-vst2` はコマンドライン引数を持たないため環境変数で
-  設定する。他のコマンド・runtime への組み込みは未実施。
+- `plugwith-jack-client`、`plugwith-vst2`、`plugwith-vst3` はこのパッケージを
+  使ってログを出力する。VST2 / VST3 ラッパーはコマンドライン引数を持たない
+  ため環境変数で設定する。他のコマンド・runtime への組み込みは未実施。
 
 `format` パッケージ:
 
