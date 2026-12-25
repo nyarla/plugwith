@@ -611,6 +611,7 @@ format/vst2/             lib/vst2 を使う VST2 ホスト側アダプタ
 format/vst3/             lib/vst3 を使う VST3 ホスト側アダプタ（CLI 用の Info / Parameter）
 format/clap/             lib/clap を使う CLAP ホスト側アダプタ（情報表示・音声処理・GUI ホスト）
 host/                    プラグイン形式に依存しない共通語彙（`Kind`）
+logging/                 全 runtime 共通のロギング基盤（レベル、標準出力 / ファイル出力、環境変数・フラグ設定）
 lib/vst3/include/       同梱した VST3 ヘッダ（MIT）
 lib/clap/include/       同梱した CLAP ヘッダ（MIT）
 format/vst2/testdata/    テスト用の最小ネイティブ VST2 プラグイン（C）
@@ -682,6 +683,19 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 
 - `Kind` — VST2 のカテゴリとフラグ、CLAP の features から決める
   プラグイン種別の共通語彙。
+
+`logging` パッケージ:
+
+- `Level` / `ParseLevel` — `debug` / `info` / `warn` / `error` の 4 段階。
+  既定は `info`。
+- `Logger` / `New` — `2026-12-25T10:20:30.123Z [INFO] message` 形式
+  （RFC3339 ミリ秒のタイムスタンプ、大文字のレベル、改行）で出力する。
+  既定の出力先は標準出力。`Config.File` を指定するとファイルへ追記する。
+  `Config.Output` は `File` 未指定時の出力先を差し替える（テスト・埋め込み用）。
+- `ConfigFromEnv` / `RegisterFlags` — `PLUGWITH_LOG_LEVEL` /
+  `PLUGWITH_LOG_FILE` と `-log-level` / `-log-file` から設定を読み取る。
+  環境変数を既定値にして、コマンドライン引数で上書きできる。
+- 現時点では共通基盤のみで、各コマンド・runtime からの利用は未実装。
 
 `format` パッケージ:
 
