@@ -214,7 +214,11 @@ func (m *mainThread) runServices() {
 	services := m.snapshotServices()
 	for _, service := range services {
 		if err := executeMainThreadTask(service.serviceTick); err != nil {
-			log.Printf("plugin main-thread service: %v", err)
+			if reporter, ok := service.(interface{ reportServiceError(error) }); ok {
+				reporter.reportServiceError(err)
+			} else {
+				log.Printf("plugin main-thread service: %v", err)
+			}
 		}
 	}
 }
@@ -236,14 +240,27 @@ func (m *mainThread) isCurrentThread() bool {
 	return tid != 0 && currentThreadID() == tid
 }
 
+type mainThreadPanicError struct {
+	message string
+}
+
+func (e *mainThreadPanicError) Error() string { return e.message }
+
 func executeMainThreadTask(fn func()) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("panic on the plugin main thread: %v\n%s", recovered, debug.Stack())
+			err = &mainThreadPanicError{
+				message: fmt.Sprintf("panic on the plugin main thread: %v\n%s", recovered, debug.Stack()),
+			}
 		}
 	}()
 	fn()
 	return nil
+}
+
+func isMainThreadPanic(err error) bool {
+	var panicErr *mainThreadPanicError
+	return errors.As(err, &panicErr)
 }
 
 // sharedMainThread is the single main thread for every inner VST3 and CLAP
@@ -311,7 +328,7 @@ type mainThreadHosted struct {
 	Hosted
 
 	main   *mainThread
-	logger *log.Logger
+	logger logSink
 
 	params atomic.Pointer[paramSnapshot]
 
@@ -336,9 +353,10 @@ type mainThreadHosted struct {
 }
 
 func newMainThreadHosted(inner Hosted, main *mainThread, logger *log.Logger) Hosted {
-	if logger == nil {
-		logger = log.Default()
-	}
+	return newMainThreadHostedWithLogger(inner, main, stdLogSink(logger))
+}
+
+func newMainThreadHostedWithLogger(inner Hosted, main *mainThread, logger logSink) Hosted {
 	h := &mainThreadHosted{
 		Hosted:    inner,
 		main:      main,
@@ -476,6 +494,10 @@ func (h *mainThreadHosted) storeParamChanges(changes []ParamChange) {
 	}
 }
 
+func (h *mainThreadHosted) reportServiceError(err error) {
+	h.report("main-thread service", err)
+}
+
 func (h *mainThreadHosted) report(op string, err error) {
 	if err == nil {
 		return
@@ -493,7 +515,11 @@ func (h *mainThreadHosted) report(op string, err error) {
 		h.errCount = 0
 	}
 	h.mu.Unlock()
-	h.logger.Printf("plugin main-thread call failed: %s", message)
+	if isMainThreadPanic(err) {
+		h.logger.Errorf("plugin main-thread call panicked: %s", message)
+		return
+	}
+	h.logger.Warnf("plugin main-thread call failed: %s", message)
 }
 
 func (h *mainThreadHosted) run(op string, fn func()) {

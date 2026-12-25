@@ -384,7 +384,25 @@ $ PLUGWITH_VST2_PLUGIN=/usr/lib/vst3/Surge.vst3 \
 | `PLUGWITH_VST2_VENDOR` | ベンダー名（既定: 内部プラグインのベンダー） |
 | `PLUGWITH_VST2_PRODUCT` | プロダクト名 |
 | `PLUGWITH_VST2_CONFIG` | 下記の設定ファイルを明示する |
-| `PLUGWITH_VST2_DEBUG` | `1` で読み込みとホストコールバックを stderr に表示する |
+| `PLUGWITH_VST2_LOG_LEVEL` | ログの最小レベル（`debug` / `info` / `warn` / `error`、既定 `info`） |
+| `PLUGWITH_VST2_LOG_FILE` | ログを標準エラー出力の代わりにファイルへ追記する |
+| `PLUGWITH_VST2_DEBUG` | `1` で debug ログを有効にする（`PLUGWITH_VST2_LOG_LEVEL=debug` の別名） |
+
+VST2 ラッパーはコマンドライン引数を受け取らないため、ログ設定は環境変数で
+指定します。`PLUGWITH_VST2_LOG_LEVEL` / `PLUGWITH_VST2_LOG_FILE` が設定されて
+いる場合は共通の `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE`
+（`plugwith-jack-client` と共通）より優先され、どちらも未指定なら既定の
+`info` と標準エラー出力を使います。ログは次の粒度で出力します。
+
+- `debug`: VST2 dispatch と内部プラグインホストのコールバックに加え、
+  サンプルレート、バッファサイズ、チャンネル数、MIDI イベント数、処理ブロック数、
+  レイテンシ / tail、処理精度、state・editor 状態を含む詳細なストリーム状態
+- `info`: プラグインの読み込み、サンプルレート・バッファサイズの変更、
+  activate / deactivate、state 復元、エディタ開閉、終了などのイベント
+- `warn`: 設定読み込み失敗、state 復元拒否・失敗、エディタ開始失敗、
+  無音処理へのフォールバック、process 失敗など継続可能な問題
+- `error`: AEffect 確保失敗、内部プラグインの読み込み・resume 失敗、
+  内部 VST3 / CLAP の停止、パニック回収など処理の継続が難しいエラー
 
 同じ `.so` を複数のプラグインで使う場合は、`.so` の隣に設定ファイルを
 置きます。設定ファイルは `<plugwith-vst2.so>.conf`、または拡張子を除いた
@@ -439,7 +457,7 @@ CLAP にはプログラムの概念がないため、プログラム操作はあ
 state はホストのプロジェクトファイルに保存されるため、読み込む側では
 中身を信頼しません。state に記録された内部プラグインのパス・ID は、
 現在の設定（環境変数・設定ファイル・`-ldflags`）と照合します。一致しない
-state はパラメータも内部 chunk も含めて丸ごと拒否し、理由を stderr に
+state はパラメータも内部 chunk も含めて丸ごと拒否し、理由をログに
 出力します。`effSetChunk` から内部プラグインを切り替えることはできない
 ため、別のプラグインへ差し替えたい場合は設定を変更してラッパーを読み込み
 直してください。パスの比較では相対パス・絶対パス・シンボリックリンクの
@@ -453,14 +471,14 @@ chunk を読み戻して反映を検証し、chunk 非対応や無視された�
 
 内部 VST2 の `effEditOpen` が失敗した場合はラッパーも失敗を返します。
 内部プラグインの `Resume` に失敗した場合は、外側ホストが成功と判断しても
-process は出力を無音で埋め、理由を stderr に出力します（VST2 の
+process は出力を無音で埋め、理由をログに出力します（VST2 の
 `effMainsChanged` には失敗を返す規約がありません）。外側ホストが time info
 を提供しない場合、内部 VST2 には `receiveVstTimeInfo` を提供すると嘘を
 つかず、`sendVstTimeInfo` も 0 を返します。
 
 設定が見つからない場合や内部プラグインの読み込みに失敗した場合でも、
 `plugwith-vst2` は 2 in / 2 out のパススルー・プラグインとして読み込まれ、
-理由を stderr に出力します。
+理由をログに出力します。
 
 ## VST3 プラグインとして使う
 
@@ -675,7 +693,9 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `Plugin` — VST2 の opcode、パラメータ、state chunk、エディタ、
   `audioMaster` コールバックを処理する。
 - `config` — `PLUGWITH_VST2_*` 環境変数、sidecar 設定ファイル、
-  `-ldflags -X` の既定値から内部プラグインを選ぶ。
+  `-ldflags -X` の既定値から内部プラグインを選ぶ。ログ設定は
+  `PLUGWITH_VST2_LOG_LEVEL` / `PLUGWITH_VST2_LOG_FILE` と共通の
+  `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` から読み取る。
 
 `runtime/vst3plugin` パッケージ:
 
@@ -713,8 +733,9 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `ConfigFromEnv` / `RegisterFlags` — `PLUGWITH_LOG_LEVEL` /
   `PLUGWITH_LOG_FILE` と `-log-level` / `-log-file` から設定を読み取る。
   環境変数を既定値にして、コマンドライン引数で上書きできる。
-- `plugwith-jack-client` はこのパッケージを使ってログを出力する。
-  他のコマンド・runtime への組み込みは未実施。
+- `plugwith-jack-client` と `plugwith-vst2` はこのパッケージを使ってログを
+  出力する。`plugwith-vst2` はコマンドライン引数を持たないため環境変数で
+  設定する。他のコマンド・runtime への組み込みは未実施。
 
 `format` パッケージ:
 

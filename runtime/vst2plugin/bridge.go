@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/nyarla/plugwith/internal/panicguard"
+	"github.com/nyarla/plugwith/logging"
 )
 
 var pluginMap sync.Map
@@ -78,7 +79,7 @@ func goBytes(ptr unsafe.Pointer, size int) []byte {
 // code holding one, and the report must still be delivered.
 func reportExportPanic() panicguard.Report {
 	return func(message string) {
-		newLogger().Printf("%s", message)
+		logFallbackError(message)
 	}
 }
 
@@ -88,10 +89,12 @@ func pluginPanicReport(plugin *Plugin) panicguard.Report {
 	}
 	return func(message string) {
 		if plugin.logger == nil {
-			newLogger().Printf("%s", message)
+			logFallbackError(message)
 			return
 		}
-		plugin.reportError("%s", message)
+		// The panic may have left plugin locks held, so write without taking
+		// p.mu or entering report's deduplication path.
+		plugin.logf(logging.LevelError, "%s", message)
 	}
 }
 
