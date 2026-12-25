@@ -1,9 +1,8 @@
 package pluginhost
 
 import (
-	"log"
-
 	"github.com/nyarla/plugwith/gui/x11"
+	"github.com/nyarla/plugwith/logging"
 )
 
 // editorEmbedder wraps the best-effort XEmbed handshake used by inner CLAP and
@@ -11,13 +10,13 @@ import (
 // pumps this embedder from the shared main-thread service.
 type editorEmbedder struct {
 	label  string
-	logger *log.Logger
+	logger logSink
 	debug  bool
 	embed  *x11.Embedder
 }
 
-func newEditorEmbedder(label string, logger *log.Logger, debug bool) editorEmbedder {
-	return editorEmbedder{label: label, logger: logger, debug: debug}
+func newEditorEmbedder(label string, logger logSink) editorEmbedder {
+	return editorEmbedder{label: label, logger: logger, debug: logger.enabled(logging.LevelDebug)}
 }
 
 // Open connects to the outer host's parent window and starts the XEmbed
@@ -28,11 +27,9 @@ func (e *editorEmbedder) Open(parent uintptr) {
 	if parent == 0 {
 		return
 	}
-	embedder, err := x11.OpenEmbedder(parent, e.label, e.logger, e.debug)
+	embedder, err := x11.OpenEmbedder(parent, e.label, e.logger.standard(logging.LevelDebug), e.debug)
 	if err != nil {
-		if e.debug && e.logger != nil {
-			e.logger.Printf("cannot start XEmbed for the %s: %v", e.label, err)
-		}
+		e.logger.Warnf("cannot start XEmbed for the %s: %v", e.label, err)
 		return
 	}
 	embedder.Embed()
@@ -44,8 +41,8 @@ func (e *editorEmbedder) Close() {
 	if e.embed == nil {
 		return
 	}
-	if err := e.embed.Close(); err != nil && e.debug && e.logger != nil {
-		e.logger.Printf("cannot close the %s X11 connection: %v", e.label, err)
+	if err := e.embed.Close(); err != nil {
+		e.logger.Warnf("cannot close the %s X11 connection: %v", e.label, err)
 	}
 	e.embed = nil
 }

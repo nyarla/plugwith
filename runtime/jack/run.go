@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/nyarla/plugwith/format"
+	"github.com/nyarla/plugwith/logging"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -44,7 +45,9 @@ Options:
   -double            use 64-bit audio for CLAP plugins that support it
   -state <file>      load plugin state from a file before starting
   -save-state <file> save plugin state to a file on exit
-  -debug             print plugin calls and host callbacks
+  -log-level <level> minimum log level: debug, info, warn, or error (default info)
+  -log-file <file>   append logs to this file instead of standard output
+  -debug             enable debug logging (alias for -log-level debug)
   -version           print the version
   -h, -help          print this message
 
@@ -70,6 +73,11 @@ the audio-ports extension get no audio ports.
 
 MIDI output ports are created only for plugins that can send events to their
 host. Connect the ports with a JACK patchbay or with jack_connect(1).
+
+The log level and destination can also be set with PLUGWITH_LOG_LEVEL and
+PLUGWITH_LOG_FILE. Log levels are debug (detailed plugin calls and stream
+state), info (routing and lifecycle events), warn (recoverable problems), and
+error (failures that stop the JACK client).
 `
 
 type config struct {
@@ -83,12 +91,29 @@ type config struct {
 	double        bool
 	debug         bool
 	version       bool
+	logger        *logging.Logger
+}
+
+type loggedError struct {
+	err error
+}
+
+func (e *loggedError) Error() string { return e.err.Error() }
+func (e *loggedError) Unwrap() error { return e.err }
+
+// debugEnabled reports whether plugin callbacks and editor diagnostics should
+// emit debug output.
+func (c config) debugEnabled() bool {
+	return c.debug || c.logger.Enabled(logging.LevelDebug)
 }
 
 // Main runs the JACK client CLI and returns the process exit code.
 func Main(args []string) int {
 	if err := Run(args); err != nil {
-		fmt.Fprintf(os.Stderr, "plugwith-jack-client: %v\n", err)
+		var logged *loggedError
+		if !errors.As(err, &logged) {
+			fmt.Fprintf(os.Stderr, "plugwith-jack-client: %v\n", err)
+		}
 		return 1
 	}
 	return 0
@@ -97,6 +122,10 @@ func Main(args []string) int {
 // Run executes the JACK client CLI.
 func Run(args []string) error {
 	var cfg config
+	logConfig, err := logging.ConfigFromEnv(nil)
+	if err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("plugwith-jack-client", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(fs.Output(), usageText) }
 	fs.StringVar(&cfg.name, "name", "", "JACK client name")
@@ -107,8 +136,9 @@ func Run(args []string) error {
 	fs.BoolVar(&cfg.guiFloating, "gui-floating", false, "use a floating CLAP GUI")
 	fs.BoolVar(&cfg.guiEmbedded, "gui-embedded", false, "force an embedded CLAP GUI")
 	fs.BoolVar(&cfg.double, "double", false, "use 64-bit audio for CLAP plugins that support it")
-	fs.BoolVar(&cfg.debug, "debug", false, "log plugin dispatches and host callbacks")
+	fs.BoolVar(&cfg.debug, "debug", false, "enable debug logging")
 	fs.BoolVar(&cfg.version, "version", false, "print the version")
+	logging.RegisterFlags(fs, &logConfig)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -119,28 +149,45 @@ func Run(args []string) error {
 		fmt.Println(Version)
 		return nil
 	}
+	if cfg.debug {
+		logConfig.Level = logging.LevelDebug
+	}
+	logger, err := logging.New(logConfig)
+	if err != nil {
+		return err
+	}
+	defer logger.Close()
+	cfg.logger = logger
+
+	fail := func(err error) error {
+		if err == nil {
+			return nil
+		}
+		logger.Error(err.Error())
+		return &loggedError{err: err}
+	}
 	if fs.NArg() != 1 {
 		fs.Usage()
-		return errors.New("exactly one plugin path is required")
+		return fail(errors.New("exactly one plugin path is required"))
 	}
 	path := fs.Arg(0)
 	detected, err := format.Detect(path)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if cfg.double && detected.Format != format.CLAP {
-		return errors.New("-double is only supported for CLAP plugins")
+		return fail(errors.New("-double is only supported for CLAP plugins"))
 	}
 	switch detected.Format {
 	case format.CLAP:
-		return runCLAPClient(path, cfg)
+		return fail(runCLAPClient(path, cfg))
 	case format.VST3:
-		return runVST3Client(path, cfg)
+		return fail(runVST3Client(path, cfg))
 	default:
 		if cfg.pluginID != "" {
-			return errors.New("-plugin-id is only supported for CLAP and VST3 plugins")
+			return fail(errors.New("-plugin-id is only supported for CLAP and VST3 plugins"))
 		}
-		return runVST2Client(path, cfg)
+		return fail(runVST2Client(path, cfg))
 	}
 }
 

@@ -3,7 +3,6 @@ package x11
 import (
 	"errors"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/jezek/xgb/xproto"
 	"github.com/nyarla/plugwith/format/clap"
 	"github.com/nyarla/plugwith/host"
+	"github.com/nyarla/plugwith/logging"
 )
 
 // CLAPEditor displays a CLAP plugin GUI in an X11 window.
@@ -20,7 +20,7 @@ import (
 // so Start and Pump must be called from the main thread of the JACK client.
 type CLAPEditor struct {
 	inst   *clap.Instance
-	logger *log.Logger
+	logger *logging.Logger
 	debug  bool
 
 	conn     *xgb.Conn
@@ -53,7 +53,7 @@ type CLAPEditor struct {
 }
 
 // NewCLAPEditor returns an editor for inst.
-func NewCLAPEditor(inst *clap.Instance, logger *log.Logger, debug bool) *CLAPEditor {
+func NewCLAPEditor(inst *clap.Instance, logger *logging.Logger, debug bool) *CLAPEditor {
 	return &CLAPEditor{
 		inst:   inst,
 		logger: logger,
@@ -98,7 +98,7 @@ func (e *CLAPEditor) start() error {
 	}
 	preferredAPI, preferredFloating, hasPreference := e.inst.GUIPreferredAPI()
 	if hasPreference && e.debug {
-		e.logger.Printf("CLAP GUI preference: api=%s floating=%v", preferredAPI, preferredFloating)
+		e.logger.Debugf("CLAP GUI preference: api=%s floating=%v", preferredAPI, preferredFloating)
 	}
 
 	switch {
@@ -134,8 +134,8 @@ func (e *CLAPEditor) start() error {
 	if !e.floating {
 		// X11 uses physical pixels, but plugins with their own scaling
 		// logic expect the host to state the scale explicitly.
-		if !e.inst.SetGUIScale(1) && e.debug {
-			e.logger.Printf("plugin ignored the CLAP GUI scale")
+		if !e.inst.SetGUIScale(1) {
+			e.logger.Debug("plugin ignored the CLAP GUI scale")
 		}
 	}
 
@@ -152,16 +152,14 @@ func (e *CLAPEditor) start() error {
 		if title := host.DisplayName(e.inst.Info.PluginName, e.inst.Info.FileName); title != "" {
 			e.inst.SuggestGUITitle(title)
 		}
-		if err := e.inst.ShowGUI(); err != nil && e.debug {
+		if err := e.inst.ShowGUI(); err != nil {
 			// Some older wrappers create and map the window in create()
 			// and leave show() at the always-false default.
-			e.logger.Printf("floating CLAP GUI show failed: %v (continuing)", err)
+			e.logger.Warnf("floating CLAP GUI show failed: %v (continuing)", err)
 		}
 		e.shown = true
 		e.started = time.Now()
-		if e.debug {
-			e.logger.Printf("opened floating CLAP GUI (%dx%d)", e.width, e.height)
-		}
+		e.logger.Debugf("opened floating CLAP GUI (%dx%d)", e.width, e.height)
 		return nil
 	}
 
@@ -178,8 +176,8 @@ func (e *CLAPEditor) start() error {
 	e.win = win
 
 	if !e.inst.CanResizeGUI() {
-		if err := e.setSizeHints(e.width, e.height); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 size hints: %v", err)
+		if err := e.setSizeHints(e.width, e.height); err != nil {
+			e.logger.Warnf("cannot set X11 size hints: %v", err)
 		}
 	}
 	// Map the parent before embedding. Some X11 toolkits query the parent
@@ -189,8 +187,8 @@ func (e *CLAPEditor) start() error {
 		return fmt.Errorf("cannot map X11 window: %w", err)
 	}
 	conn.Sync()
-	if !e.waitViewable(200*time.Millisecond) && e.debug {
-		e.logger.Printf("CLAP GUI host window did not become viewable before embedding")
+	if !e.waitViewable(200 * time.Millisecond) {
+		e.logger.Debug("CLAP GUI host window did not become viewable before embedding")
 	}
 	if err := e.inst.SetGUIParent(api, uintptr(win.id)); err != nil {
 		return err
@@ -200,9 +198,7 @@ func (e *CLAPEditor) start() error {
 		// Some toolkits finish their peer setup lazily. Give the X server
 		// and the WM a moment, then try once more.
 		time.Sleep(50 * time.Millisecond)
-		if e.debug {
-			e.logger.Printf("CLAP GUI show failed, retrying: %v", err)
-		}
+		e.logger.Warnf("CLAP GUI show failed, retrying: %v", err)
 		if retryErr := e.inst.ShowGUI(); retryErr != nil {
 			// Older clap-juce-extensions builds (used by Odin2, for
 			// example) attach and map the editor in set_parent but leave
@@ -213,9 +209,7 @@ func (e *CLAPEditor) start() error {
 				e.embedChildren()
 			}
 			if !e.floating && (e.hasChild() || e.waitChild(500*time.Millisecond)) {
-				if e.debug {
-					e.logger.Printf("CLAP GUI reported show failure after embedding; continuing because the plugin created an X11 child window")
-				}
+				e.logger.Warn("CLAP GUI reported show failure after embedding; continuing because the plugin created an X11 child window")
 			} else {
 				return retryErr
 			}
@@ -223,10 +217,8 @@ func (e *CLAPEditor) start() error {
 	}
 	e.shown = true
 	e.started = time.Now()
-	if e.debug {
-		e.logger.Printf("opened embedded CLAP GUI in X11 window 0x%x (%dx%d)",
-			uint32(win.id), e.width, e.height)
-	}
+	e.logger.Debugf("opened embedded CLAP GUI in X11 window 0x%x (%dx%d)",
+		uint32(win.id), e.width, e.height)
 	return nil
 }
 
@@ -310,14 +302,14 @@ func (e *CLAPEditor) Pump() bool {
 
 	requests := e.inst.TakeGUIRequests()
 	if requests.Closed {
-		e.logger.Printf("CLAP GUI closed by the plugin (destroyed=%v)", requests.WasDestroyed)
+		e.logger.Infof("CLAP GUI closed by the plugin (destroyed=%v)", requests.WasDestroyed)
 		e.pluginDestroyed = requests.WasDestroyed
 		e.signalDone()
 		return false
 	}
 	if requests.Hide {
-		if err := e.inst.HideGUI(); err != nil && e.debug {
-			e.logger.Printf("cannot hide CLAP GUI: %v", err)
+		if err := e.inst.HideGUI(); err != nil {
+			e.logger.Warnf("cannot hide CLAP GUI: %v", err)
 		}
 		e.shown = false
 		if !e.floating && e.conn != nil && e.win != nil {
@@ -326,8 +318,8 @@ func (e *CLAPEditor) Pump() bool {
 		}
 	}
 	if requests.Show {
-		if err := e.inst.ShowGUI(); err != nil && e.debug {
-			e.logger.Printf("cannot show CLAP GUI: %v", err)
+		if err := e.inst.ShowGUI(); err != nil {
+			e.logger.Warnf("cannot show CLAP GUI: %v", err)
 		} else {
 			e.shown = true
 		}
@@ -352,7 +344,7 @@ func (e *CLAPEditor) Pump() bool {
 			e.logWindowTree()
 		}
 		if e.EmbeddingFailed() {
-			e.logger.Printf("embedded CLAP GUI has no viewable child window")
+			e.logger.Warn("embedded CLAP GUI has no viewable child window")
 		}
 	}
 	return true
@@ -367,8 +359,8 @@ func (e *CLAPEditor) Close() {
 	e.closeOnce.Do(func() {
 		e.closed = true
 		if e.created && e.shown && !e.pluginDestroyed {
-			if err := e.inst.HideGUI(); err != nil && e.debug {
-				e.logger.Printf("cannot hide CLAP GUI: %v", err)
+			if err := e.inst.HideGUI(); err != nil {
+				e.logger.Warnf("cannot hide CLAP GUI: %v", err)
 			}
 			e.shown = false
 		}
@@ -432,8 +424,8 @@ func (e *CLAPEditor) embedChildren() {
 				[]uint32{uint32(xproto.EventMaskStructureNotify |
 					xproto.EventMaskPropertyChange |
 					xproto.EventMaskButtonPress)},
-			).Check(); err != nil && e.debug {
-				e.logger.Printf("cannot select events on CLAP GUI child 0x%x: %v", uint32(child), err)
+			).Check(); err != nil {
+				e.logger.Warnf("cannot select events on CLAP GUI child 0x%x: %v", uint32(child), err)
 			}
 		}
 
@@ -448,24 +440,20 @@ func (e *CLAPEditor) embedChildren() {
 		// the embedder to map their window; honoring it turns them into a
 		// black host window. The host hides the whole window on gui.hide().
 		shouldMap := true
-		if e.debug && embedded && !wantMapped {
-			e.logger.Printf("CLAP GUI child 0x%x has the XEMBED mapped flag cleared; mapping anyway", uint32(child))
+		if embedded && !wantMapped {
+			e.logger.Debugf("CLAP GUI child 0x%x has the XEMBED mapped flag cleared; mapping anyway", uint32(child))
 		}
 		if !e.announced[child] {
 			e.announced[child] = true
-			if e.debug {
-				e.logger.Printf("embedding CLAP GUI child 0x%x (xembed=%v, mapped=%v)",
-					uint32(child), embedded, shouldMap)
-			}
+			e.logger.Debugf("embedding CLAP GUI child 0x%x (xembed=%v, mapped=%v)",
+				uint32(child), embedded, shouldMap)
 			if embedded {
 				e.sendXEmbed(child, xembedAtom, 0, 0, uint32(e.win.id), 0) // EMBEDDED_NOTIFY
 			}
 		}
 		if shouldMap && attrs.MapState != xproto.MapStateViewable {
 			if err := xproto.MapWindowChecked(e.conn, child).Check(); err != nil {
-				if e.debug {
-					e.logger.Printf("cannot map CLAP GUI child 0x%x: %v", uint32(child), err)
-				}
+				e.logger.Warnf("cannot map CLAP GUI child 0x%x: %v", uint32(child), err)
 				continue
 			}
 			mapped = true
@@ -644,7 +632,7 @@ func (e *CLAPEditor) logWindowTree() {
 	}
 	children := e.windowChildren(e.win.id, 4)
 	if len(children) == 0 {
-		e.logger.Printf("CLAP GUI host window 0x%x has no child windows", uint32(e.win.id))
+		e.logger.Debugf("CLAP GUI host window 0x%x has no child windows", uint32(e.win.id))
 		return
 	}
 	xembedInfo, _ := internAtom(e.conn, "_XEMBED_INFO")
@@ -652,7 +640,7 @@ func (e *CLAPEditor) logWindowTree() {
 		attrs, aerr := xproto.GetWindowAttributes(e.conn, child).Reply()
 		geometry, gerr := xproto.GetGeometry(e.conn, xproto.Drawable(child)).Reply()
 		if aerr != nil || gerr != nil {
-			e.logger.Printf("CLAP GUI child 0x%x: cannot inspect", uint32(child))
+			e.logger.Debugf("CLAP GUI child 0x%x: cannot inspect", uint32(child))
 			continue
 		}
 		embedded := false
@@ -662,7 +650,7 @@ func (e *CLAPEditor) logWindowTree() {
 				embedded = true
 			}
 		}
-		e.logger.Printf("CLAP GUI child 0x%x: %dx%d at %d,%d depth=%d class=%d map_state=%d override_redirect=%v xembed=%v",
+		e.logger.Debugf("CLAP GUI child 0x%x: %dx%d at %d,%d depth=%d class=%d map_state=%d override_redirect=%v xembed=%v",
 			uint32(child), geometry.Width, geometry.Height, geometry.X, geometry.Y,
 			geometry.Depth, attrs.Class, attrs.MapState, attrs.OverrideRedirect, embedded)
 	}
@@ -714,8 +702,8 @@ func (e *CLAPEditor) createWindow(conn *xgb.Conn, width, height int) (*x11Window
 	if atom, err := internAtom(conn, "WM_CLASS"); err == nil {
 		class := append(append([]byte(title), 0), []byte("plugwith")...)
 		class = append(class, 0)
-		if err := changeProperty8(conn, wid, atom, xproto.AtomString, class); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 WM_CLASS: %v", err)
+		if err := changeProperty8(conn, wid, atom, xproto.AtomString, class); err != nil {
+			e.logger.Warnf("cannot set X11 WM_CLASS: %v", err)
 		}
 	}
 	if atom, err := internAtom(conn, "WM_PROTOCOLS"); err == nil {
@@ -725,8 +713,8 @@ func (e *CLAPEditor) createWindow(conn *xgb.Conn, width, height int) (*x11Window
 		win.wmDelete = atom
 	}
 	if win.wmProtocols != 0 && win.wmDelete != 0 {
-		if err := changeProperty32(conn, wid, win.wmProtocols, xproto.AtomAtom, []uint32{uint32(win.wmDelete)}); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 WM_PROTOCOLS: %v", err)
+		if err := changeProperty32(conn, wid, win.wmProtocols, xproto.AtomAtom, []uint32{uint32(win.wmDelete)}); err != nil {
+			e.logger.Warnf("cannot set X11 WM_PROTOCOLS: %v", err)
 		}
 	}
 	// Tell the window manager that this window wants the input focus. Without
@@ -739,8 +727,8 @@ func (e *CLAPEditor) createWindow(conn *xgb.Conn, width, height int) (*x11Window
 			1,           // initial_state = NormalState
 			0, 0, 0, 0, 0, 0,
 		}
-		if err := changeProperty32(conn, wid, atom, atom, values); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 WM_HINTS: %v", err)
+		if err := changeProperty32(conn, wid, atom, atom, values); err != nil {
+			e.logger.Warnf("cannot set X11 WM_HINTS: %v", err)
 		}
 	}
 	if atom, err := internAtom(conn, "WM_NORMAL_HINTS"); err == nil {
@@ -764,11 +752,9 @@ func (e *CLAPEditor) pumpEvents() bool {
 	for {
 		event, xerr := e.conn.PollForEvent()
 		if xerr != nil {
-			if e.debug {
-				e.logger.Printf("X11 error: %v", xerr)
-			}
+			e.logger.Debugf("X11 error: %v", xerr)
 			if e.pump.failed() {
-				e.logger.Printf("X11 event polling failed %d times in a row; closing the CLAP GUI: %v", e.pump.errors, xerr)
+				e.logger.Warnf("X11 event polling failed %d times in a row; closing the CLAP GUI: %v", e.pump.errors, xerr)
 				e.signalDone()
 				return true
 			}
@@ -776,7 +762,7 @@ func (e *CLAPEditor) pumpEvents() bool {
 		}
 		if event == nil {
 			if e.pump.connectionLost(e.conn) {
-				e.logger.Printf("X11 connection is no longer usable; closing the CLAP GUI")
+				e.logger.Warn("X11 connection is no longer usable; closing the CLAP GUI")
 				e.signalDone()
 				return true
 			}
@@ -786,7 +772,7 @@ func (e *CLAPEditor) pumpEvents() bool {
 		switch event := event.(type) {
 		case xproto.DestroyNotifyEvent:
 			if e.win != nil && event.Window == e.win.id {
-				e.logger.Printf("CLAP GUI X11 window was destroyed")
+				e.logger.Info("CLAP GUI X11 window was destroyed")
 				return true
 			}
 			delete(e.announced, event.Window)
@@ -797,7 +783,7 @@ func (e *CLAPEditor) pumpEvents() bool {
 				event.Type == e.win.wmProtocols &&
 				len(event.Data.Data32) > 0 &&
 				xproto.Atom(event.Data.Data32[0]) == e.win.wmDelete {
-				e.logger.Printf("CLAP GUI X11 window close was requested")
+				e.logger.Info("CLAP GUI X11 window close was requested")
 				return true
 			}
 		case xproto.ConfigureNotifyEvent:
@@ -856,22 +842,20 @@ func (e *CLAPEditor) applyResize(width, height int) {
 	} else {
 		width, height = e.width, e.height
 	}
-	if e.debug {
-		e.logger.Printf("CLAP GUI resize request: %dx%d -> %dx%d", e.width, e.height, width, height)
-	}
+	e.logger.Debugf("CLAP GUI resize request: %dx%d -> %dx%d", e.width, e.height, width, height)
 	if width == e.width && height == e.height {
 		// A rejected drag may still need the window put back.
 		e.configureWindow(width, height)
 		return
 	}
 	e.width, e.height = width, height
-	if err := e.inst.SetGUISize(width, height); err != nil && e.debug {
-		e.logger.Printf("cannot resize CLAP GUI: %v", err)
+	if err := e.inst.SetGUISize(width, height); err != nil {
+		e.logger.Warnf("cannot resize CLAP GUI: %v", err)
 	}
 	e.configureWindow(width, height)
 	if !e.inst.CanResizeGUI() {
-		if err := e.setSizeHints(width, height); err != nil && e.debug {
-			e.logger.Printf("cannot update X11 size hints: %v", err)
+		if err := e.setSizeHints(width, height); err != nil {
+			e.logger.Warnf("cannot update X11 size hints: %v", err)
 		}
 	}
 }
@@ -881,8 +865,8 @@ func (e *CLAPEditor) configureWindow(width, height int) {
 		return
 	}
 	if !e.inst.CanResizeGUI() {
-		if err := e.setSizeHints(width, height); err != nil && e.debug {
-			e.logger.Printf("cannot update X11 size hints: %v", err)
+		if err := e.setSizeHints(width, height); err != nil {
+			e.logger.Warnf("cannot update X11 size hints: %v", err)
 		}
 	}
 	err := xproto.ConfigureWindowChecked(
@@ -892,9 +876,7 @@ func (e *CLAPEditor) configureWindow(width, height int) {
 		[]uint32{uint32(width), uint32(height)},
 	).Check()
 	if err != nil {
-		if e.debug {
-			e.logger.Printf("cannot resize X11 window: %v", err)
-		}
+		e.logger.Warnf("cannot resize X11 window: %v", err)
 		return
 	}
 	e.conn.Sync()

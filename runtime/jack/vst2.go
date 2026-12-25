@@ -4,18 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	ossignal "os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
 	"github.com/nyarla/plugwith/gui/x11"
 	"github.com/nyarla/plugwith/host"
 	"github.com/nyarla/plugwith/lib/vst2"
+	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 	jacklib "github.com/xthexder/go-jack"
 	"pipelined.dev/signal"
@@ -35,7 +37,7 @@ type vst2Runtime struct {
 	host   *vst2host.Host
 	plan   portPlan
 	client *jacklib.Client
-	logger *log.Logger
+	logger *logging.Logger
 
 	audioIn  []*jacklib.Port
 	audioOut []*jacklib.Port
@@ -78,13 +80,21 @@ type vst2Runtime struct {
 	doneOnce sync.Once
 
 	sizeWarning atomic.Bool
+	xruns       atomic.Uint64
+
+	lastFrames    int
+	blocks        uint64
+	midiInEvents  uint64
+	midiOutEvents uint64
+
+	streamLogs streamLogState
 
 	// logs carries process-callback messages to the service loop without
 	// locking or allocating on the audio thread (X-06).
 	logs rtLog
 }
 
-func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*vst2Runtime, error) {
+func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Client, logger *logging.Logger) (*vst2Runtime, error) {
 	mode, err := chooseVST2ProcessMode(inst.Info)
 	if err != nil {
 		return nil, err
@@ -94,7 +104,7 @@ func newVST2Runtime(inst *vst2host.Instance, plan portPlan, client *jacklib.Clie
 		host:        inst.Host(),
 		plan:        plan,
 		client:      client,
-		logger:      logger,
+		logger:      orDiscardLogger(logger),
 		mode:        mode,
 		inChannels:  pluginhost.MaxInt(1, plan.audioIn),
 		outChannels: pluginhost.MaxInt(1, plan.audioOut),
@@ -127,6 +137,7 @@ func (r *vst2Runtime) start() error {
 	if err := r.registerPorts(); err != nil {
 		return err
 	}
+	r.logger.Infof("JACK ports registered: %s", strings.Join(r.portNames, ", "))
 	applyLatency(r.audioOut, r.latency)
 	// Tell the plugin about the MIDI support that the JACK ports provide.
 	r.host.SendEvents = r.plan.midiIn
@@ -142,7 +153,11 @@ func (r *vst2Runtime) start() error {
 	// Resume before activating the client: JACK may call the process
 	// callback as soon as the client is active.
 	r.plugin.Resume()
-	return configureJACKClient(r.client, r.process, r.bufferSizeChanged, r.sampleRateChanged, func() { r.signalDone() })
+	if err := configureJACKClientWithLogger(r.client, r.logger, &r.xruns, r.process, r.bufferSizeChanged, r.sampleRateChanged, func() { r.signalDone() }); err != nil {
+		return err
+	}
+	r.logStreamState(true)
+	return nil
 }
 
 func (r *vst2Runtime) stop() {
@@ -159,9 +174,61 @@ func (r *vst2Runtime) signalDone() {
 	r.doneOnce.Do(func() { close(r.done) })
 }
 
-// service drains messages queued by the process callback on the main thread.
+// service drains messages queued by the process callback and emits the debug
+// stream state on the main thread.
 func (r *vst2Runtime) service() {
 	r.logs.drain(r.logger)
+	r.logStreamState(false)
+}
+
+// streamSnapshot captures the current JACK stream state for debug logging.
+func (r *vst2Runtime) streamSnapshot() streamSnapshot {
+	r.mu.Lock()
+	sampleRate := 0
+	if r.host != nil {
+		sampleRate = int(r.host.SampleRate)
+	}
+	snapshot := streamSnapshot{
+		Format:        "VST2",
+		Active:        true,
+		Mode:          r.mode,
+		SampleRate:    sampleRate,
+		BufferSize:    r.bufferSize,
+		Capacity:      r.capacity,
+		LastFrames:    r.lastFrames,
+		InChannels:    r.inChannels,
+		OutChannels:   r.outChannels,
+		Blocks:        r.blocks,
+		MIDIInEvents:  r.midiInEvents,
+		MIDIOutEvents: r.midiOutEvents,
+		Transport:     r.transport,
+		HasTransport:  r.transport.FrameRate != 0 || r.transport.Frame != 0 || r.transport.State != 0,
+		XRuns:         r.xruns.Load(),
+		Ports:         append([]string(nil), r.portNames...),
+	}
+	client := r.client
+	r.mu.Unlock()
+	if client != nil {
+		snapshot.CPULoad = client.CPULoad()
+		snapshot.Realtime = client.IsRealtime()
+	}
+	return snapshot
+}
+
+func (r *vst2Runtime) logStreamState(force bool) {
+	logger := r.logger
+	if logger == nil {
+		return
+	}
+	if !logger.Enabled(logging.LevelDebug) {
+		r.mu.Lock()
+		transport := r.transport
+		r.mu.Unlock()
+		hasTransport := transport.FrameRate != 0 || transport.Frame != 0 || transport.State != 0
+		r.streamLogs.tickTransport(logger, transport, hasTransport)
+		return
+	}
+	r.streamLogs.tick(logger, time.Now(), r.streamSnapshot(), force)
 }
 
 func (r *vst2Runtime) registerPorts() error {
@@ -193,17 +260,20 @@ func (r *vst2Runtime) configureLocked(sampleRate, bufferSize int) {
 }
 
 func (r *vst2Runtime) bufferSizeChanged(nframes uint32) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	size := int(nframes)
 	if size <= 0 {
 		return 0
 	}
+	r.mu.Lock()
+	old := r.bufferSize
 	r.host.BufferSize = size
 	r.bufferSize = size
 	r.plugin.SetBufferSize(size)
 	r.allocateLocked(vst2RealtimeBufferFrames(size))
+	r.mu.Unlock()
+	if size != old {
+		r.logger.Infof("JACK buffer size changed: %d -> %d frames", old, size)
+	}
 	return 0
 }
 
@@ -216,15 +286,18 @@ func vst2RealtimeBufferFrames(bufferSize int) int {
 }
 
 func (r *vst2Runtime) sampleRateChanged(sampleRate uint32) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	if sampleRate == 0 {
 		return 0
 	}
+	r.mu.Lock()
+	old := r.host.SampleRate
 	rate := signal.Frequency(sampleRate)
 	r.host.SampleRate = rate
 	r.plugin.SetSampleRate(rate)
+	r.mu.Unlock()
+	if old != rate {
+		r.logger.Infof("JACK sample rate changed: %d -> %d Hz", int(old), sampleRate)
+	}
 	return 0
 }
 
@@ -288,6 +361,8 @@ func (r *vst2Runtime) process(nframes uint32) int {
 	}
 	r.updateBufferSizeLocked(frames)
 	r.frames = frames
+	r.lastFrames = frames
+	r.blocks++
 	r.updateTransport()
 
 	r.midiOutBuffer = nil
@@ -296,6 +371,7 @@ func (r *vst2Runtime) process(nframes uint32) int {
 	}
 	if r.midiIn != nil {
 		if events := r.midiIn.GetMidiEvents(nframes); len(events) > 0 {
+			r.midiInEvents += uint64(len(events))
 			r.sendEvents(events)
 		}
 	}
@@ -401,8 +477,10 @@ func (r *vst2Runtime) processPluginEvents(events *vst2.EventsPtr) {
 	for i := 0; i < events.NumEvents(); i++ {
 		switch event := events.Event(i).(type) {
 		case *vst2.MIDIEvent:
+			r.midiOutEvents++
 			r.writeMIDI(event.DeltaFrames, vst2MIDIBytes(event))
 		case *vst2.SysExMIDIEvent:
+			r.midiOutEvents++
 			r.writeMIDI(event.DeltaFrames, event.SysExDump.Bytes())
 		}
 	}
@@ -458,7 +536,7 @@ func copyToJackDouble(dst []jacklib.AudioSample, src []float64) {
 }
 
 func runVST2Client(path string, cfg config) error {
-	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
+	logger := orDiscardLogger(cfg.logger)
 
 	ctx, stopSignals := ossignal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -478,8 +556,8 @@ func runVST2Client(path string, cfg config) error {
 			h.ReceiveEvents = true
 		},
 	}
-	if cfg.debug {
-		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
+	if cfg.debugEnabled() {
+		opts.Debug = func(line string) { logger.Debugf("plugin: %s", line) }
 	}
 	inst, err := vst2host.Open(path, opts)
 	if err != nil {
@@ -492,7 +570,7 @@ func runVST2Client(path string, cfg config) error {
 		if !inst.Info.HasEditor {
 			return fmt.Errorf("plugin %s does not provide an editor", host.DisplayName(inst.Info.PluginName, inst.Info.FileName))
 		}
-		editor = x11.NewVST2Editor(inst, logger, cfg.debug)
+		editor = x11.NewVST2Editor(inst, logger, cfg.debugEnabled())
 		// Set this before the plugin is resumed so sizeWindow requests made
 		// from the audio thread can not race with a later assignment.
 		inst.Host().SizeWindow = editor.RequestSize
@@ -530,6 +608,7 @@ func runVST2Client(path string, cfg config) error {
 		}); err != nil {
 			return err
 		}
+		logger.Infof("loaded plugin state from %s", cfg.statePath)
 	}
 	if err := r.start(); err != nil {
 		return err
@@ -553,7 +632,7 @@ func runVST2Client(path string, cfg config) error {
 		inst.Info.TailSamples,
 		editor != nil,
 	)
-	logger.Printf("active; press Ctrl-C to quit")
+	logger.Info("active; press Ctrl-C to quit")
 
 	var editorDone <-chan struct{}
 	if editor != nil {

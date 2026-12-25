@@ -6,6 +6,7 @@ import (
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
+	"github.com/nyarla/plugwith/logging"
 )
 
 func TestNormalizeEditorSize(t *testing.T) {
@@ -105,7 +106,12 @@ func TestVST2EditorResizeUpdatesWindowAndSizeHints(t *testing.T) {
 	if win.wmSizeHints, err = internAtom(conn, "WM_SIZE_HINTS"); err != nil {
 		t.Fatalf("intern WM_SIZE_HINTS: %v", err)
 	}
-	editor := &VST2Editor{logger: log.Default()}
+	editorLogger, err := logging.New(logging.Config{Level: logging.LevelDebug})
+	if err != nil {
+		t.Fatalf("logging.New: %v", err)
+	}
+	defer editorLogger.Close()
+	editor := &VST2Editor{logger: editorLogger}
 
 	editor.resize(conn, win, 320, 240)
 	geometry, err := xproto.GetGeometry(conn, xproto.Drawable(window)).Reply()

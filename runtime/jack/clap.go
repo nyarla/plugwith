@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
 	goruntime "runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -20,6 +20,7 @@ import (
 	"github.com/nyarla/plugwith/internal/audiostop"
 	"github.com/nyarla/plugwith/internal/midi"
 	"github.com/nyarla/plugwith/internal/reactivate"
+	"github.com/nyarla/plugwith/logging"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -42,7 +43,7 @@ type clapRuntime struct {
 	inst   *clap.Instance
 	plan   portPlan
 	client *jacklib.Client
-	logger *log.Logger
+	logger *logging.Logger
 
 	audioIn  []*jacklib.Port
 	audioOut []*jacklib.Port
@@ -93,9 +94,17 @@ type clapRuntime struct {
 	paused    atomic.Bool
 
 	sampleRate  int
+	bufferSize  int
 	maxFrames   int
 	pendingRate atomic.Uint32
 	sizeWarning atomic.Bool
+	xruns       atomic.Uint64
+
+	lastFrames    int
+	blocks        uint64
+	midiInEvents  uint64
+	midiOutEvents uint64
+	streamLogs    streamLogState
 
 	// fatal holds a reactivation failure that stopped the plugin. The run
 	// loop reports it and exits instead of processing with an inactive
@@ -106,7 +115,7 @@ type clapRuntime struct {
 	hasTransport bool
 }
 
-func newCLAPRuntime(inst *clap.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger, mode processMode) *clapRuntime {
+func newCLAPRuntime(inst *clap.Instance, plan portPlan, client *jacklib.Client, logger *logging.Logger, mode processMode) *clapRuntime {
 	return &clapRuntime{
 		inst:        inst,
 		plan:        plan,
@@ -146,7 +155,7 @@ func clapGUIError(name string, hasGUI, hasEditor bool) error {
 }
 
 func runCLAPClient(path string, cfg config) error {
-	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
+	logger := orDiscardLogger(cfg.logger)
 
 	// CLAP wants create/activate/destroy on the "main thread". Pin this
 	// goroutine to one OS thread before the plugin is opened; the process
@@ -162,8 +171,8 @@ func runCLAPClient(path string, cfg config) error {
 	// JACK client has no reason to reclaim the mapping before shutdown
 	// (X-22).
 	opts := clap.OpenOptions{PluginID: cfg.pluginID, KeepModuleLoaded: true}
-	if cfg.debug {
-		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
+	if cfg.debugEnabled() {
+		opts.Debug = func(line string) { logger.Debugf("plugin: %s", line) }
 	}
 	inst, err := clap.Open(path, opts)
 	if err != nil {
@@ -212,6 +221,7 @@ func runCLAPClient(path string, cfg config) error {
 		}); err != nil {
 			return err
 		}
+		logger.Infof("loaded plugin state from %s", cfg.statePath)
 	}
 	if err := r.start(); err != nil {
 		return err
@@ -226,7 +236,7 @@ func runCLAPClient(path string, cfg config) error {
 			editor.Close()
 			editor = nil
 		}
-		e := x11.NewCLAPEditor(inst, logger, cfg.debug)
+		e := x11.NewCLAPEditor(inst, logger, cfg.debugEnabled())
 		e.SetFloating(floating)
 		e.SetEmbedded(embedded)
 		if err := e.Start(); err != nil {
@@ -247,7 +257,7 @@ func runCLAPClient(path string, cfg config) error {
 		if !floating && !cfg.guiEmbedded && isWaylandSession() && inst.GUISupported(clap.GUIApiX11, true) {
 			// Embedded X11 windows are unreliable under Xwayland: the host
 			// window can stay black even though set_parent/show succeeded.
-			logger.Printf("Wayland session detected; using a floating CLAP GUI")
+			logger.Info("Wayland session detected; using a floating CLAP GUI")
 			floating = true
 		}
 		if err := openEditor(floating, cfg.guiEmbedded); err != nil {
@@ -260,7 +270,7 @@ func runCLAPClient(path string, cfg config) error {
 					if alternateFloating {
 						mode = "floating"
 					}
-					logger.Printf("CLAP GUI failed to open: %v; retrying as %s", err, mode)
+					logger.Warnf("CLAP GUI failed to open: %v; retrying as %s", err, mode)
 					if retryErr := openEditor(alternateFloating, !alternateFloating); retryErr != nil {
 						return retryErr
 					}
@@ -290,7 +300,7 @@ func runCLAPClient(path string, cfg config) error {
 		inst.Info.TailSamples,
 		editor != nil,
 	)
-	logger.Printf("active; press Ctrl-C to quit")
+	logger.Info("active; press Ctrl-C to quit")
 
 	// Service host requests, deferred sample rate changes and the plugin GUI
 	// on the main thread, which is the thread the plugin was created on.
@@ -313,13 +323,12 @@ func runCLAPClient(path string, cfg config) error {
 					time.Since(editorStarted) < 2*time.Second &&
 					inst.GUISupported(clap.GUIApiX11, true) {
 					triedFloating = true
-					logger.Printf("embedded CLAP GUI closed immediately; retrying as a floating window")
+					logger.Warn("embedded CLAP GUI closed immediately; retrying as a floating window")
 					if err := openEditor(true, false); err != nil {
 						return false, err
 					}
 					return false, nil
 				}
-				logger.Printf("editor closed, shutting down")
 				return true, nil
 			}
 			if !triedFloating &&
@@ -328,7 +337,7 @@ func runCLAPClient(path string, cfg config) error {
 				editor.EmbeddingFailed() &&
 				inst.GUISupported(clap.GUIApiX11, true) {
 				triedFloating = true
-				logger.Printf("embedded CLAP GUI has no visible child window; retrying as a floating window")
+				logger.Warn("embedded CLAP GUI has no visible child window; retrying as a floating window")
 				if err := openEditor(true, false); err != nil {
 					return false, err
 				}
@@ -348,6 +357,7 @@ func (r *clapRuntime) start() error {
 		r.maxFrames = defaultMaxBlock
 	}
 	r.sampleRate = sampleRate
+	r.bufferSize = bufferSize
 
 	r.mu.Lock()
 	r.ensureBuffersLocked(bufferSize)
@@ -356,12 +366,17 @@ func (r *clapRuntime) start() error {
 	if err := r.registerPorts(); err != nil {
 		return err
 	}
+	r.logger.Infof("JACK ports registered: %s", strings.Join(r.portNames, ", "))
 	applyLatency(r.audioOut, r.inst.Info.LatencySamples)
 	if err := r.inst.Activate(float64(sampleRate), 1, uint32(r.maxFrames)); err != nil {
 		return err
 	}
 
-	return configureJACKClient(r.client, r.process, r.bufferSizeChanged, r.sampleRateChanged, func() { r.signalDone() })
+	if err := configureJACKClientWithLogger(r.client, r.logger, &r.xruns, r.process, r.bufferSizeChanged, r.sampleRateChanged, func() { r.signalDone() }); err != nil {
+		return err
+	}
+	r.logStreamState(true)
+	return nil
 }
 
 func (r *clapRuntime) stop() {
@@ -392,7 +407,7 @@ func (r *clapRuntime) stopProcessing(timeout time.Duration) {
 		return
 	}
 	r.clearAudioStop()
-	orDiscardLogger(r.logger).Printf("JACK did not run stop_processing on the audio thread; delivering it from a host audio thread")
+	r.logger.Warn("JACK did not run stop_processing on the audio thread; delivering it from a host audio thread")
 	r.mu.Lock()
 	clap.RunOnAudioThread(r.inst.StopProcessing)
 	r.mu.Unlock()
@@ -418,7 +433,6 @@ func (r *clapRuntime) clearAudioStop() {
 func (r *clapRuntime) fail(err error) {
 	r.paused.Store(true)
 	r.fatal.set(err)
-	orDiscardLogger(r.logger).Printf("%v; stopping the JACK client", err)
 	r.signalDone()
 }
 
@@ -469,6 +483,8 @@ func (r *clapRuntime) process(nframes uint32) int {
 	}
 	r.ensureBuffersLocked(frames)
 	r.frames = frames
+	r.lastFrames = frames
+	r.blocks++
 	r.updateTransport()
 
 	r.midiOutBuffer = nil
@@ -479,6 +495,7 @@ func (r *clapRuntime) process(nframes uint32) int {
 	var events []clap.MIDIEvent
 	if r.midiIn != nil {
 		events = r.clapMIDIEvents(r.midiIn.GetMidiEvents(nframes), frames)
+		r.midiInEvents += uint64(len(events))
 	}
 
 	for ch, port := range r.audioIn {
@@ -555,6 +572,7 @@ func (r *clapRuntime) process(nframes uint32) int {
 	}
 
 	if r.midiOut != nil {
+		r.midiOutEvents += uint64(len(result.Events))
 		for _, event := range result.Events {
 			r.writeMIDI(event, frames)
 		}
@@ -608,6 +626,17 @@ func (r *clapRuntime) writeMIDI(event clap.MIDIEvent, frames int) {
 func (r *clapRuntime) bufferSizeChanged(nframes uint32) int {
 	// The plugin stays activated with its original maximum frame count.
 	// Larger JACK buffers are split by Instance.Process.
+	size := int(nframes)
+	if size <= 0 {
+		return 0
+	}
+	r.mu.Lock()
+	old := r.bufferSize
+	r.bufferSize = size
+	r.mu.Unlock()
+	if size != old {
+		r.logger.Infof("JACK buffer size changed: %d -> %d frames", old, size)
+	}
 	return 0
 }
 
@@ -627,12 +656,61 @@ func (r *clapRuntime) service() {
 
 	r.handleRequests(true)
 	if rate := r.pendingRate.Swap(0); rate != 0 && int(rate) != r.sampleRate {
-		orDiscardLogger(r.logger).Printf("sample rate changed to %d Hz, reactivating the plugin", rate)
+		r.logger.Infof("sample rate changed to %d Hz, reactivating the plugin", rate)
 		r.reactivate(int(rate))
 		// Activation re-arms the plugin's requests; consume them so the next
 		// tick does not restart the plugin again.
 		r.handleRequests(false)
 	}
+	r.logStreamState(false)
+}
+
+// streamSnapshot captures the current JACK stream state for debug logging.
+func (r *clapRuntime) streamSnapshot() streamSnapshot {
+	r.mu.Lock()
+	snapshot := streamSnapshot{
+		Format:        "CLAP",
+		Active:        !r.paused.Load() && r.fatal.load() == nil,
+		Paused:        r.paused.Load(),
+		Failed:        r.fatal.load() != nil,
+		Mode:          r.mode,
+		SampleRate:    r.sampleRate,
+		BufferSize:    r.bufferSize,
+		MaxFrames:     r.maxFrames,
+		Capacity:      r.capacity,
+		LastFrames:    r.lastFrames,
+		InChannels:    r.inChannels,
+		OutChannels:   r.outChannels,
+		Blocks:        r.blocks,
+		MIDIInEvents:  r.midiInEvents,
+		MIDIOutEvents: r.midiOutEvents,
+		Transport:     r.transport,
+		HasTransport:  r.hasTransport,
+		XRuns:         r.xruns.Load(),
+		Ports:         append([]string(nil), r.portNames...),
+	}
+	client := r.client
+	r.mu.Unlock()
+	if client != nil {
+		snapshot.CPULoad = client.CPULoad()
+		snapshot.Realtime = client.IsRealtime()
+	}
+	return snapshot
+}
+
+func (r *clapRuntime) logStreamState(force bool) {
+	logger := r.logger
+	if logger == nil {
+		return
+	}
+	if !logger.Enabled(logging.LevelDebug) {
+		r.mu.Lock()
+		transport, hasTransport := r.transport, r.hasTransport
+		r.mu.Unlock()
+		r.streamLogs.tickTransport(logger, transport, hasTransport)
+		return
+	}
+	r.streamLogs.tick(logger, time.Now(), r.streamSnapshot(), force)
 }
 
 // handleRequests answers one batch of clap_host requests. A restart is
@@ -645,46 +723,46 @@ func (r *clapRuntime) handleRequests(allowRestart bool) {
 		r.inst.OnMainThread()
 	}
 	if requests.Process {
-		orDiscardLogger(r.logger).Printf("plugin requested processing")
+		r.logger.Debug("plugin requested processing")
 	}
 	if requests.ParameterRescan != 0 {
 		// JACK has no parameter UI; the request is consumed so it cannot
 		// accumulate, and the values are queried live by anyone that needs
 		// them.
-		orDiscardLogger(r.logger).Printf("plugin requested a parameter rescan (flags %#x)", requests.ParameterRescan)
+		r.logger.Debugf("plugin requested a parameter rescan (flags %#x)", requests.ParameterRescan)
 	}
 	if len(requests.ParameterClear) > 0 {
-		orDiscardLogger(r.logger).Printf("plugin cleared %d parameter references", len(requests.ParameterClear))
+		r.logger.Debugf("plugin cleared %d parameter references", len(requests.ParameterClear))
 	}
 	if requests.ParameterFlush {
 		// Pending host automation is delivered by the next process call.
 		// JACK has no main-thread flush path, so the request is only
 		// acknowledged here.
-		orDiscardLogger(r.logger).Printf("plugin requested a parameter flush")
+		r.logger.Debug("plugin requested a parameter flush")
 	}
 	if requests.StateDirty {
-		orDiscardLogger(r.logger).Printf("plugin marked its state dirty")
+		r.logger.Debug("plugin marked its state dirty")
 	}
 	if requests.LatencyChanged || requests.TailChanged {
 		latency, tail := r.inst.RefreshLatencyTail()
 		applyLatency(r.audioOut, &latency)
-		orDiscardLogger(r.logger).Printf("plugin changed latency/tail: %d samples latency, %d samples tail", latency, tail)
+		r.logger.Infof("plugin changed latency/tail: %s latency, %s tail", latencyString(&latency), tailString(&tail))
 	}
 	if requests.AudioPortsRescan != 0 || requests.NotePortsRescan != 0 {
 		// A JACK client cannot change its registered port layout without
 		// dropping the connections that name those ports. The rescan is
 		// acknowledged in the log instead of resizing the client in place.
-		orDiscardLogger(r.logger).Printf("plugin requested a port rescan (audio %#x, note %#x); restart the client to apply it",
+		r.logger.Warnf("plugin requested a port rescan (audio %#x, note %#x); restart the client to apply it",
 			requests.AudioPortsRescan, requests.NotePortsRescan)
 	}
 	if requests.Restart {
 		if allowRestart {
-			orDiscardLogger(r.logger).Printf("plugin requested a restart")
+			r.logger.Info("plugin requested a restart")
 			r.reactivate(r.sampleRate)
 			// Drain the requests the plugin made from the activate callback.
 			r.handleRequests(false)
 		} else {
-			orDiscardLogger(r.logger).Printf("consumed a restart request generated by the last activation")
+			r.logger.Debug("consumed a restart request generated by the last activation")
 		}
 	}
 }
@@ -716,7 +794,7 @@ func (r *clapRuntime) reactivate(sampleRate int) {
 			return r.inst.Activate(float64(currentRate), 1, uint32(r.maxFrames))
 		},
 		Fail: r.fail,
-		Logf: orDiscardLogger(r.logger).Printf,
+		Logf: r.logger.Warnf,
 	})
 	if result == reactivate.Failed {
 		return
