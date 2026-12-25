@@ -619,6 +619,33 @@ func TestPoCLoopbackPluginHostCrashNotifiesCtlAndCleansUp(t *testing.T) {
 	assertRunDirEntries(t, runDir, "plugin-host.pid")
 }
 
+func stopLoopbackProcess(t *testing.T, pid int) {
+	t.Helper()
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatalf("stop process %d: %v", pid, err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	statusPath := fmt.Sprintf("/proc/%d/status", pid)
+	for {
+		data, err := os.ReadFile(statusPath)
+		if err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if !strings.HasPrefix(line, "State:") {
+					continue
+				}
+				fields := strings.Fields(line)
+				if len(fields) >= 2 && (fields[1] == "T" || fields[1] == "t") {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for process %d to stop (last error: %v)", pid, err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func TestPoCLoopbackControlTimeoutAndCleanup(t *testing.T) {
 	requireLoopbackEnvironment(t)
 	pluginPath := nativeGainFixture(t)
@@ -660,9 +687,7 @@ func TestPoCLoopbackControlTimeoutAndCleanup(t *testing.T) {
 	if _, err := c.CreateSession(context.Background(), "timeout"); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	if err := syscall.Kill(agentProc.PID(), syscall.SIGSTOP); err != nil {
-		t.Fatalf("stop agent process: %v", err)
-	}
+	stopLoopbackProcess(t, agentProc.PID())
 	resumed := false
 	resume := func() {
 		if !resumed {

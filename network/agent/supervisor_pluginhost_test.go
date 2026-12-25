@@ -155,6 +155,33 @@ func waitProcessGone(t *testing.T, pid int) {
 	}
 }
 
+func stopProcess(t *testing.T, pid int) {
+	t.Helper()
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatalf("stop pluginHost %d: %v", pid, err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	statusPath := fmt.Sprintf("/proc/%d/status", pid)
+	for {
+		data, err := os.ReadFile(statusPath)
+		if err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if !strings.HasPrefix(line, "State:") {
+					continue
+				}
+				fields := strings.Fields(line)
+				if len(fields) >= 2 && (fields[1] == "T" || fields[1] == "t") {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for pluginHost %d to stop (last error: %v)", pid, err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func waitUDPPortFree(t *testing.T, port uint16) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -702,9 +729,7 @@ exec sleep 30
 		})
 		requestOK(t, conn, proto.TypeStreamStart, "sess-hang-close", &proto.StreamStart{StreamID: 9})
 		pid := waitPIDFile(t, pidFile)
-		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-			t.Fatalf("stop pluginHost %d: %v", pid, err)
-		}
+		stopProcess(t, pid)
 
 		start := time.Now()
 		perr := requestError(t, conn, proto.TypeStreamClose, "sess-hang-close", &proto.StreamClose{StreamID: 9})
@@ -768,9 +793,7 @@ exec sleep 30
 			t.Fatalf("instance.create result = %#v", msg.Result)
 		}
 		pid := waitPIDFile(t, pidFile)
-		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-			t.Fatalf("stop pluginHost %d: %v", pid, err)
-		}
+		stopProcess(t, pid)
 
 		start := time.Now()
 		perr := requestError(t, conn, proto.TypeInstanceDestroy, "sess-hang-destroy", &proto.InstanceDestroy{InstanceID: info.InstanceID})
@@ -811,9 +834,7 @@ exec sleep 30
 			t.Fatalf("instance.create result = %#v", msg.Result)
 		}
 		pid := waitPIDFile(t, pidFile)
-		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-			t.Fatalf("stop pluginHost %d: %v", pid, err)
-		}
+		stopProcess(t, pid)
 
 		start := time.Now()
 		if err := sup.Close(); err != nil {

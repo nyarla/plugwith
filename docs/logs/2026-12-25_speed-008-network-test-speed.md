@@ -73,3 +73,19 @@ Caster が最終作業ツリーに対して実行し、すべて合格した。�
 - 短縮したタイムアウトでも `-race -count=10`、`GOMAXPROCS=1 -race -count=3`、32 CPU ホッグ負荷下の `-race -count=3` がすべて成功し、flaky・データ競合は検出されなかった。
 - Caster から、loopback の 100ms duration は 4 パケット往復の完了を前提とし、80ms の `RequestTimeout` は同一デーモン上のセットアップ RPC にも適用されるため、極端に遅い環境では余裕が小さいという参考指摘があった。今回の追加負荷検証では再現せず、変更要求はなし。
 - 共有 gain フィクスチャは `internal/fixturecache` の内容アドレスキャッシュに置かれ、`sync.Once` はテストプロセス内の再取得のみを省略する。`-short` / 非 Linux / コンパイラ未検出時の skip は維持した。
+
+## 追記: SIGSTOP 直後の競合による `stream_close_timeout` 失敗の修正
+
+- ユーザー実行で `TestSupervisorHungPluginHostTimeoutsForceKillAndNotify/stream_close_timeout` が `request stream.close succeeded, want error` で失敗した。
+- 原因: `SIGSTOP` を送った直後は対象プロセスの停止完了を待たずに次のリクエストを送っていたため、停止が反映される前に pluginHost が `stream.close` を処理して成功応答を返す競合があった。タイムアウト値の長さではなく、テスト側の信号同期の問題。
+- 修正:
+  - `network/agent/supervisor_pluginhost_test.go` に `stopProcess` を追加し、`SIGSTOP` 後に `/proc/<pid>/status` の `State:` が `T`（または `t`）になるまで最大 3 秒待ってからリクエストを送るようにした。`stream_close_timeout`、`instance_destroy_timeout`、`supervisor_shutdown_timeout` の 3 箇所に適用した。
+  - 同種の競合が残っていた `network/loopback/failure_test.go` の `TestPoCLoopbackControlTimeoutAndCleanup` にも `stopLoopbackProcess` を追加し、agent プロセスの停止完了を待ってから `instance.create` を送るようにした。
+- Caster 再検証（すべて成功）:
+  - `network/agent -run TestSupervisorHungPluginHostTimeoutsForceKillAndNotify/stream_close_timeout -count=20`: PASS
+  - `network/agent -run TestSupervisorHungPluginHostTimeoutsForceKillAndNotify -count=10`: PASS
+  - `-race network/agent -run TestSupervisorHungPluginHostTimeoutsForceKillAndNotify -count=10`: PASS（DATA RACE なし）
+  - `network/loopback -run TestPoCLoopbackControlTimeoutAndCleanup -count=20`: PASS
+  - `-race ./network/loopback ./network/agent ./network/daemon -count=3`: PASS（DATA RACE なし）
+  - `go test ./... -count=1` / `-short` / `-race` / `-race -short`: すべて PASS
+  - `go vet ./...` / `gofmt -l` / `git diff --check`: すべて成功
