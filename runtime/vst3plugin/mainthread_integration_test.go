@@ -71,26 +71,6 @@ func buildTracedVST3Inner(t *testing.T) string {
 	return out
 }
 
-func buildVST3WrapperForThreadTest(t *testing.T) string {
-	t.Helper()
-	goTool, err := exec.LookPath("go")
-	if err != nil {
-		t.Skipf("go tool not available: %v", err)
-	}
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(t.TempDir(), "plugwith-vst3.so")
-	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", out,
-		filepath.Join(root, "cmd", "plugwith-vst3"))
-	cmd.Dir = root
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
-	}
-	return out
-}
-
 func callVST3OnAnotherThread(t *testing.T, fn func() error) {
 	t.Helper()
 	done := make(chan error, 1)
@@ -102,7 +82,7 @@ func callVST3OnAnotherThread(t *testing.T, fn func() error) {
 
 func TestVST3WrapperKeepsVST3MainThread(t *testing.T) {
 	inner := buildTracedVST3Inner(t)
-	wrapper := buildVST3WrapperForThreadTest(t)
+	wrapper := buildVST3Wrapper(t)
 	trace := filepath.Join(t.TempDir(), "vst3-thread-trace")
 
 	t.Setenv("PLUGWITH_VST3_PLUGIN", inner)

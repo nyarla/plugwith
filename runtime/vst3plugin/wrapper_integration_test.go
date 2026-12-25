@@ -9,32 +9,6 @@ import (
 	vst3host "github.com/nyarla/plugwith/format/vst3"
 )
 
-func buildVST3WrapperIntegration(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping c-shared and native fixture builds in short mode")
-	}
-	if runtime.GOOS != "linux" {
-		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
-	}
-	goTool, err := exec.LookPath("go")
-	if err != nil {
-		t.Skipf("go tool not available: %v", err)
-	}
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(t.TempDir(), "plugwith-vst3.so")
-	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", out,
-		filepath.Join(root, "cmd", "plugwith-vst3"))
-	cmd.Dir = root
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
-	}
-	return out
-}
-
 func buildVST3GainInnerIntegration(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
@@ -80,7 +54,7 @@ func clearVST3WrapperEnvironment(t *testing.T) {
 
 func TestVST3WrapperStateMultipleInstancesAndEditor(t *testing.T) {
 	inner := buildVST3GainInnerIntegration(t)
-	wrapper := buildVST3WrapperIntegration(t)
+	wrapper := buildVST3Wrapper(t)
 	clearVST3WrapperEnvironment(t)
 	t.Setenv("PLUGWITH_VST3_PLUGIN", inner)
 

@@ -84,26 +84,6 @@ func buildTracedCLAPForVST2Wrapper(t *testing.T) string {
 	return out
 }
 
-func buildVST2Wrapper(t *testing.T) string {
-	t.Helper()
-	goTool, err := exec.LookPath("go")
-	if err != nil {
-		t.Skipf("go tool not available: %v", err)
-	}
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(t.TempDir(), "plugwith-vst2.so")
-	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", out,
-		filepath.Join(root, "cmd", "plugwith-vst2"))
-	cmd.Dir = root
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
-	}
-	return out
-}
-
 func callOnAnotherThread(t *testing.T, fn func() error) {
 	t.Helper()
 	done := make(chan error, 1)

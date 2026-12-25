@@ -24,10 +24,6 @@ func TestVST3WrapperExposesVST3Programs(t *testing.T) {
 	if err != nil {
 		t.Skipf("C++ compiler not available: %v", err)
 	}
-	goTool, err := exec.LookPath("go")
-	if err != nil {
-		t.Skipf("go tool not available: %v", err)
-	}
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -42,13 +38,7 @@ func TestVST3WrapperExposesVST3Programs(t *testing.T) {
 		filepath.Join(root, "lib", "vst3", "testdata", "gain.cpp"),
 	)
 
-	wrapper := filepath.Join(dir, "plugwith-vst3.so")
-	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", wrapper,
-		filepath.Join(root, "cmd", "plugwith-vst3"))
-	cmd.Dir = root
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
-	}
+	wrapper := buildVST3Wrapper(t)
 
 	t.Setenv("PLUGWITH_VST3_PLUGIN", inner)
 	t.Setenv("PLUGWITH_VST3_PLUGIN_ID", "")

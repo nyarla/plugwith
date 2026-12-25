@@ -32,10 +32,6 @@ func TestVST3WrapperReturnsInnerAutomationAsParameterChanges(t *testing.T) {
 	if err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	goTool, err := exec.LookPath("go")
-	if err != nil {
-		t.Skipf("go tool not available: %v", err)
-	}
 
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -46,13 +42,7 @@ func TestVST3WrapperReturnsInnerAutomationAsParameterChanges(t *testing.T) {
 	build(t, cc, "-shared", "-fPIC", "-o", inner,
 		filepath.Join(root, "runtime", "vst3plugin", "testdata", "edit_events.c"))
 
-	wrapper := filepath.Join(dir, "plugwith-vst3.so")
-	buildCmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", wrapper,
-		filepath.Join(root, "cmd", "plugwith-vst3"))
-	buildCmd.Dir = root
-	if output, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
-	}
+	wrapper := buildVST3Wrapper(t)
 
 	t.Setenv("PLUGWITH_VST3_PLUGIN", inner)
 	t.Setenv("PLUGWITH_VST3_PLUGIN_ID", "")

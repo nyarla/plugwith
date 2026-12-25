@@ -1,12 +1,20 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nyarla/plugwith/internal/wrapperfixture"
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	wrapperfixture.Cleanup()
+	os.Exit(code)
+}
 
 func TestSharedLibraryExportsGetPluginFactory(t *testing.T) {
 	if testing.Short() {
@@ -16,13 +24,14 @@ func TestSharedLibraryExportsGetPluginFactory(t *testing.T) {
 	if err != nil {
 		t.Skipf("go tool not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "plugwith-vst3.so")
-	cmd := exec.Command(goTool, "build", "-buildmode=c-shared", "-o", out, ".")
-	cmd.Dir = "."
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("c-shared build: %v\n%s", err, output)
+	out, err := wrapperfixture.BuildVST3()
+	if err != nil {
+		if errors.Is(err, wrapperfixture.ErrGoToolUnavailable) {
+			t.Skipf("%v", err)
+		}
+		t.Fatalf("%v", err)
 	}
-	cmd = exec.Command(goTool, "tool", "nm", out)
+	cmd := exec.Command(goTool, "tool", "nm", out)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go tool nm: %v\n%s", err, output)

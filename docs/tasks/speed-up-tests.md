@@ -3,7 +3,7 @@
 - 基準リビジョン: `8fb0eee`（2026-12-25 時点）
 - 位置づけ: 2026-12-25 のテスト・CI 分析結果を、実施可能な TODO に分解したもの
 - 対象: `.github/workflows/test.yml`、各パッケージの `*_test.go`、`internal/clapfixture` などのテスト補助コード
-- ステータス: SPEED-001, SPEED-002 完了（2026-12-25）、他タスク未着手
+- ステータス: SPEED-001, SPEED-002, SPEED-003 完了（2026-12-25）、他タスク未着手
 
 ## 前提
 
@@ -89,21 +89,23 @@
 
 ### SPEED-003: VST2 / VST3 ラッパー c-shared ビルドの再利用
 
-- [ ] **状態**: 未着手
-- [ ] **目的**: ラッパー結合テストごとに `go build -buildmode=c-shared` を実行しているコストを削減する。
-- [ ] **対象**:
-  - [ ] `runtime/vst2plugin/mainthread_integration_test.go:87` の `buildVST2Wrapper`（複数テストから呼ばれる）
-  - [ ] `runtime/vst3plugin/wrapper_integration_test.go:12` および各 integration テスト内の `go build -buildmode=c-shared`
-  - [ ] `cmd/plugwith-vst2/main_test.go`、`cmd/plugwith-vst3/main_test.go`（現状は各パッケージ 1 回ずつ）
-- [ ] **作業**:
-  - [ ] テストパッケージの `TestMain` / `sync.Once` で、ラッパー `.so` を 1 回だけビルドし、テスト間で共有する。
-  - [ ] テストが `.conf` sidecar を書く場合は共有 `.so` の隣ではなく、テスト専用ディレクトリへコピーした `.so` に書く。
-  - [ ] 環境変数で事前ビルド済み `.so` のパスを受け取れるようにする（`SPEED-006` の CI artifact 共有と接続する）。
-  - [ ] 現在の race テストではテスト内 `go build` に `-race` を渡していないことを確認し、共有しても race 検出の意味が変わらないことを確認する。必要なら race 用ラッパーを別にビルドするかを決める。
-  - [ ] `runtime/vst2plugin` / `runtime/vst3plugin` の通常テストと `-race` テストが通ることを確認する。
-- [ ] **完了条件**:
-  - [ ] 各テストパッケージで c-shared ラッパーのビルドが 1 回になり、パッケージ実行時間が短縮される。
-  - [ ] sidecar・環境変数・複数インスタンスの分離が維持されている。
+- [x] **状態**: 完了（2026-12-25）
+- [x] **目的**: ラッパー結合テストごとに `go build -buildmode=c-shared` を実行しているコストを削減する。
+- [x] **対象**:
+  - [x] `runtime/vst2plugin/mainthread_integration_test.go:87` の `buildVST2Wrapper`（複数テストから呼ばれる）
+  - [x] `runtime/vst3plugin/wrapper_integration_test.go:12` および各 integration テスト内の `go build -buildmode=c-shared`
+  - [x] `cmd/plugwith-vst2/main_test.go`、`cmd/plugwith-vst3/main_test.go`（現状は各パッケージ 1 回ずつ）
+- [x] **作業**:
+  - [x] テストパッケージの `TestMain` / `sync.Once` で、ラッパー `.so` を 1 回だけビルドし、テスト間で共有する。
+  - [x] テストが `.conf` sidecar を書く場合は共有 `.so` の隣ではなく、テスト専用ディレクトリへコピーした `.so` に書く。
+  - [x] 環境変数で事前ビルド済み `.so` のパスを受け取れるようにする（`SPEED-006` の CI artifact 共有と接続する）。
+  - [x] 現在の race テストではテスト内 `go build` に `-race` を渡していないことを確認し、共有しても race 検出の意味が変わらないことを確認する。必要なら race 用ラッパーを別にビルドするかを決める。
+  - [x] `runtime/vst2plugin` / `runtime/vst3plugin` の通常テストと `-race` テストが通ることを確認する。
+- [x] **完了条件**:
+  - [x] 各テストパッケージで c-shared ラッパーのビルドが 1 回になり、パッケージ実行時間が短縮される。
+  - [x] sidecar・環境変数・複数インスタンスの分離が維持されている。
+
+記録: `docs/logs/2026-12-25_speed-003-wrapper-builds.md`
 
 ### SPEED-004: パッケージ横断のテストフィクスチャ共有キャッシュ
 
