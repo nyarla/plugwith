@@ -3,7 +3,7 @@
 - 基準リビジョン: `8fb0eee`（2026-12-25 時点）
 - 位置づけ: 2026-12-25 のテスト・CI 分析結果を、実施可能な TODO に分解したもの
 - 対象: `.github/workflows/test.yml`、各パッケージの `*_test.go`、`internal/clapfixture` などのテスト補助コード
-- ステータス: SPEED-001, SPEED-002, SPEED-003, SPEED-004 完了（2026-12-25）、他タスク未着手
+- ステータス: SPEED-001, SPEED-002, SPEED-003, SPEED-004, SPEED-005 完了（2026-12-25）、他タスク未着手
 
 ## 前提
 
@@ -134,20 +134,22 @@
 
 ### SPEED-005: CI の通常テストと race テストの並列 job 化・`-v` 削減
 
-- [ ] **状態**: 未着手
-- [ ] **目的**: CI の直列実行を解消し、通常テストと race テストの wall time を最大値にする。
-- [ ] **対象**: `.github/workflows/test.yml`
-- [ ] **作業**:
-  - [ ] 通常テスト job と race テスト job を分け、並列に実行する。両 job とも完全版（`-short` なし）を実行する。
-  - [ ] `go test -v ./...` の `-v` を外す。失敗時の詳細は標準のまま表示し、必要なら `-json` をログファイルへ保存して失敗時だけ表示する。
-  - [ ] `actions/setup-go` の `cache: true` は維持し、テスト結果キャッシュを妨げる `-count=1` を CI に追加しない。
-  - [ ] 両 job の `timeout-minutes`、permissions、concurrency 設定を適切に保つ。
-  - [ ] 失敗時に通常テストと race テストのどちらの失敗かが分かる job 名・step 名にする。
-  - [ ] 変更前後で CI の wall time と job 別時間を比較する。
-- [ ] **完了条件**:
-  - [ ] 通常テストと race テストが並列に実行され、CI 全体の wall time が直列時の合計より短くなる。
-  - [ ] テスト検出力（実行されるテスト集合）が変わっていない。
-  - [ ] CI ログが過剰に大きくなっていない。
+- [x] **状態**: 完了（2026-12-25）
+- [x] **目的**: CI の直列実行を解消し、通常テストと race テストの wall time を最大値にする。
+- [x] **対象**: `.github/workflows/test.yml`
+- [x] **作業**:
+  - [x] 通常テスト job と race テスト job を分け、並列に実行する。両 job とも完全版（`-short` なし）を実行する。
+  - [x] `go test -v ./...` の `-v` を外す。失敗時の詳細は標準のまま表示し、必要なら `-json` をログファイルへ保存して失敗時だけ表示する。
+  - [x] `actions/setup-go` の `cache: true` は維持し、テスト結果キャッシュを妨げる `-count=1` を CI に追加しない。
+  - [x] 両 job の `timeout-minutes`、permissions、concurrency 設定を適切に保つ。
+  - [x] 失敗時に通常テストと race テストのどちらの失敗かが分かる job 名・step 名にする。
+  - [x] 変更前後で CI の wall time と job 別時間を比較する。
+- [x] **完了条件**:
+  - [x] 通常テストと race テストが並列に実行され、CI 全体の wall time が直列時の合計より短くなる。
+  - [x] テスト検出力（実行されるテスト集合）が変わっていない。
+  - [x] CI ログが過剰に大きくなっていない。
+
+記録: `docs/logs/2026-12-25_speed-005-ci-parallel-jobs.md`
 
 ### SPEED-006: CI でのフィクスチャ／ラッパー成果物のキャッシュまたは artifact 共有
 
