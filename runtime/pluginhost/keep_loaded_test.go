@@ -21,7 +21,7 @@ func requireCLAPEntryTrace(t *testing.T, path, want string) {
 }
 
 func TestCLAPKeepLoadedOption(t *testing.T) {
-	path := buildTracedCLAPFixture(t, "-DPWCLAP_ENTRY_TRACE=1")
+	path := copyFixtureForTest(t, buildTracedCLAPFixture(t, "-DPWCLAP_ENTRY_TRACE=1"))
 	trace := filepath.Join(t.TempDir(), "entry-trace")
 	t.Setenv("PWCLAP_ENTRY_TRACE", trace)
 
@@ -39,7 +39,7 @@ func TestCLAPKeepLoadedOption(t *testing.T) {
 }
 
 func TestCLAPUnloadsByDefault(t *testing.T) {
-	path := buildTracedCLAPFixture(t, "-DPWCLAP_ENTRY_TRACE=1")
+	path := copyFixtureForTest(t, buildTracedCLAPFixture(t, "-DPWCLAP_ENTRY_TRACE=1"))
 	trace := filepath.Join(t.TempDir(), "entry-trace")
 	t.Setenv("PWCLAP_ENTRY_TRACE", trace)
 
@@ -64,7 +64,7 @@ func vst2LibraryMapped(t *testing.T, path string) bool {
 }
 
 func TestVST2KeepLoadedLeavesMapping(t *testing.T) {
-	path := buildVST2HostedFixture(t)
+	path := copyFixtureForTest(t, buildVST2HostedFixture(t))
 	host, err := openVST2Hosted(path, OpenOptions{SampleRate: 44100, BlockSize: 512, KeepLoaded: true})
 	if err != nil {
 		t.Fatalf("openVST2Hosted: %v", err)
@@ -81,7 +81,7 @@ func TestVST2KeepLoadedLeavesMapping(t *testing.T) {
 }
 
 func TestVST2UnloadsByDefault(t *testing.T) {
-	path := buildVST2HostedFixture(t)
+	path := copyFixtureForTest(t, buildVST2HostedFixture(t))
 	host, err := openVST2Hosted(path, OpenOptions{SampleRate: 44100, BlockSize: 512})
 	if err != nil {
 		t.Fatalf("openVST2Hosted: %v", err)

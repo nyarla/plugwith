@@ -1,10 +1,6 @@
 package pluginhost
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/nyarla/plugwith/lib/vst2"
@@ -21,33 +17,6 @@ const (
 	testOpInputPropCall  = 0x7019
 	testOpOutputPropCall = 0x701a
 )
-
-func buildVST2HostedFixture(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping native plugin build in short mode")
-	}
-	if runtime.GOOS != "linux" {
-		t.Skipf("native fixture is not available on %s", runtime.GOOS)
-	}
-	cc := os.Getenv("CC")
-	if cc == "" {
-		cc = "cc"
-	}
-	ccPath, err := exec.LookPath(cc)
-	if err != nil {
-		t.Skipf("C compiler not available: %v", err)
-	}
-	out := filepath.Join(t.TempDir(), "plugin"+vst2.FileExtension)
-	cmd := exec.Command(ccPath, "-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst2", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "lib", "vst2", "testdata", "plugin.c"))
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build fixture: %v\n%s", err, b)
-	}
-	return out
-}
 
 func TestOpenVST2HostedMetadata(t *testing.T) {
 	path := buildVST2HostedFixture(t)

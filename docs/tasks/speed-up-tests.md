@@ -3,7 +3,7 @@
 - 基準リビジョン: `8fb0eee`（2026-12-25 時点）
 - 位置づけ: 2026-12-25 のテスト・CI 分析結果を、実施可能な TODO に分解したもの
 - 対象: `.github/workflows/test.yml`、各パッケージの `*_test.go`、`internal/clapfixture` などのテスト補助コード
-- ステータス: SPEED-001 完了（2026-12-25）、他タスク未着手
+- ステータス: SPEED-001, SPEED-002 完了（2026-12-25）、他タスク未着手
 
 ## 前提
 
@@ -68,22 +68,24 @@
 
 ### SPEED-002: `runtime/pluginhost` のネイティブフィクスチャ再利用
 
-- [ ] **状態**: 未着手
-- [ ] **目的**: 同一の VST2 / VST3 / CLAP フィクスチャをテストごとに再コンパイルしている無駄をなくす。
-- [ ] **対象**:
-  - [ ] `runtime/pluginhost/vst2_test.go:25` の `buildVST2HostedFixture`（呼び出し 17 箇所）
-  - [ ] `runtime/pluginhost/mainthread_native_test.go:14,45` の `buildTracedCLAPFixture` / `buildTracedVST3Fixture`
-  - [ ] `runtime/pluginhost/clap_gui_test.go:21` の `openCLAPGUIFixture`（15 箇所）
-  - [ ] `runtime/pluginhost/buses_test.go`、`hosted_state_test.go`、`programs_test.go` などのフィクスチャビルダー
-- [ ] **作業**:
-  - [ ] `TestMain` またはパッケージスコープの `sync.Once` で、同一ソース・同一 flags のフィクスチャを 1 回だけビルドする。
-  - [ ] 共有フィクスチャは読み取り専用として扱い、テストが sidecar や設定ファイルを書く場合はテストごとの一時ディレクトリへコピーする。
-  - [ ] `openCLAPGUIFixture` が内部で `buildTracedCLAPFixture` を呼ぶ重複も、共有キャッシュ経由に統一する。
-  - [ ] `TestMain` 内の複数フィクスチャのコンパイルを、必要なら goroutine で並列化する。
-  - [ ] `go test ./runtime/pluginhost -count=1` と `-race -count=1` で全テストが通ることを確認する。
-- [ ] **完了条件**:
-  - [ ] 同一フィクスチャのコンパイルがパッケージ実行ごとに 1 回になる。
-  - [ ] テスト結果・検出力が変わらず、`runtime/pluginhost` の実行時間が短縮される。
+- [x] **状態**: 完了（2026-12-25）
+- [x] **目的**: 同一の VST2 / VST3 / CLAP フィクスチャをテストごとに再コンパイルしている無駄をなくす。
+- [x] **対象**:
+  - [x] `runtime/pluginhost/vst2_test.go:25` の `buildVST2HostedFixture`（呼び出し 17 箇所）
+  - [x] `runtime/pluginhost/mainthread_native_test.go:14,45` の `buildTracedCLAPFixture` / `buildTracedVST3Fixture`
+  - [x] `runtime/pluginhost/clap_gui_test.go:21` の `openCLAPGUIFixture`（15 箇所）
+  - [x] `runtime/pluginhost/buses_test.go`、`hosted_state_test.go`、`programs_test.go` などのフィクスチャビルダー
+- [x] **作業**:
+  - [x] `TestMain` またはパッケージスコープの `sync.Once` で、同一ソース・同一 flags のフィクスチャを 1 回だけビルドする。
+  - [x] 共有フィクスチャは読み取り専用として扱い、テストが sidecar や設定ファイルを書く場合はテストごとの一時ディレクトリへコピーする。
+  - [x] `openCLAPGUIFixture` が内部で `buildTracedCLAPFixture` を呼ぶ重複も、共有キャッシュ経由に統一する。
+  - [x] `TestMain` 内の複数フィクスチャのコンパイルを、必要なら goroutine で並列化する。
+  - [x] `go test ./runtime/pluginhost -count=1` と `-race -count=1` で全テストが通ることを確認する。
+- [x] **完了条件**:
+  - [x] 同一フィクスチャのコンパイルがパッケージ実行ごとに 1 回になる。
+  - [x] テスト結果・検出力が変わらず、`runtime/pluginhost` の実行時間が短縮される。
+
+記録: `docs/logs/2026-12-25_speed-002-pluginhost-fixtures.md`
 
 ### SPEED-003: VST2 / VST3 ラッパー c-shared ビルドの再利用
 

@@ -3,70 +3,12 @@ package pluginhost
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 )
-
-func buildTracedCLAPFixture(t *testing.T, extraFlags ...string) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping native plugin build in short mode")
-	}
-	if runtime.GOOS != "linux" {
-		t.Skipf("native fixture is not available on %s", runtime.GOOS)
-	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
-		t.Skipf("C compiler not available: %v", err)
-	}
-	out := filepath.Join(t.TempDir(), "gain.clap")
-	args := []string{
-		"-std=c11", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror",
-		"-I", filepath.Join("..", "..", "lib", "clap", "include"),
-		"-DPWCLAP_THREAD_TRACE=1",
-	}
-	args = append(args, extraFlags...)
-	args = append(args,
-		"-o", out,
-		filepath.Join("..", "..", "lib", "clap", "testdata", "gain.c"),
-		"-lm",
-	)
-	cmd := exec.Command(cc, args...)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the traced CLAP fixture: %v\n%s", err, output)
-	}
-	return out
-}
-
-func buildTracedVST3Fixture(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping native plugin build in short mode")
-	}
-	if runtime.GOOS != "linux" {
-		t.Skipf("native fixture is not available on %s", runtime.GOOS)
-	}
-	cxx, err := exec.LookPath("g++")
-	if err != nil {
-		t.Skipf("C++ compiler not available: %v", err)
-	}
-	out := filepath.Join(t.TempDir(), "minimal.vst3")
-	cmd := exec.Command(cxx,
-		"-std=c++17", "-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		"-DPW_VST3_THREAD_TRACE=1",
-		"-o", out,
-		filepath.Join("..", "..", "format", "vst3", "testdata", "minimal.cpp"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the traced VST3 fixture: %v\n%s", err, output)
-	}
-	return out
-}
 
 // callOffMain runs fn from another goroutine while the test goroutine keeps
 // its OS thread locked. Without main-thread dispatch, the plugin would see a
