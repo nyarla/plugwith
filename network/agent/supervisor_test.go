@@ -67,7 +67,7 @@ func TestBuildCatalogGainFixture(t *testing.T) {
 	if _, err := clapfixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	path, err := fixture.BuildGainCLAP(t.TempDir())
+	path, err := fixture.BuildGainCLAP()
 	if err != nil {
 		t.Fatalf("BuildGainCLAP: %v", err)
 	}

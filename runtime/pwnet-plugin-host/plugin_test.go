@@ -21,7 +21,6 @@ import (
 )
 
 var (
-	nativeModuleDir  string
 	gainModule       string
 	tracedModule     string
 	badInitModule    string
@@ -40,28 +39,19 @@ func TestMain(m *testing.M) {
 			nativeSkip = "C compiler not available: " + err.Error()
 			return m.Run()
 		}
-		dir, err := os.MkdirTemp("", "plugwith-pwnet-plugin-host-")
+		var err error
+		gainModule, err = clapfixture.Build(clapfixture.Spec{Name: "gain", Source: "gain"})
 		if err != nil {
 			nativeFixtureErr = err
 			return m.Run()
 		}
-		nativeModuleDir = dir
-		gainModule, err = clapfixture.Build(dir, clapfixture.Spec{Name: "gain", Source: "gain"})
+		tracedModule, err = clapfixture.Build(clapfixture.TracedSpec("-DPWCLAP_ENTRY_TRACE=1"))
 		if err != nil {
 			nativeFixtureErr = err
 			return m.Run()
 		}
-		tracedModule, err = clapfixture.Build(dir, clapfixture.Spec{
-			Name:   "gain-traced",
-			Source: "gain",
-			Flags:  []string{"-DPWCLAP_THREAD_TRACE=1", "-DPWCLAP_ENTRY_TRACE=1"},
-		})
-		if err != nil {
-			nativeFixtureErr = err
-			return m.Run()
-		}
-		badInitModule, err = clapfixture.Build(dir, clapfixture.Spec{
-			Name:   "gain-bad-init",
+		badInitModule, err = clapfixture.Build(clapfixture.Spec{
+			Name:   "gain-badinit",
 			Source: "gain",
 			Flags:  []string{"-DPWCLAP_BAD_INIT=1"},
 		})
@@ -69,8 +59,8 @@ func TestMain(m *testing.M) {
 			nativeFixtureErr = err
 			return m.Run()
 		}
-		noParamsModule, err = clapfixture.Build(dir, clapfixture.Spec{
-			Name:   "gain-no-params",
+		noParamsModule, err = clapfixture.Build(clapfixture.Spec{
+			Name:   "gain-noparams",
 			Source: "gain",
 			Flags:  []string{"-DPWCLAP_NO_PARAMS=1", "-DPWCLAP_ENTRY_TRACE=1"},
 		})
@@ -80,9 +70,6 @@ func TestMain(m *testing.M) {
 		}
 		return m.Run()
 	}()
-	if nativeModuleDir != "" {
-		_ = os.RemoveAll(nativeModuleDir)
-	}
 	os.Exit(code)
 }
 

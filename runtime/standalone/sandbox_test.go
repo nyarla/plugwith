@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nyarla/plugwith/internal/vst2fixture"
 )
 
 // Probe fixtures are native VST2 shared libraries. They are built once per
@@ -21,7 +23,6 @@ import (
 // probe and the format adapter are exercised with the same AEffect. The
 // hanging fixture makes VSTPluginMain never return.
 var probeFixtures struct {
-	dir     string
 	valid   string
 	hanging string
 	err     error
@@ -48,11 +49,7 @@ func TestMain(m *testing.M) {
 		probeFixtures.err = err
 	}
 
-	code := m.Run()
-	if probeFixtures.dir != "" {
-		_ = os.RemoveAll(probeFixtures.dir)
-	}
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
 func buildProbeFixtures() error {
@@ -60,34 +57,18 @@ func buildProbeFixtures() error {
 		probeFixtures.skip = "native probe fixtures are only built on linux"
 		return nil
 	}
-	cc := os.Getenv("CC")
-	if cc == "" {
-		cc = "cc"
-	}
-	ccPath, err := exec.LookPath(cc)
-	if err != nil {
+	if _, err := vst2fixture.Compiler(); err != nil {
 		probeFixtures.skip = "C compiler not available"
 		return nil
 	}
-	dir, err := os.MkdirTemp("", "plugwith-standalone-probe-")
-	if err != nil {
+	var err error
+	if probeFixtures.valid, err = vst2fixture.Gain(); err != nil {
 		return err
 	}
-	probeFixtures.dir = dir
-
-	build := func(name, source string) (string, error) {
-		out := filepath.Join(dir, name+".so")
-		cmd := exec.Command(ccPath, "-std=c11", "-shared", "-fPIC", "-O0", "-o", out, source)
-		if output, buildErr := cmd.CombinedOutput(); buildErr != nil {
-			return "", fmt.Errorf("build %s: %w\n%s", source, buildErr, output)
-		}
-		return out, nil
-	}
-
-	if probeFixtures.valid, err = build("gain", filepath.Join("..", "..", "format", "vst2", "testdata", "gain.c")); err != nil {
-		return err
-	}
-	if probeFixtures.hanging, err = build("hang", filepath.Join("testdata", "hang.c")); err != nil {
+	if probeFixtures.hanging, err = vst2fixture.Build(vst2fixture.Spec{
+		Name:   "hang",
+		Source: "runtime/standalone/testdata/hang.c",
+	}); err != nil {
 		return err
 	}
 	return nil

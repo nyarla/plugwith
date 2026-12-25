@@ -2,7 +2,6 @@ package vst2plugin_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -10,6 +9,7 @@ import (
 	"testing"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/internal/clapfixture"
 	"github.com/nyarla/plugwith/lib/vst2"
 	"pipelined.dev/signal"
 )
@@ -65,23 +65,14 @@ func buildTracedCLAPForVST2Wrapper(t *testing.T) string {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
+	if _, err := clapfixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "gain.clap")
-	cmd := exec.Command(cc,
-		"-std=c11", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror",
-		"-I", filepath.Join("..", "..", "lib", "clap", "include"),
-		"-DPWCLAP_THREAD_TRACE=1",
-		"-o", out,
-		filepath.Join("..", "..", "lib", "clap", "testdata", "gain.c"),
-		"-lm",
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the traced CLAP fixture: %v\n%s", err, output)
+	path, err := clapfixture.Build(clapfixture.TracedSpec())
+	if err != nil {
+		t.Fatalf("failed to build the traced CLAP fixture: %v", err)
 	}
-	return out
+	return path
 }
 
 func callOnAnotherThread(t *testing.T, fn func() error) {

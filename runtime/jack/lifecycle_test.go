@@ -2,12 +2,12 @@ package jack
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
 	claphost "github.com/nyarla/plugwith/format/clap"
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/internal/vst2fixture"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
@@ -272,19 +272,12 @@ func buildVST2ChunkFixture(t *testing.T) string {
 	if testing.Short() {
 		t.Skip("skipping native plugin build in short mode")
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
+	if _, err := vst2fixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "plugin.so")
-	cmd := exec.Command(cc,
-		"-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst2", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "lib", "vst2", "testdata", "plugin.c"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST2 chunk fixture: %v\n%s", err, output)
+	out, err := vst2fixture.Plugin()
+	if err != nil {
+		t.Fatalf("failed to build the VST2 chunk fixture: %v", err)
 	}
 	return out
 }

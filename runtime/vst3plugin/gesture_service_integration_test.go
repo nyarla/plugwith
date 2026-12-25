@@ -1,12 +1,11 @@
 package vst3plugin_test
 
 import (
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 
+	"github.com/nyarla/plugwith/internal/vst2fixture"
 	vst3 "github.com/nyarla/plugwith/lib/vst3"
 )
 
@@ -22,19 +21,16 @@ func TestVST3WrapperDeliversControllerGesturesWithoutEditor(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
+	if _, err := vst2fixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	inner, err := vst2fixture.Build(vst2fixture.Spec{
+		Name:   "edit_events",
+		Source: "runtime/vst3plugin/testdata/edit_events.c",
+	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("failed to build the edit-events VST2 fixture: %v", err)
 	}
-	dir := t.TempDir()
-	inner := filepath.Join(dir, "edit_events.so")
-	build(t, cc, "-shared", "-fPIC", "-o", inner,
-		filepath.Join(root, "runtime", "vst3plugin", "testdata", "edit_events.c"))
 
 	wrapper := buildVST3Wrapper(t)
 

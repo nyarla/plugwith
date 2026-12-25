@@ -3,38 +3,34 @@ package vst3
 import (
 	"encoding/binary"
 	"flag"
-	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
+
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 )
 
 var (
-	fixtureDir  string
-	fixtureErr  error
-	fixtureSkip string
+	fixturePaths = make(map[string]string)
+	fixtureErr   error
+	fixtureSkip  string
 )
 
-var fixtureModules = []struct {
-	name  string
-	flags []string
-}{
-	{name: "gain"},
-	{name: "gain-multi", flags: []string{"-DPW_VST3_MULTI_CLASS=1"}},
-	{name: "gain-multi-fail", flags: []string{"-DPW_VST3_MULTI_CLASS=1", "-DPW_VST3_FIXTURE_FAIL_SECOND_CLASS=1"}},
-	{name: "gain-longname", flags: []string{"-DPW_VST3_FIXTURE_LONG_NAMES=1"}},
-	{name: "gain-floatonly", flags: []string{"-DPW_VST3_FIXTURE_FLOAT_ONLY=1"}},
-	{name: "gain-nocontroller", flags: []string{"-DPW_VST3_FIXTURE_NO_CONTROLLER=1"}},
-	{name: "gain-multibus", flags: []string{"-DPW_VST3_FIXTURE_MULTI_BUS=1"}},
-	{name: "gain-programchange", flags: []string{"-DPW_VST3_FIXTURE_PROGRAM_CHANGE=1"}},
-	{name: "badfactory"},
-	{name: "badentry"},
-	{name: "noentry"},
-	{name: "controlleronly"},
+var fixtureModuleNames = []string{
+	"gain",
+	"gain-multi",
+	"gain-multi-fail",
+	"gain-longname",
+	"gain-floatonly",
+	"gain-nocontroller",
+	"gain-multibus",
+	"gain-programchange",
+	"badfactory",
+	"badentry",
+	"noentry",
+	"controlleronly",
 }
 
 func TestMain(m *testing.M) {
@@ -43,40 +39,17 @@ func TestMain(m *testing.M) {
 		if testing.Short() || runtime.GOOS != "linux" {
 			return m.Run()
 		}
-		cxx := os.Getenv("CXX")
-		if cxx == "" {
-			cxx = "g++"
-		}
-		cxxPath, err := exec.LookPath(cxx)
-		if err != nil {
+		if _, err := vst3fixture.Compiler(); err != nil {
 			fixtureSkip = "C++ compiler not available: " + err.Error()
 			return m.Run()
 		}
-		dir, err := os.MkdirTemp("", "plugwith-lib-vst3-fixtures-")
-		if err != nil {
-			fixtureErr = err
-			return m.Run()
-		}
-		defer os.RemoveAll(dir)
-		fixtureDir = dir
-
-		for _, fixture := range fixtureModules {
-			sourceName := fixture.name
-			if strings.HasPrefix(sourceName, "gain") {
-				sourceName = "gain"
-			}
-			args := []string{
-				"-std=c++17", "-shared", "-fPIC", "-O0",
-				"-I", "include",
-				"-o", filepath.Join(dir, fixture.name+".so"),
-			}
-			args = append(args, fixture.flags...)
-			args = append(args, filepath.Join("testdata", sourceName+".cpp"))
-			cmd := exec.Command(cxxPath, args...)
-			if output, buildErr := cmd.CombinedOutput(); buildErr != nil {
-				fixtureErr = fmt.Errorf("build %s: %w\n%s", fixture.name, buildErr, output)
+		for _, name := range fixtureModuleNames {
+			path, err := vst3fixture.BuildVariant(name)
+			if err != nil {
+				fixtureErr = err
 				return m.Run()
 			}
+			fixturePaths[name] = path
 		}
 		return m.Run()
 	}()
@@ -87,7 +60,11 @@ func TestMain(m *testing.M) {
 func fixtureModule(t *testing.T, name string) string {
 	t.Helper()
 	requireFixture(t)
-	return filepath.Join(fixtureDir, name+".so")
+	path := fixturePaths[name]
+	if path == "" {
+		t.Fatalf("VST3 fixture %q was not prepared", name)
+	}
+	return path
 }
 
 // fixtureBundle copies a fixture module into a Linux .vst3 bundle.
@@ -123,7 +100,7 @@ func requireFixture(t *testing.T) {
 	if fixtureErr != nil {
 		t.Fatal(fixtureErr)
 	}
-	if fixtureDir == "" {
+	if len(fixturePaths) == 0 {
 		t.Fatal("VST3 fixture directory was not prepared")
 	}
 }

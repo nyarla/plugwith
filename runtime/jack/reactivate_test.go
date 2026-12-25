@@ -4,7 +4,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"strconv"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/nyarla/plugwith/format/clap"
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/internal/clapfixture"
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 )
 
 // buildJACKCLAPFixture builds the lib/clap gain plugin with the thread trace
@@ -27,25 +28,12 @@ func buildJACKCLAPFixture(t *testing.T, extraFlags ...string) string {
 	if goruntime.GOOS != "linux" {
 		t.Skipf("native fixture is not available on %s", goruntime.GOOS)
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
+	if _, err := clapfixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "gain.clap")
-	args := []string{
-		"-std=c11", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror",
-		"-I", filepath.Join("..", "..", "lib", "clap", "include"),
-		"-DPWCLAP_THREAD_TRACE=1",
-	}
-	args = append(args, extraFlags...)
-	args = append(args,
-		"-o", out,
-		filepath.Join("..", "..", "lib", "clap", "testdata", "gain.c"),
-		"-lm",
-	)
-	cmd := exec.Command(cc, args...)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the CLAP fixture: %v\n%s", err, output)
+	out, err := clapfixture.Build(clapfixture.TracedSpec(extraFlags...))
+	if err != nil {
+		t.Fatalf("failed to build the CLAP fixture: %v", err)
 	}
 	return out
 }
@@ -61,20 +49,12 @@ func buildJACKVST3Fixture(t *testing.T) string {
 	if goruntime.GOOS != "linux" {
 		t.Skipf("native fixture is not available on %s", goruntime.GOOS)
 	}
-	cxx, err := exec.LookPath("g++")
-	if err != nil {
+	if _, err := vst3fixture.Compiler(); err != nil {
 		t.Skipf("C++ compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "minimal.vst3")
-	cmd := exec.Command(cxx,
-		"-std=c++17", "-shared", "-fPIC",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		"-DPW_VST3_THREAD_TRACE=1",
-		"-o", out,
-		filepath.Join("..", "..", "format", "vst3", "testdata", "minimal.cpp"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST3 fixture: %v\n%s", err, output)
+	out, err := vst3fixture.BuildVariant("minimal-traced")
+	if err != nil {
+		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
 	return out
 }

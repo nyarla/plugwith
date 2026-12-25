@@ -2,12 +2,12 @@ package vst3plugin
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
@@ -23,17 +23,12 @@ func buildVST3StateFixture(t *testing.T) string {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixture is not available on %s", runtime.GOOS)
 	}
-	compiler, err := exec.LookPath("g++")
-	if err != nil {
+	if _, err := vst3fixture.Compiler(); err != nil {
 		t.Skipf("g++ not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "inner.vst3")
-	cmd := exec.Command(compiler, "-shared", "-fPIC", "-std=c++17",
-		"-I", filepath.Join("..", "..", "lib", "vst3", "include"),
-		"-o", out,
-		filepath.Join("..", "..", "format", "vst3", "testdata", "minimal.cpp"))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST3 fixture: %v\n%s", err, output)
+	out, err := vst3fixture.BuildVariant("minimal")
+	if err != nil {
+		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
 	return out
 }
@@ -52,10 +47,12 @@ func copyPluginFile(t *testing.T, src, dst string) {
 // TestBridgeSetStateKeepsTheLoadedVST3Plugin uses the real VST3 loader. A
 // state chunk naming another copy of the plugin must not cause a reload.
 func TestBridgeSetStateKeepsTheLoadedVST3Plugin(t *testing.T) {
-	path := buildVST3StateFixture(t)
-	dir := filepath.Dir(path)
+	source := buildVST3StateFixture(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, filepath.Base(source))
+	copyPluginFile(t, source, path)
 	other := filepath.Join(dir, "other.vst3")
-	copyPluginFile(t, path, other)
+	copyPluginFile(t, source, other)
 
 	inner, err := pluginhost.Open(pluginhost.Config{Plugin: path}, pluginhost.OpenOptions{
 		SampleRate: 44100,

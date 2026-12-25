@@ -3,7 +3,7 @@
 - 基準リビジョン: `8fb0eee`（2026-12-25 時点）
 - 位置づけ: 2026-12-25 のテスト・CI 分析結果を、実施可能な TODO に分解したもの
 - 対象: `.github/workflows/test.yml`、各パッケージの `*_test.go`、`internal/clapfixture` などのテスト補助コード
-- ステータス: SPEED-001, SPEED-002, SPEED-003 完了（2026-12-25）、他タスク未着手
+- ステータス: SPEED-001, SPEED-002, SPEED-003, SPEED-004 完了（2026-12-25）、他タスク未着手
 
 ## 前提
 
@@ -109,26 +109,28 @@
 
 ### SPEED-004: パッケージ横断のテストフィクスチャ共有キャッシュ
 
-- [ ] **状態**: 未着手
-- [ ] **目的**: 複数パッケージで重複している C / C++ フィクスチャのビルドを、ローカルと CI の両方で再利用する。
-- [ ] **対象**:
-  - [ ] `lib/clap/fixture_test.go` と `format/clap/fixture_test.go` の類似フィクスチャ群
-  - [ ] `format/vst3/fixture_test.go`、`lib/vst3/fixture_test.go`
-  - [ ] `lib/vst2/fixture_test.go`、`lib/vst3/fixture_test.go`（CLAP 以外も含む）
-  - [ ] `runtime/jack`、`runtime/standalone`、`network/loopback`、`network/agent`、`network/pluginhost`、`runtime/pwnet-plugin-host` のフィクスチャビルダー
-  - [ ] `internal/clapfixture` などの共通ヘルパー
-- [ ] **作業**:
-  - [ ] `internal/clapfixture` または新設のテスト用ヘルパーに、フィクスチャを共有ディレクトリへビルドする仕組みを追加する。
-  - [ ] キャッシュキーに、ソースファイル内容、同梱ヘッダ内容、コンパイル flags、コンパイラパスとバージョンを入れる。
-  - [ ] 複数プロセス／パッケージが同時にビルドしても壊れないよう、一時ファイル + rename やロックで原子的に配置する。
-  - [ ] 環境変数（例: `PLUGWITH_TEST_FIXTURE_DIR`）でキャッシュディレクトリを指定できるようにし、未指定時は一時ディレクトリへフォールバックする。
-  - [ ] `lib/clap` と `format/clap` の重複したフィクスチャ定義を共通化できる範囲で整理する。
-  - [ ] キャッシュが古い ABI や古いコンパイラ設定を使わないことをテストまたは検証手順で確認する。
-  - [ ] `go test ./... -count=1` と `go test -race ./... -count=1` で、キャッシュヒット時も全テストが通ることを確認する。
-- [ ] **完了条件**:
-  - [ ] 同一フィクスチャが異なるパッケージ・通常テスト／race テスト間で再利用される。
-  - [ ] キャッシュヒット時にビルド時間が減り、キャッシュミス時は従来どおりビルドして成功する。
-  - [ ] テストの期待値・スキップ条件・エラー条件が変わっていない。
+- [x] **状態**: 完了（2026-12-25）
+- [x] **目的**: 複数パッケージで重複している C / C++ フィクスチャのビルドを、ローカルと CI の両方で再利用する。
+- [x] **対象**:
+  - [x] `lib/clap/fixture_test.go` と `format/clap/fixture_test.go` の類似フィクスチャ群
+  - [x] `format/vst3/fixture_test.go`、`lib/vst3/fixture_test.go`
+  - [x] `lib/vst2/fixture_test.go`、`lib/vst3/fixture_test.go`（CLAP 以外も含む）
+  - [x] `runtime/jack`、`runtime/standalone`、`network/loopback`、`network/agent`、`network/pluginhost`、`runtime/pwnet-plugin-host` のフィクスチャビルダー
+  - [x] `internal/clapfixture` などの共通ヘルパー
+- [x] **作業**:
+  - [x] `internal/clapfixture` または新設のテスト用ヘルパーに、フィクスチャを共有ディレクトリへビルドする仕組みを追加する。
+  - [x] キャッシュキーに、ソースファイル内容、同梱ヘッダ内容、コンパイル flags、コンパイラパスとバージョンを入れる。
+  - [x] 複数プロセス／パッケージが同時にビルドしても壊れないよう、一時ファイル + rename やロックで原子的に配置する。
+  - [x] 環境変数（例: `PLUGWITH_TEST_FIXTURE_DIR`）でキャッシュディレクトリを指定できるようにし、未指定時は一時ディレクトリへフォールバックする。
+  - [x] `lib/clap` と `format/clap` の重複したフィクスチャ定義を共通化できる範囲で整理する。
+  - [x] キャッシュが古い ABI や古いコンパイラ設定を使わないことをテストまたは検証手順で確認する。
+  - [x] `go test ./... -count=1` と `go test -race ./... -count=1` で、キャッシュヒット時も全テストが通ることを確認する。
+- [x] **完了条件**:
+  - [x] 同一フィクスチャが異なるパッケージ・通常テスト／race テスト間で再利用される。
+  - [x] キャッシュヒット時にビルド時間が減り、キャッシュミス時は従来どおりビルドして成功する。
+  - [x] テストの期待値・スキップ条件・エラー条件が変わっていない。
+
+記録: `docs/logs/2026-12-25_speed-004-shared-fixture-cache.md`
 
 ### SPEED-005: CI の通常テストと race テストの並列 job 化・`-v` 削減
 

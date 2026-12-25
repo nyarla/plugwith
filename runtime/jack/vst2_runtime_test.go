@@ -1,13 +1,11 @@
 package jack
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
 	goruntime "runtime"
 	"testing"
 
 	vst2host "github.com/nyarla/plugwith/format/vst2"
+	"github.com/nyarla/plugwith/internal/vst2fixture"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
@@ -19,19 +17,12 @@ func buildJACKVST2Fixture(t *testing.T) string {
 	if goruntime.GOOS != "linux" {
 		t.Skipf("native fixture is not available on %s", goruntime.GOOS)
 	}
-	cc := os.Getenv("CC")
-	if cc == "" {
-		cc = "cc"
-	}
-	ccPath, err := exec.LookPath(cc)
-	if err != nil {
+	if _, err := vst2fixture.Compiler(); err != nil {
 		t.Skipf("C compiler not available: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "gain.so")
-	cmd := exec.Command(ccPath, "-shared", "-fPIC", "-o", out,
-		filepath.Join("..", "..", "format", "vst2", "testdata", "gain.c"))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST2 fixture: %v\n%s", err, output)
+	out, err := vst2fixture.Gain()
+	if err != nil {
+		t.Fatalf("failed to build the VST2 fixture: %v", err)
 	}
 	return out
 }

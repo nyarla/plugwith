@@ -475,7 +475,7 @@ func copyFile(t *testing.T, src, dst string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dst, data, 0o644); err != nil {
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -484,11 +484,13 @@ func copyFile(t *testing.T, src, dst string) {
 // chunk that names another plugin must not replace or re-open the plugin the
 // wrapper was configured with.
 func TestSetChunkDoesNotLoadAnotherPlugin(t *testing.T) {
-	path := buildVST2Fixture(t)
-	dir := filepath.Dir(path)
+	source := buildVST2Fixture(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, filepath.Base(source))
+	copyFile(t, source, path)
 
 	other := filepath.Join(dir, "other.so")
-	copyFile(t, path, other)
+	copyFile(t, source, other)
 	junk := filepath.Join(dir, "not-a-plugin.so")
 	if err := os.WriteFile(junk, []byte("not a shared library"), 0o644); err != nil {
 		t.Fatal(err)

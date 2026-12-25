@@ -210,7 +210,7 @@ func TestProbeMissingFile(t *testing.T) {
 }
 
 func TestScan(t *testing.T) {
-	path := buildFixture(t)
+	path := copyFixtureForTest(t, buildFixture(t))
 	dir := filepath.Dir(path)
 
 	// A library that is not a plugin must not abort the scan.
@@ -242,7 +242,7 @@ func TestScan(t *testing.T) {
 }
 
 func TestPluginPaths(t *testing.T) {
-	path := buildFixture(t)
+	path := copyFixtureForTest(t, buildFixture(t))
 	dir := filepath.Dir(path)
 
 	other := filepath.Join(dir, "ok"+vst2.FileExtension)

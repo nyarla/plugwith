@@ -1,12 +1,11 @@
 package vst3plugin_test
 
 import (
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"testing"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 )
 
 func buildVST3GainInnerIntegration(t *testing.T) string {
@@ -17,23 +16,12 @@ func buildVST3GainInnerIntegration(t *testing.T) string {
 	if runtime.GOOS != "linux" {
 		t.Skipf("native fixtures are not available on %s", runtime.GOOS)
 	}
-	cxx, err := exec.LookPath("g++")
-	if err != nil {
+	if _, err := vst3fixture.Compiler(); err != nil {
 		t.Skipf("C++ compiler not available: %v", err)
 	}
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	out, err := vst3fixture.BuildVariant("gain")
 	if err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(t.TempDir(), "inner.vst3")
-	cmd := exec.Command(cxx,
-		"-std=c++17", "-shared", "-fPIC",
-		"-I", filepath.Join(root, "lib", "vst3", "include"),
-		"-o", out,
-		filepath.Join(root, "lib", "vst3", "testdata", "gain.cpp"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("failed to build the VST3 fixture: %v\n%s", err, output)
+		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
 	return out
 }
