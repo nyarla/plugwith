@@ -29,7 +29,7 @@ func buildJACKVST3StateFixture(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
-	return out
+	return copyFixtureForTest(t, out)
 }
 
 func openVST3StateFixture(t *testing.T) *vst3host.Instance {

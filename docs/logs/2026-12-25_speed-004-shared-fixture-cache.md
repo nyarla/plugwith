@@ -106,3 +106,13 @@ Caster が最終作業ツリーに対して実行し、すべて合格した。
 - 実 JACK サーバ・実 X11 サーバ・実 DAW での結合確認は SPEED-004 の対象外。
 - CI 上でのフィクスチャキャッシュ保存・job 間共有は SPEED-006 の範囲とし、`PLUGWITH_TEST_FIXTURE_DIR` を接続点とする。
 - 共有キャッシュは内容アドレスなので古いソース・ヘッダ・flags・コンパイラのエントリは再利用されないが、自動削除は行わない。必要に応じてキャッシュディレクトリごと削除できる。
+
+## 追記: `runtime/jack` の `KeepModuleLoaded` 回帰修正
+
+- 共有キャッシュ導入後、`runtime/jack` の `TestCLAPRuntimeKeepLoadedOnStartupFailure` を `-count=2` 以上で反復すると、共有キャッシュの同一 `.clap` パスを再利用したため 2 回目以降に `clap_entry.init` が再実行されず、`entry-trace` が生成されない回帰を検出した。
+- `runtime/jack` のすべてのネイティブフィクスチャビルダー（CLAP / VST2 / VST3）が共有キャッシュのパスを直接返さず、`copyFixtureForTest` でテストごとの一時ディレクトリへコピーした一意パスを返すよう修正した。コンパイル自体は従来どおり共有キャッシュを再利用する。
+- Caster が次を確認し、すべて合格した。
+  - `CGO_LDFLAGS=-L/lib go test -race ./runtime/jack -run TestCLAPRuntimeKeepLoadedOnStartupFailure -v -count=3`: PASS
+  - `CGO_LDFLAGS=-L/lib go test -race ./... -count=1` / `-count=3`: PASS（DATA RACE なし）
+  - 通常・short・race-short の全テスト、`go vet ./...`、`gofmt -l`、`git diff --check`: すべて成功
+  - `runtime/jack` 実行時の新規フィクスチャコンパイル: 0 件（共有キャッシュ再利用を維持）

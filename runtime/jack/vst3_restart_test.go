@@ -29,7 +29,7 @@ func openJACKVST3GainInstance(t *testing.T) *vst3host.Instance {
 	if err != nil {
 		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
-	inst, err := vst3host.Open(out, vst3host.OpenOptions{KeepModuleLoaded: true})
+	inst, err := vst3host.Open(copyFixtureForTest(t, out), vst3host.OpenOptions{KeepModuleLoaded: true})
 	if err != nil {
 		t.Fatalf("vst3host.Open: %v", err)
 	}

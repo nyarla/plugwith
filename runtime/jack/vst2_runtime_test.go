@@ -24,7 +24,7 @@ func buildJACKVST2Fixture(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("failed to build the VST2 fixture: %v", err)
 	}
-	return out
+	return copyFixtureForTest(t, out)
 }
 
 func TestVST2RuntimeNotifiesPluginOfBufferSize(t *testing.T) {

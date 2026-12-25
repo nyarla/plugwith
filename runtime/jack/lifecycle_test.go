@@ -279,5 +279,5 @@ func buildVST2ChunkFixture(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("failed to build the VST2 chunk fixture: %v", err)
 	}
-	return out
+	return copyFixtureForTest(t, out)
 }

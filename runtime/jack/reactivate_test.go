@@ -35,7 +35,7 @@ func buildJACKCLAPFixture(t *testing.T, extraFlags ...string) string {
 	if err != nil {
 		t.Fatalf("failed to build the CLAP fixture: %v", err)
 	}
-	return out
+	return copyFixtureForTest(t, out)
 }
 
 // buildJACKVST3Fixture builds the minimal VST3 plugin used by the format
@@ -56,7 +56,7 @@ func buildJACKVST3Fixture(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("failed to build the VST3 fixture: %v", err)
 	}
-	return out
+	return copyFixtureForTest(t, out)
 }
 
 type jackThreadEvent struct {
