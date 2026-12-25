@@ -3,7 +3,7 @@
 - 基準リビジョン: `8fb0eee`（2026-12-25 時点）
 - 位置づけ: 2026-12-25 のテスト・CI 分析結果を、実施可能な TODO に分解したもの
 - 対象: `.github/workflows/test.yml`、各パッケージの `*_test.go`、`internal/clapfixture` などのテスト補助コード
-- ステータス: SPEED-001, SPEED-002, SPEED-003, SPEED-004, SPEED-005, SPEED-009 完了（2026-12-25）、他タスク未着手
+- ステータス: SPEED-001, SPEED-002, SPEED-003, SPEED-004, SPEED-005, SPEED-008, SPEED-009 完了（2026-12-25）、他タスク未着手
 
 ## 前提
 
@@ -184,24 +184,26 @@
 
 ### SPEED-008: ネットワーク系テストの固定待ち時間・重複フィクスチャビルドの削減
 
-- [ ] **状態**: 未着手
-- [ ] **目的**: 固定 duration・ポーリング・タイムアウトに依存するテスト時間を短縮し、フィクスチャの重複ビルドもなくす。
-- [ ] **対象**:
-  - [ ] `network/loopback/loopback_test.go` の `-duration 500ms` とポーリング待ち
-  - [ ] `network/loopback/failure_test.go` の異常系タイムアウトテスト
-  - [ ] `network/agent/supervisor_pluginhost_test.go` のハングタイムアウトテスト
-  - [ ] `network/daemon` の heartbeat / timeout テスト
-  - [ ] `network/loopback` と `network/agent` の `nativeGainFixture`（呼び出しごとに `BuildGainCLAP` している箇所）
-- [ ] **作業**:
-  - [ ] `network/loopback` の `-duration` をテストから短く設定できるようにし、待機は可能な限りイベントや完了通知ベースにする。
-  - [ ] `network/agent` / `network/daemon` のハング・heartbeat・timeout 値をテスト用に注入可能にする。実装変更が大きい場合は、タイムアウト値を短縮できる設定境界を優先する。
-  - [ ] `network/loopback` / `network/agent` で同一の gain フィクスチャを `sync.Once` などで 1 回だけビルドし共有する。
-  - [ ] 待ち時間短縮後も、異常系テストがタイミング依存で flaky にならないことを複数回実行で確認する。
-  - [ ] `-race -count=3` などでネットワーク系パッケージの安定性を確認する。
-- [ ] **完了条件**:
-  - [ ] 固定待ち時間に依存しない、または注入可能な短い待ち時間でテストが通る。
-  - [ ] 重複フィクスチャビルドがなくなり、`network/loopback` / `network/agent` の実行時間が短縮される。
-  - [ ] 複数回実行しても失敗や flaky が発生しない。
+- [x] **状態**: 完了（2026-12-25）
+- [x] **目的**: 固定 duration・ポーリング・タイムアウトに依存するテスト時間を短縮し、フィクスチャの重複ビルドもなくす。
+- [x] **対象**:
+  - [x] `network/loopback/loopback_test.go` の `-duration 500ms` とポーリング待ち
+  - [x] `network/loopback/failure_test.go` の異常系タイムアウトテスト
+  - [x] `network/agent/supervisor_pluginhost_test.go` のハングタイムアウトテスト
+  - [x] `network/daemon` の heartbeat / timeout テスト
+  - [x] `network/loopback` と `network/agent` の `nativeGainFixture`（呼び出しごとに `BuildGainCLAP` している箇所）
+- [x] **作業**:
+  - [x] `network/loopback` の `-duration` をテストから短く設定できるようにし、待機は可能な限りイベントや完了通知ベースにする。
+  - [x] `network/agent` / `network/daemon` のハング・heartbeat・timeout 値をテスト用に注入可能にする。実装変更が大きい場合は、タイムアウト値を短縮できる設定境界を優先する。
+  - [x] `network/loopback` / `network/agent` で同一の gain フィクスチャを `sync.Once` などで 1 回だけビルドし共有する。
+  - [x] 待ち時間短縮後も、異常系テストがタイミング依存で flaky にならないことを複数回実行で確認する。
+  - [x] `-race -count=3` などでネットワーク系パッケージの安定性を確認する。
+- [x] **完了条件**:
+  - [x] 固定待ち時間に依存しない、または注入可能な短い待ち時間でテストが通る。
+  - [x] 重複フィクスチャビルドがなくなり、`network/loopback` / `network/agent` の実行時間が短縮される。
+  - [x] 複数回実行しても失敗や flaky が発生しない。
+
+記録: `docs/logs/2026-12-25_speed-008-network-test-speed.md`
 
 ### SPEED-009: 安全な範囲での `t.Parallel()` 導入
 

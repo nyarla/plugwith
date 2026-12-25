@@ -150,7 +150,7 @@ func waitAgentCatalogReady(t *testing.T, daemonURL string) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for agent catalog registration: %s", lastReason)
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -182,7 +182,7 @@ func runLoopbackCtl(t *testing.T, bins loopback.Binaries, args []string, runDir,
 			stderr := proc.Stderr()
 			pluginHostPID := readPositivePID(pidFile)
 			if pluginHostPID == 0 && strings.Contains(stderr, "node_unavailable") && time.Now().Before(deadline) {
-				time.Sleep(20 * time.Millisecond)
+				time.Sleep(2 * time.Millisecond)
 				continue
 			}
 			return loopbackCtlResult{pluginHostPID: pluginHostPID, exitCode: exitErr.ExitCode(), stderr: stderr}
@@ -258,7 +258,7 @@ func TestPoCLoopbackPluginLoadFailureAndCleanup(t *testing.T) {
 			waitAgentControlConnected(t, daemon, agentProc)
 			waitAgentCatalogReady(t, daemonURL)
 
-			args := ctlArgs(daemonURL, pluginPath, ctlPort, "")
+			args := ctlArgs(daemonURL, pluginPath, ctlPort, "", loopbackTestDuration)
 			res := runLoopbackCtl(t, bins, args, runDir, pidFile)
 			if res.exitCode != 1 {
 				t.Fatalf("control client exit code = %d, want 1 (stderr: %s)", res.exitCode, res.stderr)
@@ -454,7 +454,7 @@ func createInstanceWithRetry(t *testing.T, c *netctl.Client, selection proto.Plu
 		lastErr = err
 		var perr *proto.Error
 		if errors.As(err, &perr) && perr != nil && perr.Code == proto.ErrorCodeNodeUnavailable && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(2 * time.Millisecond)
 			continue
 		}
 		t.Fatalf("create instance: %v", lastErr)
@@ -523,7 +523,7 @@ func TestPoCLoopbackPluginHostCrashNotifiesCtlAndCleansUp(t *testing.T) {
 		if time.Now().After(pidDeadline) {
 			t.Fatal("timed out waiting for plugin host PID file")
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 	if err := loopback.WaitUDPPortBound(pluginHostPort, 3*time.Second); err != nil {
 		t.Fatalf("plugin host UDP port not bound before crash: %v", err)
@@ -642,8 +642,9 @@ func TestPoCLoopbackControlTimeoutAndCleanup(t *testing.T) {
 	cfg.NodeID = "ctl-timeout"
 	cfg.PluginPath = pluginPath
 	cfg.UDP = config.UDPConfig{BindHost: "127.0.0.1", PortMin: ctlPort, PortMax: ctlPort}
+	controlTimeout := 100 * time.Millisecond
 	c, err := netctl.Start(context.Background(), cfg, netctl.Options{
-		RequestTimeout: 200 * time.Millisecond,
+		RequestTimeout: controlTimeout,
 		ConnectTimeout: 3 * time.Second,
 		CleanupTimeout: 3 * time.Second,
 	})
@@ -680,7 +681,7 @@ func TestPoCLoopbackControlTimeoutAndCleanup(t *testing.T) {
 	if !errors.Is(err, transport.ErrTimeout) && !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("instance.create timeout error = %v, want timeout", err)
 	}
-	if elapsed := time.Since(start); elapsed < 100*time.Millisecond || elapsed > 2*time.Second {
+	if elapsed := time.Since(start); elapsed < controlTimeout/2 || elapsed > 2*time.Second {
 		t.Fatalf("instance.create control client timeout elapsed = %v", elapsed)
 	}
 	if c.Instance() != nil {

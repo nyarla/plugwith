@@ -555,7 +555,7 @@ func TestConnectionCreateFailureAndRollback(t *testing.T) {
 	t.Run("open timeout rolls back", func(t *testing.T) {
 		release := make(chan struct{})
 		var calls atomic.Int32
-		tc := startTestDaemon(t, daemon.Options{RequestTimeout: 150 * time.Millisecond, CleanupTimeout: time.Second})
+		tc := startTestDaemon(t, daemon.Options{RequestTimeout: 80 * time.Millisecond, CleanupTimeout: time.Second})
 		rec := &nodeCallRecorder{}
 		agent := &testNode{
 			label: "agent", role: proto.RoleAgent, recorder: rec,
@@ -734,7 +734,7 @@ func TestConnectionCreateFailureAndRollback(t *testing.T) {
 	t.Run("start timeout rolls back both sides", func(t *testing.T) {
 		release := make(chan struct{})
 		var startCalls atomic.Int32
-		tc := startTestDaemon(t, daemon.Options{RequestTimeout: 150 * time.Millisecond, CleanupTimeout: time.Second})
+		tc := startTestDaemon(t, daemon.Options{RequestTimeout: 80 * time.Millisecond, CleanupTimeout: time.Second})
 		rec := &nodeCallRecorder{}
 		agent := &testNode{
 			label: "agent", role: proto.RoleAgent, recorder: rec,
@@ -1345,7 +1345,7 @@ func TestConnectionInstanceLostAndUnregisteredEvent(t *testing.T) {
 
 	t.Run("agent heartbeat timeout fails connection", func(t *testing.T) {
 		tc := startTestDaemon(t, daemon.Options{
-			HeartbeatTimeout: 200 * time.Millisecond,
+			HeartbeatTimeout: 100 * time.Millisecond,
 			RequestTimeout:   time.Second,
 			CleanupTimeout:   time.Second,
 		})
@@ -1363,7 +1363,7 @@ func TestConnectionInstanceLostAndUnregisteredEvent(t *testing.T) {
 		heartbeatDone := make(chan struct{})
 		go func() {
 			defer close(heartbeatDone)
-			ticker := time.NewTicker(40 * time.Millisecond)
+			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
 			for {
 				select {
