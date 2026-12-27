@@ -5,7 +5,27 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/nyarla/plugwith/logging"
 )
+
+const (
+	daemonLogEnvPrefix     = "PWNET_DAEMON"
+	agentLogEnvPrefix      = "PWNET_AGENT"
+	pluginHostLogEnvPrefix = "PWNET_PLUGIN_HOST"
+	pwnetLogEnvPrefix      = "PWNET"
+)
+
+func loggingEnvPrefixes(commandPrefix string) []string {
+	return []string{commandPrefix, pwnetLogEnvPrefix, logging.EnvPrefix}
+}
+
+func resolveLoggingEnvError(fs *flag.FlagSet, envErr error) error {
+	if envErr == nil || logging.FlagProvided(fs, logging.FlagLevel) {
+		return nil
+	}
+	return envErr
+}
 
 type audioFlags struct {
 	sampleRate      uint64
@@ -131,10 +151,16 @@ func checkPositionalArgs(fs *flag.FlagSet) error {
 // resulting configuration. Help requests return flag.ErrHelp.
 func ParseDaemon(args []string, output io.Writer) (DaemonConfig, error) {
 	cfg := DefaultDaemonConfig()
+	logCfg, envErr := logging.ConfigFromEnvFor(nil, loggingEnvPrefixes(daemonLogEnvPrefix)...)
+	cfg.Logging = logCfg
 	fs := newFlagSet("pwnet-daemon", output)
 	fs.StringVar(&cfg.ListenAddr, "listen", cfg.ListenAddr, "WebSocket listen address (host:port)")
+	logging.RegisterFlags(fs, &cfg.Logging)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
+		return DaemonConfig{}, err
+	}
+	if err := resolveLoggingEnvError(fs, envErr); err != nil {
 		return DaemonConfig{}, err
 	}
 	if err := checkPositionalArgs(fs); err != nil {
@@ -155,15 +181,21 @@ func ParseDaemon(args []string, output io.Writer) (DaemonConfig, error) {
 // the resulting configuration. Help requests return flag.ErrHelp.
 func ParseAgent(args []string, output io.Writer) (AgentConfig, error) {
 	cfg := DefaultAgentConfig()
+	logCfg, envErr := logging.ConfigFromEnvFor(nil, loggingEnvPrefixes(agentLogEnvPrefix)...)
+	cfg.Logging = logCfg
 	fs := newFlagSet("pwnet-agent", output)
 	fs.StringVar(&cfg.DaemonURL, "daemon-url", cfg.DaemonURL, "daemon WebSocket URL")
 	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "agent node ID")
 	fs.StringVar(&cfg.PluginHostPath, "plugin-host", cfg.PluginHostPath, "plugin host executable path")
 	var plugins stringListFlag
 	fs.Var(&plugins, "plugin", "allowed plugin path (repeatable)")
+	logging.RegisterFlags(fs, &cfg.Logging)
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
+		return AgentConfig{}, err
+	}
+	if err := resolveLoggingEnvError(fs, envErr); err != nil {
 		return AgentConfig{}, err
 	}
 	if err := checkPositionalArgs(fs); err != nil {
@@ -192,13 +224,19 @@ func ParseAgent(args []string, output io.Writer) (AgentConfig, error) {
 // configuration. Help requests return flag.ErrHelp.
 func ParsePluginHost(args []string, output io.Writer) (PluginHostConfig, error) {
 	cfg := DefaultPluginHostConfig()
+	logCfg, envErr := logging.ConfigFromEnvFor(nil, loggingEnvPrefixes(pluginHostLogEnvPrefix)...)
+	cfg.Logging = logCfg
 	fs := newFlagSet("pwnet-plugin-host", output)
 	fs.StringVar(&cfg.PluginPath, "plugin", cfg.PluginPath, "plugin path to load")
 	var maxFrameBytes uint64
 	fs.Uint64Var(&maxFrameBytes, "max-frame-bytes", 0, "maximum local IPC frame bytes (0 uses the default)")
+	logging.RegisterFlags(fs, &cfg.Logging)
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
+		return PluginHostConfig{}, err
+	}
+	if err := resolveLoggingEnvError(fs, envErr); err != nil {
 		return PluginHostConfig{}, err
 	}
 	if err := checkPositionalArgs(fs); err != nil {

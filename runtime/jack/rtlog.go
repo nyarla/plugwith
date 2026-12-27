@@ -1,9 +1,10 @@
 package jack
 
 import (
-	"log"
 	"strconv"
 	"sync/atomic"
+
+	"github.com/nyarla/plugwith/logging"
 )
 
 const (
@@ -32,12 +33,13 @@ type rtLogSlot struct {
 	// text is ready to drain.
 	state  atomic.Uint32
 	length atomic.Uint32
+	level  atomic.Int32
 	data   [rtLogMessageSize]byte
 }
 
-// enqueueBytes copies text into the queue. It must be called from the single
-// JACK process callback.
-func (l *rtLog) enqueueBytes(text []byte) {
+// enqueueBytes copies text into the queue at level. It must be called from
+// the single JACK process callback.
+func (l *rtLog) enqueueBytes(level logging.Level, text []byte) {
 	if l == nil {
 		return
 	}
@@ -53,11 +55,12 @@ func (l *rtLog) enqueueBytes(text []byte) {
 	}
 	copy(slot.data[:length], text[:length])
 	slot.length.Store(uint32(length))
+	slot.level.Store(int32(level))
 	slot.state.Store(2)
 	l.write.Store(next + 1)
 }
 
-func (l *rtLog) enqueueString(text string) {
+func (l *rtLog) enqueueString(level logging.Level, text string) {
 	if l == nil {
 		return
 	}
@@ -73,6 +76,7 @@ func (l *rtLog) enqueueString(text string) {
 	}
 	copy(slot.data[:length], text[:length])
 	slot.length.Store(uint32(length))
+	slot.level.Store(int32(level))
 	slot.state.Store(2)
 	l.write.Store(next + 1)
 }
@@ -88,7 +92,7 @@ func (l *rtLog) logBufferGrowth(frames int) {
 	text := append(buffer[:0], "JACK buffer size grew to "...)
 	text = strconv.AppendInt(text, int64(frames), 10)
 	text = append(text, ", resizing plugin buffers"...)
-	l.enqueueBytes(text)
+	l.enqueueBytes(logging.LevelWarn, text)
 }
 
 // logProcessFailure reports an error returned by a plugin process call. The
@@ -106,13 +110,13 @@ func (l *rtLog) logProcessFailure(op, err error) {
 	if n < len(buffer) {
 		n += copy(buffer[n:], err.Error())
 	}
-	l.enqueueBytes(buffer[:n])
+	l.enqueueBytes(logging.LevelWarn, buffer[:n])
 }
 
-// drain prints the queued messages on a non-realtime thread. It never spins:
-// an empty or still-being-written slot ends the drain and the next service
-// tick retries.
-func (l *rtLog) drain(logger *log.Logger) {
+// drain emits the queued messages on a non-realtime thread at the level they
+// were produced with. It never spins: an empty or still-being-written slot
+// ends the drain and the next service tick retries.
+func (l *rtLog) drain(logger *logging.Logger) {
 	if l == nil {
 		return
 	}
@@ -125,9 +129,10 @@ func (l *rtLog) drain(logger *log.Logger) {
 		}
 		length := int(slot.length.Load())
 		message := string(slot.data[:length])
+		level := logging.Level(slot.level.Load())
 		slot.state.Store(0)
 		l.read.Store(next + 1)
-		logger.Print(message)
+		logger.Log(level, message)
 	}
 }
 

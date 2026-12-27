@@ -49,15 +49,22 @@ func Start(ctx context.Context, cfg config.AgentConfig, opts Options) (*Supervis
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	opts.Logger.Debugf("starting agent: daemon-url=%s node-id=%s plugin-host=%s plugins=%d audio=%dHz/%dch/%dfpp udp=%s:%d-%d",
+		cfg.DaemonURL, cfg.NodeID, cfg.PluginHostPath, len(cfg.PluginPaths),
+		cfg.Audio.SampleRate, cfg.Audio.Channels, cfg.Audio.FramesPerPacket,
+		cfg.UDP.BindHost, cfg.UDP.PortMin, cfg.UDP.PortMax)
 	if err := cfg.Validate(); err != nil {
+		opts.Logger.Errorf("cannot start agent: %v", err)
 		return nil, err
 	}
 	resolved, err := resolveOptions(opts)
 	if err != nil {
+		opts.Logger.Errorf("cannot start agent: %v", err)
 		return nil, err
 	}
 	catalog, err := BuildCatalog(cfg.PluginPaths)
 	if err != nil {
+		opts.Logger.Errorf("cannot start agent: %v", err)
 		return nil, err
 	}
 
@@ -74,7 +81,9 @@ func Start(ctx context.Context, cfg config.AgentConfig, opts Options) (*Supervis
 		hbErrCh:      make(chan error, 1),
 		done:         make(chan struct{}),
 	}
+	s.logDebugf("catalog built: capabilities=%v plugins=%d", capabilities, len(catalog))
 
+	s.logDebugf("connecting to daemon: url=%s timeout=%s", cfg.DaemonURL, resolved.ConnectTimeout)
 	dialCtx, dialCancel := context.WithTimeout(lifeCtx, resolved.ConnectTimeout)
 	conn, err := transport.Dial(dialCtx, cfg.DaemonURL, transport.ClientOptions{
 		Handler:         s.handleRequest,
@@ -86,11 +95,14 @@ func Start(ctx context.Context, cfg config.AgentConfig, opts Options) (*Supervis
 	dialCancel()
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("agent: connect daemon: %w", err)
+		err = fmt.Errorf("agent: connect daemon: %w", err)
+		s.logErrorf("%v", err)
+		return nil, err
 	}
 	s.stateMu.Lock()
 	s.conn = conn
 	s.stateMu.Unlock()
+	s.logInfof("connected to daemon: url=%s", cfg.DaemonURL)
 
 	hello := &proto.Hello{
 		Role:         proto.RoleAgent,
@@ -99,25 +111,33 @@ func Start(ctx context.Context, cfg config.AgentConfig, opts Options) (*Supervis
 		Catalog:      cloneCatalog(catalog),
 	}
 
+	s.logDebugf("sending hello: node-id=%s capabilities=%v catalog=%d", cfg.NodeID, capabilities, len(catalog))
 	reqCtx, reqCancel := context.WithTimeout(lifeCtx, resolved.RequestTimeout)
 	msg, err := conn.Request(reqCtx, proto.TypeHello, "", hello)
 	reqCancel()
 	if err != nil {
 		cancel()
 		_ = conn.Close()
-		return nil, fmt.Errorf("%w: %w", ErrRegistration, err)
+		err = fmt.Errorf("%w: %w", ErrRegistration, err)
+		s.logErrorf("registration failed: %v", err)
+		return nil, err
 	}
 	welcome, ok := msg.Result.(*proto.Welcome)
 	if !ok || welcome == nil {
 		cancel()
 		_ = conn.Close()
-		return nil, fmt.Errorf("%w: unexpected welcome result %T", ErrRegistration, msg.Result)
+		err := fmt.Errorf("%w: unexpected welcome result %T", ErrRegistration, msg.Result)
+		s.logErrorf("registration failed: %v", err)
+		return nil, err
 	}
 	s.nodeID = welcome.NodeID
 	s.daemonID = welcome.DaemonID
 	s.stateMu.Lock()
 	s.registered = true
 	s.stateMu.Unlock()
+	s.logInfof("agent registered: node=%s daemon=%s name=%q capabilities=%d catalog=%d",
+		welcome.NodeID, welcome.DaemonID, cfg.NodeID, len(capabilities), len(catalog))
+	s.logDebugf("registration details: capabilities=%v catalog=%v", capabilities, catalog)
 
 	s.wg.Add(2)
 	go s.drainEvents()
@@ -225,6 +245,7 @@ func (s *Supervisor) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.logDebugf("agent close requested")
 	s.cancel()
 	<-s.done
 	return s.Err()
@@ -233,33 +254,52 @@ func (s *Supervisor) Close() error {
 func (s *Supervisor) monitor() {
 	defer close(s.done)
 	err := s.waitCause()
+	if err != nil {
+		s.logErrorf("agent stopped with error: %v", err)
+	} else {
+		s.logDebugf("agent shutdown requested")
+	}
 	s.mu.Lock()
 	s.terminalErr = err
 	s.mu.Unlock()
 
 	s.cancel()
-	_ = s.conn.Close()
+	s.logDebugf("closing daemon connection")
+	if closeErr := s.conn.Close(); closeErr != nil {
+		s.logWarnf("failed to close daemon connection: %v", closeErr)
+	}
 	s.shutdownInstances()
 	s.wg.Wait()
+	if err == nil {
+		s.logInfof("agent stopped")
+	}
 }
 
 func (s *Supervisor) waitCause() error {
 	select {
 	case <-s.ctx.Done():
+		s.logDebugf("shutdown context cancelled")
 		return nil
 	case err := <-s.hbErrCh:
+		s.logDebugf("heartbeat failure ended supervisor: %v", err)
 		return err
 	case <-s.conn.Done():
 		if err := s.conn.Err(); err != nil {
 			return err
 		}
+		s.logDebugf("daemon connection closed")
 		return transport.ErrDisconnected
 	}
 }
 
 func (s *Supervisor) drainEvents() {
 	defer s.wg.Done()
+	s.logDebugf("event loop started")
+	defer s.logDebugf("event loop stopped")
 	for msg := range s.conn.Events() {
+		if msg != nil {
+			s.logDebugf("event received: type=%s session=%q", msg.Type, msg.SessionID)
+		}
 		if s.opts.Events != nil {
 			s.opts.Events(msg)
 		}
@@ -268,6 +308,8 @@ func (s *Supervisor) drainEvents() {
 
 func (s *Supervisor) heartbeatLoop() {
 	defer s.wg.Done()
+	s.logDebugf("heartbeat loop started: interval=%s timeout=%s", s.opts.HeartbeatInterval, s.opts.HeartbeatTimeout)
+	defer s.logDebugf("heartbeat loop stopped")
 	ticker := time.NewTicker(s.opts.HeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -281,8 +323,10 @@ func (s *Supervisor) heartbeatLoop() {
 			continue
 		}
 		if s.ctx.Err() != nil {
+			s.logDebugf("heartbeat stopped after shutdown: %v", err)
 			return
 		}
+		s.logWarnf("heartbeat failed: %v", err)
 		select {
 		case s.hbErrCh <- err:
 		default:
@@ -292,6 +336,7 @@ func (s *Supervisor) heartbeatLoop() {
 }
 
 func (s *Supervisor) sendHeartbeat() error {
+	s.logDebugf("sending heartbeat: node=%s", s.nodeID)
 	msg, err := s.conn.RequestWithTimeout(
 		s.ctx,
 		s.opts.HeartbeatTimeout,
@@ -309,5 +354,6 @@ func (s *Supervisor) sendHeartbeat() error {
 	if !ok || ack == nil {
 		return fmt.Errorf("%w: unexpected heartbeat result %T", ErrHeartbeatFailed, msg.Result)
 	}
+	s.logDebugf("heartbeat acknowledged: node=%s", s.nodeID)
 	return nil
 }

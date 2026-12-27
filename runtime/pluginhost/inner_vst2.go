@@ -2,7 +2,6 @@ package pluginhost
 
 import (
 	"fmt"
-	"log"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -26,7 +25,7 @@ type vst2Hosted struct {
 	inst      *vst2host.Instance
 	info      *vst2host.Info
 	callbacks Callbacks
-	logger    *log.Logger
+	logger    logSink
 
 	mode        vst2Mode
 	inChannels  int
@@ -53,11 +52,7 @@ type vst2Hosted struct {
 
 func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
 	opts = opts.withDefaults()
-	logger := opts.Logger
-	if logger == nil {
-		logger = log.Default()
-	}
-	a := &vst2Hosted{logger: logger, callbacks: opts.Callbacks}
+	a := &vst2Hosted{logger: newLogSink(opts), callbacks: opts.Callbacks}
 	hostOpts := vst2host.Options{
 		SampleRate: signal.Frequency(opts.SampleRate),
 		BufferSize: opts.BlockSize,

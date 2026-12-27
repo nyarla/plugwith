@@ -32,6 +32,14 @@ type pluginHostTestSession struct {
 
 func startPluginHostTestSession(t *testing.T, cfg config.PluginHostConfig) (*pluginHostTestSession, *pluginhost.Ready) {
 	t.Helper()
+	return startPluginHostTestSessionWithOptions(t, cfg, Options{PID: 4242})
+}
+
+func startPluginHostTestSessionWithOptions(t *testing.T, cfg config.PluginHostConfig, opts Options) (*pluginHostTestSession, *pluginhost.Ready) {
+	t.Helper()
+	if opts.PID <= 0 {
+		opts.PID = 4242
+	}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	s := &pluginHostTestSession{
@@ -44,7 +52,7 @@ func startPluginHostTestSession(t *testing.T, cfg config.PluginHostConfig) (*plu
 		done:   make(chan error, 1),
 	}
 	go func() {
-		err := Run(cfg, inR, outW, Options{PID: 4242})
+		err := Run(cfg, inR, outW, opts)
 		_ = outW.Close()
 		s.done <- err
 	}()

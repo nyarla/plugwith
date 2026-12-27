@@ -425,6 +425,8 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 	}
 	sess.updatedAt = now
 	s.sessionMu.Unlock()
+	s.logInfof("connection created: id=%s session=%s stream=%d source=%s/%s destination=%s/%s",
+		connID, sessionID, streamID, source.nodeID, source.instanceID, destination.nodeID, destination.instanceID)
 
 	return &proto.ConnectionInfo{
 		ConnectionID: connID,
@@ -622,6 +624,7 @@ func (s *Server) rollbackStartedConnection(connID string, closeSource bool) {
 	delete(s.connections, connID)
 	delete(s.streamConnections, streamID)
 	s.sessionMu.Unlock()
+	s.logWarnf("rolling back connection %s (session=%s stream=%d)", connID, sessionID, streamID)
 
 	s.bestEffortStreamClose(destinationNodeID, sessionID, streamID, "connection.create rollback")
 	if closeSource && sourceNodeID != destinationNodeID {
@@ -644,9 +647,18 @@ func (s *Server) bestEffortStreamClose(nodeID, sessionID string, streamID uint64
 	})
 	cancel()
 	if err != nil {
+		if isNodeGoneError(err) {
+			s.logDebugf("best-effort stream.close skipped: node=%s session=%s stream=%d: %v", nodeID, sessionID, streamID, err)
+		} else {
+			s.logWarnf("best-effort stream.close failed: node=%s session=%s stream=%d reason=%q: %v",
+				nodeID, sessionID, streamID, reason, err)
+		}
 		return
 	}
-	_, _ = validateStreamCloseResult(msg, streamID)
+	if perr, ok := validateStreamCloseResult(msg, streamID); !ok {
+		s.logWarnf("best-effort stream.close failed: node=%s session=%s stream=%d reason=%q: code=%s message=%s",
+			nodeID, sessionID, streamID, reason, perr.Code, perr.Message)
+	}
 }
 
 func (s *Server) sendStreamClose(nodeID, sessionID string, streamID uint64, reason string, timeout time.Duration) *proto.Error {
@@ -706,7 +718,10 @@ func (s *Server) closeConnectionRecord(connID, reason string, timeout time.Durat
 	if conn.state == proto.StreamStopped {
 		delete(s.connections, connID)
 		delete(s.streamConnections, conn.streamID)
+		sessionID := conn.sessionID
+		streamID := conn.streamID
 		s.sessionMu.Unlock()
+		s.logDebugf("connection %s already stopped: session=%s stream=%d", connID, sessionID, streamID)
 		return nil
 	}
 	sourceNodeID := conn.sourceNodeID
@@ -768,6 +783,12 @@ func (s *Server) closeConnectionRecord(connID, reason string, timeout time.Durat
 		}
 	}
 	s.sessionMu.Unlock()
+	if firstErr != nil {
+		s.logWarnf("failed to close connection %s: session=%s stream=%d reason=%q: code=%s message=%s",
+			connID, sessionID, streamID, reason, firstErr.Code, firstErr.Message)
+	} else {
+		s.logInfof("connection closed: id=%s session=%s stream=%d reason=%q", connID, sessionID, streamID, reason)
+	}
 	return firstErr
 }
 

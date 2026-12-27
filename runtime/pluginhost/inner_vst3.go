@@ -2,7 +2,6 @@ package pluginhost
 
 import (
 	"fmt"
-	"log"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -34,8 +33,7 @@ type vst3Hosted struct {
 	inst      *vst3host.Instance
 	info      vst3host.Info
 	callbacks Callbacks
-	logger    *log.Logger
-	debug     bool
+	logger    logSink
 
 	mu         sync.Mutex
 	sampleRate float64
@@ -89,16 +87,13 @@ func openVST3Hosted(path, pluginID string, opts OpenOptions) (Hosted, error) {
 	if openErr != nil {
 		return nil, openErr
 	}
-	return newMainThreadHosted(host, main, opts.Logger), nil
+	return newMainThreadHostedWithLogger(host, main, host.logger), nil
 }
 
 // newVST3Hosted opens the plugin. It must run on a pinned OS thread.
 func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error) {
 	opts = opts.withDefaults()
-	logger := opts.Logger
-	if logger == nil {
-		logger = log.Default()
-	}
+	logger := newLogSink(opts)
 	openOpts := vst3host.OpenOptions{
 		PluginID:         pluginID,
 		KeepModuleLoaded: true,
@@ -120,8 +115,7 @@ func newVST3Hosted(path, pluginID string, opts OpenOptions) (*vst3Hosted, error)
 		info:       inst.Info,
 		callbacks:  opts.Callbacks,
 		logger:     logger,
-		debug:      opts.Debug != nil,
-		embed:      newEditorEmbedder("VST3 editor", logger, opts.Debug != nil),
+		embed:      newEditorEmbedder("VST3 editor", logger),
 		sampleRate: opts.SampleRate,
 		blockSize:  opts.BlockSize,
 		maxBlock:   opts.MaxBlockFrames,
@@ -380,9 +374,7 @@ func (a *vst3Hosted) CanSendMIDI() bool    { return a.inst.HasMIDIOutput() }
 func (a *vst3Hosted) GetChunk(isProgram bool) []byte {
 	data, err := a.State()
 	if err != nil {
-		if a.debug {
-			a.logger.Printf("cannot read VST3 state: %v", err)
-		}
+		a.logger.Warnf("cannot read VST3 state: %v", err)
 		return nil
 	}
 	return data
@@ -581,7 +573,7 @@ func (a *vst3Hosted) failLocked(err error) {
 		return
 	}
 	a.fatalErr = err
-	a.logger.Printf("inner VST3 plugin stopped: %v; processing will not resume until the wrapper is reloaded", err)
+	a.logger.Errorf("inner VST3 plugin stopped: %v; processing will not resume until the wrapper is reloaded", err)
 }
 
 func (a *vst3Hosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
@@ -602,7 +594,7 @@ func (a *vst3Hosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 		},
 		activate: a.activateLocked,
 		fail:     a.failLocked,
-		logf:     a.logger.Printf,
+		logf:     func(format string, args ...any) { a.logger.Warnf(format, args...) },
 	})
 }
 
@@ -840,9 +832,7 @@ func (a *vst3Hosted) EditorIdle() {
 		}
 		a.width, a.height = width, height
 		if err := a.inst.OnViewSize(width, height); err != nil {
-			if a.debug {
-				a.logger.Printf("VST3 editor rejected resize: %v", err)
-			}
+			a.logger.Warnf("VST3 editor rejected resize: %v", err)
 		}
 		if a.callbacks.SizeWindow != nil {
 			a.callbacks.SizeWindow(width, height)
@@ -862,7 +852,7 @@ func (a *vst3Hosted) handleRestartFlagsLocked() bool {
 		return false
 	}
 	if unknown := flags &^ allVST3RestartFlags; unknown != 0 {
-		a.logger.Printf("inner VST3 plugin requested an unknown restart flag %#x", unknown)
+		a.logger.Warnf("inner VST3 plugin requested an unknown restart flag %#x", unknown)
 	}
 	if flags&vst3host.RestartMIDICCAssignmentChanged != 0 {
 		a.inst.RefreshMidiMapping()
@@ -896,7 +886,7 @@ func (a *vst3Hosted) handleRestartFlagsLocked() bool {
 			}
 		}
 		if flags&vst3host.RestartIOChanged != 0 || flags&vst3host.RestartRoutingInfoChanged != 0 {
-			a.logger.Printf("inner VST3 plugin changed its audio routing; the outer bus layout is fixed until the wrapper is reloaded")
+			a.logger.Warnf("inner VST3 plugin changed its audio routing; the outer bus layout is fixed until the wrapper is reloaded")
 		}
 	}
 	if paramsChanged || infoRefresh {
@@ -930,7 +920,7 @@ func (a *vst3Hosted) dispatchRunLoopLocked() {
 			if err != nil && err != syscall.EINTR {
 				if err.Error() != a.lastRunErr {
 					a.lastRunErr = err.Error()
-					a.logger.Printf("VST3 IRunLoop select failed: %v", err)
+					a.logger.Warnf("VST3 IRunLoop select failed: %v", err)
 				}
 			} else if n > 0 {
 				a.lastRunErr = ""

@@ -70,6 +70,7 @@ int goVST3ProgramName(uint64_t id, int32_t index, char* out, int32_t capacity);
 int goVST3CurrentProgramName(uint64_t id, char* out, int32_t capacity);
 int32_t goVST3GetState(uint64_t id, char** out);
 int goVST3SetState(uint64_t id, char* data, int32_t length);
+void goVST3DebugLog(uint64_t id, const char* message);
 int goVST3HasEditor(uint64_t id);
 int goVST3OpenEditor(uint64_t id, uintptr_t parent);
 void goVST3CloseEditor(uint64_t id);
@@ -263,13 +264,6 @@ std::string descriptionVersion()
 	return version.empty() ? "1.0.0" : version;
 }
 
-bool debugEnabled()
-{
-	const char* const value = std::getenv("PLUGWITH_VST3_DEBUG");
-	return value != nullptr && value[0] != 0 && std::strcmp(value, "0") != 0 &&
-	       strcasecmp(value, "false") != 0;
-}
-
 bool idleThreadEnabled()
 {
 	const char* const value = std::getenv("PLUGWITH_VST3_IDLE_THREAD");
@@ -277,11 +271,11 @@ bool idleThreadEnabled()
 	       strcasecmp(value, "false") != 0;
 }
 
-void debugLog(const char* message)
+void debugLog(uint64_t bridge, const char* message)
 {
-	if (!debugEnabled())
+	if (bridge == 0 || message == nullptr)
 		return;
-	std::fprintf(stderr, "plugwith-vst3: %s\n", message);
+	goVST3DebugLog(bridge, message);
 }
 
 bool readStream(IBStream* stream, std::vector<uint8_t>& out)
@@ -1627,12 +1621,13 @@ private:
 	{
 		if (timerRegistered_ || timerThread_.joinable())
 			return;
+		const uint64_t bridge = controller_ != nullptr ? controller_->bridgeID() : 0;
 		if (frame_ == nullptr)
 		{
 			// Some hosts attach the view before setting IPlugFrame. Waiting
 			// for setFrame() avoids starting a GUI thread that would call
 			// CLAP/JUCE main-thread callbacks from the wrong thread.
-			debugLog("editor attached before setFrame; waiting for a host timer");
+			debugLog(bridge, "editor attached before setFrame; waiting for a host timer");
 			return;
 		}
 		Linux::IRunLoop* runLoop = nullptr;
@@ -1644,22 +1639,22 @@ private:
 			{
 				runLoop_ = runLoop;
 				timerRegistered_ = true;
-				debugLog("registered editor timer with the host IRunLoop");
+				debugLog(bridge, "registered editor timer with the host IRunLoop");
 				return;
 			}
 			runLoop->release();
-			debugLog("host IRunLoop rejected the editor timer");
+			debugLog(bridge, "host IRunLoop rejected the editor timer");
 		}
 		else
 		{
-			debugLog("host does not provide a Linux IRunLoop");
+			debugLog(bridge, "host does not provide a Linux IRunLoop");
 		}
 		if (!idleThreadEnabled())
 		{
-			debugLog("editor idle disabled; set PLUGWITH_VST3_IDLE_THREAD=1 to use a fallback thread");
+			debugLog(bridge, "editor idle disabled; set PLUGWITH_VST3_IDLE_THREAD=1 to use a fallback thread");
 			return;
 		}
-		debugLog("starting fallback editor idle thread");
+		debugLog(bridge, "starting fallback editor idle thread");
 		stopThread_ = false;
 		timerThread_ = std::thread([this] {
 			while (!stopThread_)

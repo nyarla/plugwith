@@ -26,6 +26,7 @@ import (
 	"github.com/nyarla/plugwith/host"
 	"github.com/nyarla/plugwith/internal/wrapperconfig"
 	"github.com/nyarla/plugwith/lib/vst2"
+	"github.com/nyarla/plugwith/logging"
 )
 
 // MIDIEvent is a raw MIDI message at a sample offset inside a process block.
@@ -264,8 +265,13 @@ type OpenOptions struct {
 	// Zero uses DefaultMaxBlockFrames. It does not affect inner VST2 plugins.
 	MaxBlockFrames int
 	Debug          func(string)
-	Logger         *log.Logger
-	Callbacks      Callbacks
+	// Logger is the legacy standard logger used by callers that have not
+	// migrated to Log yet.
+	Logger *log.Logger
+	// Log is the leveled logger used for wrapper output. When non-nil it
+	// takes precedence over Logger.
+	Log       *logging.Logger
+	Callbacks Callbacks
 	// KeepLoaded asks the inner format to leave its shared library or module
 	// mapped after Close. The meaning is the same for VST2, VST3 and CLAP
 	// (X-22). VST2 skips dlclose, CLAP skips clap_entry.deinit and dlclose,

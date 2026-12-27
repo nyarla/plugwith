@@ -1,10 +1,12 @@
 package vst2plugin
 
 import (
+	"log"
 	"unsafe"
 
 	"github.com/nyarla/plugwith/internal/ascii"
 	"github.com/nyarla/plugwith/lib/vst2"
+	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
@@ -32,7 +34,12 @@ func (o openOptions) pluginOptions(outer *Plugin) pluginhost.OpenOptions {
 		KeepLoaded: true,
 	}
 	if outer != nil {
-		opts.Logger = outer.logger
+		switch logger := outer.logger.(type) {
+		case *logging.Logger:
+			opts.Log = logger
+		case *log.Logger:
+			opts.Logger = logger
+		}
 		opts.Callbacks = callbacksFor(outer)
 	}
 	return opts

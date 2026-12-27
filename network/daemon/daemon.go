@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/proto"
 	"github.com/nyarla/plugwith/network/transport"
@@ -117,6 +118,8 @@ type Options struct {
 	// instance requests. A zero AudioConfig uses the default audio config in
 	// NewServer and Start uses the DaemonConfig audio settings when zero.
 	Audio config.AudioConfig
+	// Logger receives leveled daemon diagnostics. Nil discards all output.
+	Logger *logging.Logger
 }
 
 func resolveOptions(opts Options) (Options, error) {
@@ -248,7 +251,10 @@ func Start(ctx context.Context, cfg config.DaemonConfig, opts Options) (*Server,
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	opts.Logger.Debugf("starting daemon: listen=%s daemon-id=%s audio=%dHz/%dch/%dfpp",
+		cfg.ListenAddr, opts.DaemonID, cfg.Audio.SampleRate, cfg.Audio.Channels, cfg.Audio.FramesPerPacket)
 	if err := cfg.Validate(); err != nil {
+		opts.Logger.Errorf("cannot start daemon: %v", err)
 		return nil, err
 	}
 	if opts.Audio == (config.AudioConfig{}) {
@@ -256,15 +262,19 @@ func Start(ctx context.Context, cfg config.DaemonConfig, opts Options) (*Server,
 	}
 	s, err := NewServer(opts)
 	if err != nil {
+		opts.Logger.Errorf("cannot start daemon: %v", err)
 		return nil, err
 	}
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
-		return nil, fmt.Errorf("daemon: listen %s: %w", cfg.ListenAddr, err)
+		err = fmt.Errorf("daemon: listen %s: %w", cfg.ListenAddr, err)
+		opts.Logger.Errorf("%v", err)
+		return nil, err
 	}
 	lifeCtx, err := s.initServe(ctx, ln)
 	if err != nil {
 		_ = ln.Close()
+		s.logErrorf("%v", err)
 		return nil, err
 	}
 	go func() {
@@ -292,10 +302,13 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		ctx = context.Background()
 	}
 	if ln == nil {
-		return errors.New("daemon: listener is required")
+		err := errors.New("daemon: listener is required")
+		s.logErrorf("%v", err)
+		return err
 	}
 	lifeCtx, err := s.initServe(ctx, ln)
 	if err != nil {
+		s.logErrorf("%v", err)
 		return err
 	}
 	return s.runServe(lifeCtx, ln)
@@ -303,15 +316,20 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 func (s *Server) initServe(ctx context.Context, ln net.Listener) (context.Context, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.started {
+		s.mu.Unlock()
 		return nil, ErrAlreadyServing
 	}
 	s.started = true
 	s.addr = ln.Addr().String()
+	addr := s.addr
 	lifeCtx, cancel := context.WithCancel(ctx)
 	s.ctx = lifeCtx
 	s.cancel = cancel
+	s.mu.Unlock()
+	s.logInfof("daemon listening on %s (%s)", addr, "ws://"+addr+transport.DefaultPath)
+	s.logDebugf("daemon ready: id=%s heartbeat-timeout=%s request-timeout=%s cleanup-timeout=%s",
+		s.opts.DaemonID, s.opts.HeartbeatTimeout, s.opts.RequestTimeout, s.opts.CleanupTimeout)
 	return lifeCtx, nil
 }
 
@@ -330,7 +348,12 @@ func (s *Server) runServe(lifeCtx context.Context, ln net.Listener) error {
 	s.stopping = true
 	s.terminalErr = err
 	s.mu.Unlock()
-
+	if err != nil {
+		s.logErrorf("daemon server stopped with error: %v", err)
+	} else {
+		s.logInfof("daemon server stopped")
+	}
+	s.logDebugf("daemon shutdown: waiting for watchers")
 	s.cancel()
 	s.watchWG.Wait()
 	close(s.done)
@@ -406,6 +429,7 @@ func (s *Server) Close() error {
 	if !started {
 		return nil
 	}
+	s.logDebugf("daemon shutdown requested")
 	cancel()
 	<-s.done
 	return s.Err()
@@ -451,33 +475,41 @@ func (s *Server) Node(id string) (Node, bool) {
 // returns ErrUnknownNode; a node whose connection ended returns
 // ErrNodeDisconnected (wrapping transport.ErrDisconnected when the send fails).
 func (s *Server) Request(ctx context.Context, nodeID string, typ proto.MessageType, sessionID string, payload any) (*proto.Message, error) {
+	s.logDebugf("sending request: node=%s type=%s session=%q", nodeID, typ, sessionID)
 	st, err := s.connectedNode(nodeID)
 	if err != nil {
+		s.logDebugf("request not sent: node=%s type=%s: %v", nodeID, typ, err)
 		return nil, err
 	}
 	msg, err := st.conn.Request(ctx, typ, sessionID, payload)
 	if err != nil {
 		if errors.Is(err, transport.ErrDisconnected) {
-			return nil, fmt.Errorf("%w: %s: %w", ErrNodeDisconnected, nodeID, err)
+			err = fmt.Errorf("%w: %s: %w", ErrNodeDisconnected, nodeID, err)
 		}
+		s.logDebugf("request failed: node=%s type=%s session=%q: %v", nodeID, typ, sessionID, err)
 		return nil, err
 	}
+	s.logDebugf("request completed: node=%s type=%s session=%q", nodeID, typ, sessionID)
 	return msg, nil
 }
 
 // SendEvent sends an event to the registered node. An unknown node returns
 // ErrUnknownNode; a disconnected node returns ErrNodeDisconnected.
 func (s *Server) SendEvent(ctx context.Context, nodeID string, typ proto.MessageType, sessionID string, payload any) error {
+	s.logDebugf("sending event: node=%s type=%s session=%q", nodeID, typ, sessionID)
 	st, err := s.connectedNode(nodeID)
 	if err != nil {
+		s.logDebugf("event not sent: node=%s type=%s: %v", nodeID, typ, err)
 		return err
 	}
 	if err := st.conn.SendEvent(ctx, typ, sessionID, payload); err != nil {
 		if errors.Is(err, transport.ErrDisconnected) {
-			return fmt.Errorf("%w: %s: %w", ErrNodeDisconnected, nodeID, err)
+			err = fmt.Errorf("%w: %s: %w", ErrNodeDisconnected, nodeID, err)
 		}
+		s.logDebugf("event failed: node=%s type=%s session=%q: %v", nodeID, typ, sessionID, err)
 		return err
 	}
+	s.logDebugf("event sent: node=%s type=%s session=%q", nodeID, typ, sessionID)
 	return nil
 }
 
@@ -527,6 +559,7 @@ func (s *Server) sweepLoop(ctx context.Context) {
 		}
 		s.mu.Unlock()
 		for _, st := range expired {
+			s.logWarnf("node %s heartbeat timed out after %s", st.id, s.opts.HeartbeatTimeout)
 			go func(conn *transport.Conn) {
 				_ = conn.Close()
 			}(st.conn)
@@ -538,18 +571,38 @@ func (s *Server) handleConn(conn *transport.Conn) {
 	s.mu.Lock()
 	if s.stopping {
 		s.mu.Unlock()
+		s.logWarnf("rejecting control connection while daemon is shutting down")
 		go func() { _ = conn.Close() }()
 		return
 	}
 	s.watchWG.Add(1)
 	s.mu.Unlock()
+	s.logInfof("control connection accepted")
+	s.logDebugf("tracking control connection")
 
 	go s.drainConnEvents(conn)
 	go func() {
 		defer s.watchWG.Done()
 		<-conn.Done()
 		if st := s.removeConn(conn); st != nil {
+			s.logInfof("node %s disconnected: role=%s name=%q", st.id, st.role, st.name)
+			if err := conn.Err(); err != nil {
+				if errors.Is(err, transport.ErrDisconnected) {
+					s.logDebugf("node %s transport closed: %v", st.id, err)
+				} else {
+					s.logWarnf("node %s connection ended with error: %v", st.id, err)
+				}
+			}
 			s.handleNodeRemoved(st)
+			return
+		}
+		s.logInfof("control connection closed")
+		if err := conn.Err(); err != nil {
+			if errors.Is(err, transport.ErrDisconnected) {
+				s.logDebugf("control connection transport closed: %v", err)
+			} else {
+				s.logWarnf("control connection ended with error: %v", err)
+			}
 		}
 	}()
 }
@@ -562,6 +615,9 @@ func (s *Server) drainConnEvents(conn *transport.Conn) {
 			nodeID = st.id
 		}
 		s.mu.Unlock()
+		if msg != nil {
+			s.logDebugf("event received: node=%q type=%s session=%q", nodeID, msg.Type, msg.SessionID)
+		}
 		s.handleNodeEvent(nodeID, msg)
 		if s.opts.Events != nil {
 			s.opts.Events(nodeID, msg)
@@ -585,9 +641,18 @@ func (s *Server) removeConn(conn *transport.Conn) *nodeState {
 
 func (s *Server) handleConnRequest(ctx context.Context, conn *transport.Conn, req *proto.Message) (any, *proto.Error) {
 	switch req.Type {
-	case proto.TypeHello:
-		return s.handleHello(conn, req)
-	case proto.TypeHeartbeat:
+	case proto.TypeHello, proto.TypeHeartbeat:
+		s.mu.Lock()
+		st := s.byConn[conn]
+		nodeID := ""
+		if st != nil {
+			nodeID = st.id
+		}
+		s.mu.Unlock()
+		s.logDebugf("request received: node=%q type=%s session=%q", nodeID, req.Type, req.SessionID)
+		if req.Type == proto.TypeHello {
+			return s.handleHello(conn, req)
+		}
 		return s.handleHeartbeat(conn, req)
 	}
 
@@ -599,46 +664,61 @@ func (s *Server) handleConnRequest(ctx context.Context, conn *transport.Conn, re
 	}
 	s.mu.Unlock()
 	if st == nil {
+		s.logWarnf("request %s rejected: hello is required", req.Type)
 		return nil, &proto.Error{
 			Code:    proto.ErrorCodeInvalidMessage,
 			Message: fmt.Sprintf("hello is required before %s", req.Type),
 		}
 	}
+	s.logDebugf("request received: node=%s type=%s session=%q", node.ID, req.Type, req.SessionID)
+	var result any
+	var perr *proto.Error
 	switch req.Type {
 	case proto.TypeSessionCreate:
-		return s.handleSessionCreate(ctx, node, req)
+		result, perr = s.handleSessionCreate(ctx, node, req)
 	case proto.TypeSessionClose:
-		return s.handleSessionClose(ctx, node, req)
+		result, perr = s.handleSessionClose(ctx, node, req)
 	case proto.TypeInstanceCreate:
-		return s.handleInstanceCreate(ctx, node, req)
+		result, perr = s.handleInstanceCreate(ctx, node, req)
 	case proto.TypeInstanceDestroy:
-		return s.handleInstanceDestroy(ctx, node, req)
+		result, perr = s.handleInstanceDestroy(ctx, node, req)
 	case proto.TypeConnectionCreate:
-		return s.handleConnectionCreate(ctx, node, req)
+		result, perr = s.handleConnectionCreate(ctx, node, req)
 	case proto.TypeConnectionRemove:
-		return s.handleConnectionRemove(ctx, node, req)
-	}
-	if s.opts.Handler == nil {
-		return nil, &proto.Error{
-			Code:    proto.ErrorCodeUnsupportedMessage,
-			Message: fmt.Sprintf("unsupported message type %q", req.Type),
+		result, perr = s.handleConnectionRemove(ctx, node, req)
+	default:
+		if s.opts.Handler == nil {
+			perr = &proto.Error{
+				Code:    proto.ErrorCodeUnsupportedMessage,
+				Message: fmt.Sprintf("unsupported message type %q", req.Type),
+			}
+		} else {
+			result, perr = s.opts.Handler(ctx, node, req)
 		}
 	}
-	return s.opts.Handler(ctx, node, req)
+	if perr != nil {
+		s.logWarnf("request %s from node %s failed: code=%s message=%s", req.Type, node.ID, perr.Code, perr.Message)
+	} else {
+		s.logDebugf("request %s from node %s completed", req.Type, node.ID)
+	}
+	return result, perr
 }
 
 func (s *Server) handleHello(conn *transport.Conn, req *proto.Message) (any, *proto.Error) {
 	hello, ok := req.Payload.(*proto.Hello)
 	if !ok || hello == nil {
+		s.logWarnf("hello rejected: payload is required")
 		return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "hello payload is required"}
 	}
 	s.mu.Lock()
 	if s.stopping {
 		s.mu.Unlock()
+		s.logWarnf("hello rejected: daemon node is shutting down")
 		return nil, &proto.Error{Code: proto.ErrorCodeNodeUnavailable, Message: "daemon node is shutting down"}
 	}
 	if s.byConn[conn] != nil {
 		s.mu.Unlock()
+		s.logWarnf("hello rejected: connection is already registered")
 		return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "connection is already registered"}
 	}
 	s.nextNodeID++
@@ -663,6 +743,7 @@ func (s *Server) handleHello(conn *transport.Conn, req *proto.Message) (any, *pr
 		delete(s.byConn, conn)
 		delete(s.nodes, id)
 		s.mu.Unlock()
+		s.logWarnf("hello rejected: connection closed before registration completed")
 		return nil, &proto.Error{
 			Code:    proto.ErrorCodeNodeUnavailable,
 			Message: "connection closed before registration completed",
@@ -672,6 +753,10 @@ func (s *Server) handleHello(conn *transport.Conn, req *proto.Message) (any, *pr
 	daemonID := s.opts.DaemonID
 	s.mu.Unlock()
 
+	s.logInfof("node registered: id=%s role=%s name=%q capabilities=%d catalog=%d",
+		id, hello.Role, hello.Name, len(hello.Capabilities), len(hello.Catalog))
+	s.logDebugf("node %s details: endpoint=%v capabilities=%v catalog=%v",
+		id, hello.UDPEndpoint, hello.Capabilities, hello.Catalog)
 	return &proto.Welcome{
 		NodeID:   id,
 		DaemonID: daemonID,
@@ -681,24 +766,29 @@ func (s *Server) handleHello(conn *transport.Conn, req *proto.Message) (any, *pr
 func (s *Server) handleHeartbeat(conn *transport.Conn, req *proto.Message) (any, *proto.Error) {
 	hb, ok := req.Payload.(*proto.Heartbeat)
 	if !ok || hb == nil {
+		s.logWarnf("heartbeat rejected: payload is required")
 		return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "heartbeat payload is required"}
 	}
 	s.mu.Lock()
 	st := s.byConn[conn]
 	if st == nil {
 		s.mu.Unlock()
+		s.logWarnf("heartbeat rejected: hello is required")
 		return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "hello is required before heartbeat"}
 	}
 	if hb.NodeID != "" && hb.NodeID != st.id {
 		assigned := st.id
 		s.mu.Unlock()
+		s.logWarnf("heartbeat rejected: nodeId %q does not match registered node %q", hb.NodeID, assigned)
 		return nil, &proto.Error{
 			Code:    proto.ErrorCodeInvalidMessage,
 			Message: fmt.Sprintf("heartbeat nodeId %q does not match registered node %q", hb.NodeID, assigned),
 		}
 	}
+	nodeID := st.id
 	st.lastSeen = time.Now()
 	s.mu.Unlock()
+	s.logDebugf("heartbeat received: node=%s", nodeID)
 	return &proto.HeartbeatAck{}, nil
 }
 

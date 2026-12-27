@@ -22,6 +22,7 @@ import (
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
 	"github.com/nyarla/plugwith/internal/panicguard"
+	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
@@ -60,9 +61,15 @@ var bridgeRegistry = struct {
 // Bridge is one wrapped plugin instance. A VST3 component and its edit
 // controller share a Bridge after the host connects their IConnectionPoints.
 type Bridge struct {
-	id     uint64
-	logger *log.Logger
+	id uint64
+	// logger is the wrapper's leveled logger. Legacy tests may inject a
+	// standard *log.Logger; both are accepted by logf.
+	logger any
 	debug  bool
+	// templateLogger is owned by the host adopted from the factory template.
+	// It is only read and written under mu, while logger itself stays
+	// immutable after construction.
+	templateLogger *logging.Logger
 
 	mu       sync.Mutex
 	resizeMu sync.Mutex
@@ -86,6 +93,34 @@ type Bridge struct {
 	height           int
 	lastEvents       []pluginhost.MIDIEvent
 	lastParamChanges []pluginhost.ParamChange
+
+	// Cached description values are read by the debug stream snapshot
+	// without dispatching to the inner plugin main thread.
+	name           string
+	inputs         int
+	outputs        int
+	numPrograms    int
+	canReceiveMIDI bool
+	canSendMIDI    bool
+	latencySamples int
+	latencyKnown   bool
+	tailSamples    int
+	tailKnown      bool
+	lastPrecision  string
+	timeInfo       bool
+
+	// Stream statistics are updated under mu on the audio path and read by
+	// the debug stream snapshot.
+	blocks          uint64
+	lastFrames      int
+	midiInEvents    uint64
+	midiOutEvents   uint64
+	processFailures uint64
+	streamLogs      streamLogState
+
+	errorMu    sync.Mutex
+	lastError  string
+	errorCount int
 
 	// paramIDs maps the inner parameter index to the ParamID the outer VST3
 	// host sees, and paramIndexes is the inverse. The inner plugin's stable
@@ -116,10 +151,11 @@ type Bridge struct {
 
 func newBridge() uint64 {
 	logger := newLogger()
+	debug := debugEnabled() || (logger != nil && logger.Enabled(logging.LevelDebug))
 	b := &Bridge{
 		logger:      logger,
-		debug:       debugEnabled(),
-		cfg:         loadConfig(logger),
+		debug:       debug,
+		cfg:         loadConfigFor(logger),
 		sampleRate:  pluginhost.DefaultSampleRate,
 		blockSize:   pluginhost.DefaultBlockSize,
 		width:       320,
@@ -178,7 +214,7 @@ func releaseBridge(id uint64) {
 // may already be gone (create/release), so this reporter does not look it up.
 func reportExportPanic() panicguard.Report {
 	return func(message string) {
-		newLogger().Printf("%s", message)
+		logFallbackError(message)
 	}
 }
 
@@ -191,10 +227,12 @@ func bridgePanicReport(b *Bridge) panicguard.Report {
 	}
 	return func(message string) {
 		if b.logger == nil {
-			newLogger().Printf("%s", message)
+			logFallbackError(message)
 			return
 		}
-		b.logger.Printf("%s", message)
+		// The panic may have left bridge locks held, so write without taking
+		// b.mu or entering report's deduplication path.
+		b.logf(logging.LevelError, "%s", message)
 	}
 }
 
@@ -237,12 +275,6 @@ func (b *Bridge) isClosed() bool {
 	return b.closed.Load()
 }
 
-func (b *Bridge) debugf(format string, args ...any) {
-	if b.debug {
-		b.logger.Printf(format, args...)
-	}
-}
-
 func (b *Bridge) callbacks() pluginhost.Callbacks {
 	return pluginhost.Callbacks{
 		// The outer VST3 host supplies ProcessContext on every block and
@@ -271,38 +303,59 @@ func (b *Bridge) ensureHostLocked() {
 	if b.closed.Load() || b.host != nil {
 		return
 	}
-	if host, loadErr := takeTemplateHost(b.cfg); host != nil {
+	if host, templateLogger, loadErr := takeTemplateHost(b.cfg); host != nil {
+		b.templateLogger = templateLogger
 		host.SetCallbacks(b.callbacks())
 		b.host = host
 		// The factory already logged the load failure; carry the reason so
 		// Initialize / SetState can reject the instance (V3-05).
 		b.hostErr = loadErr
+		if loadErr != nil {
+			b.logErrorf("cannot load %s: %v", b.cfg.Plugin, loadErr)
+		}
 		if width, height, ok := b.host.EditorRect(); ok {
 			b.width, b.height = width, height
 		}
 		// Build the index-to-ParamID map while the host is being adopted so
 		// a later audio-thread parameter query only reads the cache (X-31).
 		b.ensureParamMapLocked()
+		b.refreshHostMetadataLocked()
+		if loadErr != nil {
+			b.logWarnf("running as pass-through after load failure")
+		} else if b.cfg.Plugin == "" {
+			b.logInfof("no inner plugin configured; running as pass-through")
+		} else {
+			b.logInfof("loaded plugin %s: %s (%d in / %d out, %d params)",
+				b.cfg.Plugin, b.name, b.inputs, b.outputs, len(b.paramIDs))
+		}
+		b.logStreamStateLocked(true)
 		return
 	}
 	opts := pluginhost.OpenOptions{
 		SampleRate: b.sampleRate,
 		BlockSize:  b.blockSize,
-		Logger:     b.logger,
 		Callbacks:  b.callbacks(),
 		// The wrapper runs until the host unloads it. Keep the inner module
 		// mapped after Close (X-22).
 		KeepLoaded: true,
 	}
-	if b.debug {
-		opts.Debug = func(line string) { b.logger.Printf("debug: %s", line) }
+	switch logger := b.logger.(type) {
+	case *logging.Logger:
+		opts.Log = logger
+	case *log.Logger:
+		opts.Logger = logger
 	}
+	if b.debug || b.logEnabled(logging.LevelDebug) {
+		opts.Debug = func(line string) { b.logDebugf("plugin: %s", line) }
+	}
+	var err error
 	if b.cfg.Plugin == "" {
 		b.host = pluginhost.NewNull("plugwith-vst3 (unconfigured)")
 	} else {
-		host, err := pluginhost.Open(b.cfg, opts)
+		var host pluginhost.Hosted
+		host, err = pluginhost.Open(b.cfg, opts)
 		if err != nil {
-			b.logger.Printf("cannot load %s: %v", b.cfg.Plugin, err)
+			b.logErrorf("cannot load %s: %v", b.cfg.Plugin, err)
 			host = pluginhost.NewNull("plugwith-vst3 (load failed)")
 			b.hostErr = fmt.Errorf("cannot load %s: %w", b.cfg.Plugin, err)
 		}
@@ -314,6 +367,60 @@ func (b *Bridge) ensureHostLocked() {
 	// Build the index-to-ParamID map while the host is being opened so a
 	// later audio-thread parameter query only reads the cache (X-31).
 	b.ensureParamMapLocked()
+	b.refreshHostMetadataLocked()
+	if b.cfg.Plugin == "" {
+		b.logInfof("no inner plugin configured; running as pass-through")
+	} else if err == nil {
+		b.logInfof("loaded plugin %s: %s (%d in / %d out, %d params)",
+			b.cfg.Plugin, b.name, b.inputs, b.outputs, len(b.paramIDs))
+	} else {
+		b.logWarnf("running as pass-through after load failure")
+	}
+	b.logStreamStateLocked(true)
+}
+
+// refreshHostMetadataLocked caches the description values used by the debug
+// stream snapshot so the snapshot never has to dispatch to the inner plugin.
+// Bridge.mu must be held.
+func (b *Bridge) refreshHostMetadataLocked() {
+	if b.host == nil {
+		b.name = ""
+		b.inputs = 0
+		b.outputs = 0
+		b.numPrograms = 0
+		b.canReceiveMIDI = false
+		b.canSendMIDI = false
+		b.latencySamples, b.latencyKnown = 0, false
+		b.tailSamples, b.tailKnown = 0, false
+		return
+	}
+	desc := b.host.Describe()
+	b.name = desc.Name
+	if b.cfg.Name != "" {
+		b.name = b.cfg.Name
+	}
+	if b.name == "" {
+		b.name = "plugwith-vst3"
+	}
+	b.inputs = desc.Inputs
+	if b.inputs < 0 {
+		b.inputs = 0
+	}
+	b.outputs = desc.Outputs
+	if b.outputs < 0 {
+		b.outputs = 0
+	}
+	b.numPrograms = b.host.NumPrograms()
+	if b.numPrograms < 0 {
+		b.numPrograms = 0
+	}
+	if b.numPrograms > 4096 {
+		b.numPrograms = 4096
+	}
+	b.canReceiveMIDI = b.host.CanReceiveMIDI()
+	b.canSendMIDI = b.host.CanSendMIDI()
+	b.latencySamples, b.latencyKnown = b.host.Latency()
+	b.tailSamples, b.tailKnown = b.host.Tail()
 }
 
 // queueAutomationEdit records a value change. Automations always take the
@@ -329,8 +436,8 @@ func (b *Bridge) queueAutomationEdit(param int32, value float32) {
 		return
 	}
 	_, firstDrop := b.automationEdits.push(editEvent{kind: editAutomate, param: param, value: value})
-	if firstDrop && b.logger != nil {
-		b.logger.Printf("parameter automation queue overflow; dropping new events")
+	if firstDrop {
+		b.logWarnf("parameter automation queue overflow; dropping new events")
 	}
 }
 
@@ -342,8 +449,8 @@ func (b *Bridge) queueControlEdit(kind, param int32, value float32) {
 		return
 	}
 	_, firstDrop := b.controlEdits.push(editEvent{kind: kind, param: param, value: value})
-	if firstDrop && b.logger != nil {
-		b.logger.Printf("parameter control queue overflow; dropping new events")
+	if firstDrop {
+		b.logWarnf("parameter control queue overflow; dropping new events")
 	}
 }
 
@@ -418,6 +525,7 @@ func (b *Bridge) Close() {
 	if b.closed.Swap(true) {
 		return
 	}
+	b.logInfof("closing plugin")
 	if b.serviceStop != nil {
 		close(b.serviceStop)
 	}
@@ -432,6 +540,7 @@ func (b *Bridge) Close() {
 		b.active = false
 		b.editorOpen = false
 		b.hostErr = nil
+		b.closeLogger()
 		return
 	}
 	if b.editorOpen {
@@ -443,10 +552,11 @@ func (b *Bridge) Close() {
 		b.active = false
 	}
 	if err := b.host.Close(); err != nil {
-		b.logger.Printf("%v", err)
+		b.logWarnf("cannot close inner plugin: %v", err)
 	}
 	b.host = nil
 	b.hostErr = nil
+	b.closeLogger()
 }
 
 func (b *Bridge) SetSampleRate(rate float64) {
@@ -458,9 +568,15 @@ func (b *Bridge) SetSampleRate(rate float64) {
 	if b.closed.Load() {
 		return
 	}
+	b.logDebugf("VST3 host call: set sample rate %.0f", rate)
+	old := b.sampleRate
 	b.sampleRate = rate
 	if b.host != nil {
 		b.host.SetSampleRate(rate)
+	}
+	if old != rate {
+		b.logInfof("sample rate changed: %g -> %g Hz", old, rate)
+		b.logStreamStateLocked(true)
 	}
 }
 
@@ -473,9 +589,15 @@ func (b *Bridge) SetBlockSize(frames int) {
 	if b.closed.Load() {
 		return
 	}
+	b.logDebugf("VST3 host call: set block size %d", frames)
+	old := b.blockSize
 	b.blockSize = frames
 	if b.host != nil {
 		b.host.SetBlockSize(frames)
+	}
+	if old != frames {
+		b.logInfof("buffer size changed: %d -> %d frames", old, frames)
+		b.logStreamStateLocked(true)
 	}
 }
 
@@ -489,23 +611,31 @@ func (b *Bridge) SetActive(state bool) bool {
 	if b.host == nil || state == b.active {
 		return b.host != nil
 	}
+	b.logDebugf("VST3 host call: set active %t", state)
 	if state {
 		if err := b.host.Resume(); err != nil {
-			b.logger.Printf("cannot activate plugin: %v", err)
+			b.reportError("cannot activate plugin: %v", err)
 			return false
 		}
 		b.active = true
+		b.logInfof("plugin activated")
 	} else {
 		b.host.Suspend()
 		b.active = false
+		b.logInfof("plugin deactivated")
 	}
+	b.logStreamStateLocked(true)
 	return true
 }
 
 func (b *Bridge) SetProcessing(state bool) bool {
 	// Activation is driven by IComponent::setActive; VST3 hosts normally
 	// call setActive(true) before setProcessing(true).
-	return !b.closed.Load()
+	if b.closed.Load() {
+		return false
+	}
+	b.logDebugf("VST3 host call: set processing %t", state)
+	return true
 }
 
 func (b *Bridge) AudioInputs() int {
@@ -727,6 +857,7 @@ func (b *Bridge) HostSetParamValue(paramID uint32, value float64) {
 	if !ok {
 		return
 	}
+	b.logDebugf("VST3 host call: set parameter id=%d index=%d value=%.4f", paramID, index, value)
 	b.host.SetParamValue(index, float32(value))
 }
 
@@ -869,6 +1000,7 @@ func (b *Bridge) SetProgram(index int) {
 	defer b.mu.Unlock()
 	b.ensureHostLocked()
 	if b.host != nil {
+		b.logDebugf("VST3 host call: set program %d", index)
 		b.host.SetProgram(index)
 	}
 }
@@ -899,6 +1031,7 @@ func (b *Bridge) GetState() []byte {
 	if b.closed.Load() {
 		return nil
 	}
+	b.logDebugf("VST3 host call: get state")
 	b.ensureHostLocked()
 	state := wrapperState{Config: b.cfg}
 	if b.host != nil {
@@ -906,14 +1039,14 @@ func (b *Bridge) GetState() []byte {
 			if data, err := b.host.State(); err == nil {
 				state.InnerChunk = data
 			} else {
-				b.logger.Printf("cannot save inner plugin state: %v", err)
+				b.logWarnf("cannot save inner plugin state: %v", err)
 			}
 		}
 		if state.InnerChunk == nil {
 			state.InnerChunk = b.host.GetChunk(false)
 		}
 		if len(state.InnerChunk) > maxStateChunk {
-			b.logger.Printf("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
+			b.logWarnf("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
 			state.InnerChunk = nil
 		}
 	}
@@ -933,7 +1066,9 @@ func (b *Bridge) GetState() []byte {
 			Value: b.host.ParamValue(index),
 		})
 	}
-	return encodeWrapperState(state)
+	data := encodeWrapperState(state)
+	b.logStreamStateLocked(true)
+	return data
 }
 
 // stateSelection is the inner plugin selection this bridge was configured
@@ -952,15 +1087,16 @@ func (b *Bridge) acceptStateSelection(stateCfg config) bool {
 	if pluginhost.SelectionMatches(recorded, b.stateSelection()) {
 		return true
 	}
-	b.logger.Printf("refusing to restore state for a different inner plugin: state = %q (%q), configured = %q (%q)",
+	b.logWarnf("refusing to restore state for a different inner plugin: state = %q (%q), configured = %q (%q)",
 		recorded.Path, recorded.ID, b.cfg.Plugin, b.cfg.PluginID)
 	return false
 }
 
 func (b *Bridge) SetState(data []byte) bool {
+	b.logDebugf("VST3 host call: set state (%d bytes)", len(data))
 	state, err := decodeWrapperState(data)
 	if err != nil {
-		b.logger.Printf("cannot restore wrapper state: %v", err)
+		b.logWarnf("cannot restore wrapper state: %v", err)
 		return false
 	}
 	b.mu.Lock()
@@ -976,7 +1112,7 @@ func (b *Bridge) SetState(data []byte) bool {
 		// The state cannot be restored into a plugin that never loaded. Do
 		// not apply the parameter fallback or the display metadata: a
 		// rejected state must leave the bridge untouched (V3-05).
-		b.logger.Printf("cannot restore wrapper state: %v", b.hostErr)
+		b.logWarnf("cannot restore wrapper state: %v", b.hostErr)
 		return false
 	}
 	// Only the display metadata follows the state: it is written back by a
@@ -991,6 +1127,9 @@ func (b *Bridge) SetState(data []byte) bool {
 	if state.Config.Product != "" {
 		b.cfg.Product = state.Config.Product
 	}
+	if b.cfg.Name != "" {
+		b.name = b.cfg.Name
+	}
 	restoreStateParams(b.host, state.Params)
 	if len(state.InnerChunk) > 0 && b.host != nil {
 		if b.host.CanRestoreState() {
@@ -1001,17 +1140,19 @@ func (b *Bridge) SetState(data []byte) bool {
 				b.lastParamChanges = nil
 				b.paramMapValid = false
 				b.ensureParamMapLocked()
+				b.logInfof("restored plugin state")
+				b.logStreamStateLocked(true)
 				return true
 			}
 			// State saved by an older wrapper contains the raw VST2 chunk
 			// rather than the complete-state envelope. Fall back to the
 			// legacy chunk path so existing projects still load.
 			if legacyErr := b.host.SetChunk(state.InnerChunk, false); legacyErr != nil {
-				b.logger.Printf("cannot restore inner plugin state: %v (legacy: %v)", err, legacyErr)
+				b.logWarnf("cannot restore inner plugin state: %v (legacy: %v)", err, legacyErr)
 				return false
 			}
 		} else if err := b.host.SetChunk(state.InnerChunk, false); err != nil {
-			b.logger.Printf("cannot restore inner plugin state: %v", err)
+			b.logWarnf("cannot restore inner plugin state: %v", err)
 			return false
 		}
 	}
@@ -1024,6 +1165,8 @@ func (b *Bridge) SetState(data []byte) bool {
 	b.lastParamChanges = nil
 	b.paramMapValid = false
 	b.ensureParamMapLocked()
+	b.logInfof("restored plugin state")
+	b.logStreamStateLocked(true)
 	return true
 }
 
@@ -1041,14 +1184,17 @@ func (b *Bridge) OpenEditor(parent uintptr) bool {
 	if b.host == nil || b.editorOpen {
 		return b.host != nil
 	}
+	b.logDebugf("VST3 host call: open editor")
 	if err := b.host.OpenEditor(parent); err != nil {
-		b.logger.Printf("cannot open editor: %v", err)
+		b.logWarnf("cannot open editor: %v", err)
 		return false
 	}
 	b.editorOpen = true
 	if width, height, ok := b.host.EditorRect(); ok {
 		b.width, b.height = width, height
 	}
+	b.logInfof("editor opened")
+	b.logStreamStateLocked(true)
 	return true
 }
 
@@ -1056,8 +1202,11 @@ func (b *Bridge) CloseEditor() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.host != nil && b.editorOpen {
+		b.logDebugf("VST3 host call: close editor")
 		b.host.CloseEditor()
 		b.editorOpen = false
+		b.logInfof("editor closed")
+		b.logStreamStateLocked(true)
 	}
 }
 
@@ -1141,11 +1290,14 @@ func (b *Bridge) SetEditorSize(width, height int) bool {
 	if b.host == nil {
 		return false
 	}
+	b.logDebugf("VST3 host call: set editor size %dx%d", width, height)
 	if err := b.host.SetEditorSize(width, height); err != nil {
-		b.logger.Printf("cannot resize editor: %v", err)
+		b.logWarnf("cannot resize editor: %v", err)
 		return false
 	}
 	b.width, b.height = width, height
+	b.logInfof("editor resized: %dx%d", width, height)
+	b.logStreamStateLocked(true)
 	return true
 }
 
@@ -1183,9 +1335,11 @@ func (b *Bridge) setTransportContext(ctx *vst3host.ProcessContext) {
 		return
 	}
 	if ctx == nil {
+		b.timeInfo = false
 		b.host.SetTimeInfo(nil)
 		return
 	}
+	b.timeInfo = true
 	b.host.SetTimeInfo(pluginhost.TimeInfoFromVST3ProcessContext(*ctx))
 }
 
@@ -1198,17 +1352,26 @@ func (b *Bridge) processFloatLocked(frames int, inputs, outputs [][]float32, eve
 		clearFloatOutputs(frames, outputs)
 		b.lastEvents = nil
 		b.lastParamChanges = nil
+		b.reportWarn("plugin is not active; writing silence")
 		return true
 	}
+	b.blocks++
+	b.lastFrames = frames
+	b.lastPrecision = "float32"
+	b.midiInEvents += uint64(len(events))
 	out, err := b.host.ProcessFloat(frames, inputs, outputs, events)
 	if err != nil {
-		b.logger.Printf("audio process failed: %v", err)
+		b.processFailures++
+		b.reportWarn("audio process failed: %v", err)
 		b.lastEvents = nil
 		b.lastParamChanges = nil
+		b.logStreamStateLocked(false)
 		return false
 	}
 	b.lastEvents = out
+	b.midiOutEvents += uint64(len(out))
 	b.collectOutputParameterChangesLocked()
+	b.logStreamStateLocked(false)
 	return true
 }
 
@@ -1221,17 +1384,26 @@ func (b *Bridge) processDoubleLocked(frames int, inputs, outputs [][]float64, ev
 		clearDoubleOutputs(frames, outputs)
 		b.lastEvents = nil
 		b.lastParamChanges = nil
+		b.reportWarn("plugin is not active; writing silence")
 		return true
 	}
+	b.blocks++
+	b.lastFrames = frames
+	b.lastPrecision = "float64"
+	b.midiInEvents += uint64(len(events))
 	out, err := b.host.ProcessDouble(frames, inputs, outputs, events)
 	if err != nil {
-		b.logger.Printf("audio process failed: %v", err)
+		b.processFailures++
+		b.reportWarn("audio process failed: %v", err)
 		b.lastEvents = nil
 		b.lastParamChanges = nil
+		b.logStreamStateLocked(false)
 		return false
 	}
 	b.lastEvents = out
+	b.midiOutEvents += uint64(len(out))
 	b.collectOutputParameterChangesLocked()
+	b.logStreamStateLocked(false)
 	return true
 }
 
@@ -1399,6 +1571,20 @@ func goVST3ReleaseBridge(id C.uint64_t) {
 	b := lookupBridge(uint64(id))
 	panicguard.Void("goVST3ReleaseBridge", bridgePanicReport(b), func() {
 		releaseBridge(uint64(id))
+	})
+}
+
+//export goVST3DebugLog
+func goVST3DebugLog(id C.uint64_t, message *C.char) {
+	if message == nil {
+		return
+	}
+	b := lookupBridge(uint64(id))
+	if b == nil {
+		return
+	}
+	panicguard.Void("goVST3DebugLog", bridgePanicReport(b), func() {
+		b.logShimDebug(C.GoString(message))
 	})
 }
 
@@ -2165,9 +2351,10 @@ func goVST3TakeControlEvent(id C.uint64_t, kind *C.int32_t, param *C.uint32_t, v
 // creating/terminating a short-lived probe instance can crash or hang plugins
 // that are not safe to initialize twice.
 var templateState struct {
-	once sync.Once
-	mu   sync.Mutex
-	host pluginhost.Hosted
+	once   sync.Once
+	mu     sync.Mutex
+	host   pluginhost.Hosted
+	logger *logging.Logger
 	// err is the failure that produced the pass-through placeholder in host.
 	// The first component / controller that adopts the host must not report a
 	// successful initialization (V3-05).
@@ -2179,19 +2366,19 @@ var templateState struct {
 func globalDescription() pluginhost.Description {
 	templateState.once.Do(func() {
 		logger := newLogger()
-		cfg := loadConfig(logger)
+		cfg := loadConfigFor(logger)
 		opts := pluginhost.OpenOptions{
 			SampleRate: pluginhost.DefaultSampleRate,
 			BlockSize:  pluginhost.DefaultBlockSize,
-			Logger:     logger,
+			Log:        logger,
 			KeepLoaded: true,
 		}
-		if debugEnabled() {
-			opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
+		if debugEnabled() || (logger != nil && logger.Enabled(logging.LevelDebug)) {
+			opts.Debug = func(line string) { logger.Debugf("plugin: %s", line) }
 		}
 		host, err := pluginhost.Open(cfg, opts)
 		if err != nil {
-			logger.Printf("cannot inspect %s: %v", cfg.Plugin, err)
+			logger.Errorf("cannot inspect %s: %v", cfg.Plugin, err)
 			host = pluginhost.NewNull("plugwith-vst3 (load failed)")
 		}
 		desc := host.Describe()
@@ -2200,6 +2387,7 @@ func globalDescription() pluginhost.Description {
 		desc = pluginhost.ApplyConfig(desc, cfg)
 		templateState.mu.Lock()
 		templateState.host = host
+		templateState.logger = logger
 		templateState.err = err
 		templateState.cfg = cfg
 		templateState.desc = desc
@@ -2208,21 +2396,23 @@ func globalDescription() pluginhost.Description {
 	return templateState.desc
 }
 
-func takeTemplateHost(cfg config) (pluginhost.Hosted, error) {
+func takeTemplateHost(cfg config) (pluginhost.Hosted, *logging.Logger, error) {
 	globalDescription()
 	templateState.mu.Lock()
 	defer templateState.mu.Unlock()
 	if templateState.host == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if templateState.cfg.Plugin != cfg.Plugin || templateState.cfg.PluginID != cfg.PluginID {
-		return nil, nil
+		return nil, nil, nil
 	}
 	host := templateState.host
+	logger := templateState.logger
 	err := templateState.err
 	templateState.host = nil
+	templateState.logger = nil
 	templateState.err = nil
-	return host, err
+	return host, logger, err
 }
 
 func copyCCharArray(dst *C.char, capacity int, value string) {

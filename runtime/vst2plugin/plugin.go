@@ -11,7 +11,6 @@ import "C"
 import (
 	"errors"
 	"fmt"
-	"log"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -19,6 +18,7 @@ import (
 	"github.com/nyarla/plugwith/internal/ascii"
 	"github.com/nyarla/plugwith/internal/midi"
 	"github.com/nyarla/plugwith/lib/vst2"
+	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
@@ -27,7 +27,9 @@ import (
 type Plugin struct {
 	effect *C.AEffect
 	master uintptr
-	logger *log.Logger
+	// logger is the wrapper's leveled logger. Legacy tests may inject a
+	// standard *log.Logger; both are accepted by logf.
+	logger any
 	debug  bool
 
 	cfg  config
@@ -88,6 +90,18 @@ type Plugin struct {
 	tailSamples    int
 	tailKnown      bool
 	tailLoaded     bool
+	latencySamples int
+	latencyKnown   bool
+
+	// Stream statistics are updated under p.mu on the audio path and read
+	// by the debug stream snapshot on the calling host thread.
+	blocks          uint64
+	lastFrames      int
+	lastPrecision   string
+	midiInEvents    uint64
+	midiOutEvents   uint64
+	processFailures uint64
+	streamLogs      streamLogState
 
 	pendingEvents []MIDIEvent
 
@@ -103,10 +117,13 @@ type Plugin struct {
 
 func createPlugin(audioMaster uintptr) unsafe.Pointer {
 	logger := newLogger()
-	debug := debugEnabled()
+	debug := debugEnabled() || (logger != nil && logger.Enabled(logging.LevelDebug))
 	effect := C.pw_vst2_alloc()
 	if effect == nil {
-		logger.Printf("cannot allocate the VST2 AEffect")
+		if logger != nil {
+			logger.Errorf("cannot allocate the VST2 AEffect")
+			_ = logger.Close()
+		}
 		return nil
 	}
 	effect.magic = C.int32_t(vst2.EffectMagic)
@@ -121,11 +138,14 @@ func createPlugin(audioMaster uintptr) unsafe.Pointer {
 	}
 	if p.rect == nil {
 		C.pw_vst2_free(effect)
-		logger.Printf("cannot allocate the VST2 editor rectangle")
+		if logger != nil {
+			logger.Errorf("cannot allocate the VST2 editor rectangle")
+			_ = logger.Close()
+		}
 		return nil
 	}
 
-	cfg := loadConfig(logger)
+	cfg := loadConfigFor(logger)
 	p.cfg = cfg
 	// The outer host callback is not registered until VSTPluginMain returns,
 	// so time info is probed on the first dispatch or process call instead of
@@ -135,17 +155,28 @@ func createPlugin(audioMaster uintptr) unsafe.Pointer {
 		blockSize:  p.blockSize,
 	}
 	if debug {
-		opts.debug = func(line string) { logger.Printf("debug: %s", line) }
+		opts.debug = func(line string) { p.logDebugf("plugin: %s", line) }
 	}
 	plugin, err := openHosted(cfg, opts, p)
 	if err != nil {
-		logger.Printf("cannot load %s: %v", cfg.Plugin, err)
+		p.logErrorf("cannot load %s: %v", cfg.Plugin, err)
 		p.loadErr = fmt.Errorf("cannot load %s: %w", cfg.Plugin, err)
 		plugin = pluginhost.NewNull("plugwith-vst2 (load failed)")
 	}
 	p.host = plugin
 	p.refreshIdentity()
 	p.writeEffect()
+	if err == nil {
+		if cfg.Plugin == "" {
+			p.logInfof("no inner plugin configured; running as pass-through")
+		} else {
+			p.logInfof("loaded plugin %s: %s (%d in / %d out, %d params)",
+				cfg.Plugin, p.name, p.inputs, p.outputs, p.numParams)
+		}
+	} else {
+		p.logWarnf("running as pass-through after load failure")
+	}
+	p.logStreamState(true)
 	registerPlugin(effect, p)
 	return unsafe.Pointer(effect)
 }
@@ -208,6 +239,7 @@ func (p *Plugin) writeEffect() {
 	p.effect.numInputs = C.int32_t(p.inputs)
 	p.effect.numOutputs = C.int32_t(p.outputs)
 	latency, ok := p.host.Latency()
+	p.latencySamples, p.latencyKnown = latency, ok
 	p.effect.initialDelay = clampInitialDelay(latency, ok)
 	flags := int32(vst2.PluginFloatProcessing | vst2.PluginDoubleProcessing | vst2.PluginProgramChunks)
 	if p.host.HasEditor() {
@@ -235,7 +267,7 @@ func clampInitialDelay(samples int, ok bool) C.int32_t {
 	return C.int32_t(samples)
 }
 
-func (p *Plugin) reportError(format string, args ...any) {
+func (p *Plugin) report(level logging.Level, format string, args ...any) {
 	p.errorMu.Lock()
 	defer p.errorMu.Unlock()
 	message := fmt.Sprintf(format, args...)
@@ -250,7 +282,15 @@ func (p *Plugin) reportError(format string, args ...any) {
 		p.lastError = message
 		p.errorCount = 0
 	}
-	p.logger.Printf("%s", message)
+	p.logf(level, "%s", message)
+}
+
+func (p *Plugin) reportError(format string, args ...any) {
+	p.report(logging.LevelError, format, args...)
+}
+
+func (p *Plugin) reportWarn(format string, args ...any) {
+	p.report(logging.LevelWarn, format, args...)
 }
 
 // midiCapabilitiesLocked returns the cached MIDI capability flags. p.mu must
@@ -289,8 +329,21 @@ func (p *Plugin) dispatch(opcode, index int32, value int64, ptr unsafe.Pointer, 
 	if opcode != opClose {
 		p.ensureTimeInfoProbe()
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	var result int64
+	func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		result = p.dispatchLocked(opcode, index, value, ptr, opt)
+	}()
+	if p.logEnabled(logging.LevelDebug) {
+		p.logDebugf("VST2 dispatch: opcode=%d index=%d value=%d opt=%.3f result=%d",
+			opcode, index, value, opt, result)
+	}
+	p.logStreamState(streamLogOpcodeForce(opcode))
+	return result
+}
+
+func (p *Plugin) dispatchLocked(opcode, index int32, value int64, ptr unsafe.Pointer, opt float32) int64 {
 	if p.closed {
 		return 0
 	}
@@ -541,10 +594,11 @@ func (p *Plugin) openEditor(ptr unsafe.Pointer) int64 {
 		return 1
 	}
 	if err := p.host.OpenEditor(uintptr(ptr)); err != nil {
-		p.reportError("cannot open editor: %v", err)
+		p.reportWarn("cannot open editor: %v", err)
 		return 0
 	}
 	p.editorOpen = true
+	p.logInfof("editor opened")
 	return 1
 }
 
@@ -554,22 +608,31 @@ func (p *Plugin) closeEditorLocked() {
 	}
 	p.host.CloseEditor()
 	p.editorOpen = false
+	p.logInfof("editor closed")
 }
 
 func (p *Plugin) setSampleRateLocked(rate float64) {
 	if rate <= 0 {
 		return
 	}
+	old := p.sampleRate
 	p.sampleRate = rate
 	p.host.SetSampleRate(rate)
+	if old != rate {
+		p.logInfof("sample rate changed: %g -> %g Hz", old, rate)
+	}
 }
 
 func (p *Plugin) setBlockSizeLocked(frames int) {
 	if frames <= 0 {
 		return
 	}
+	old := p.blockSize
 	p.blockSize = frames
 	p.host.SetBlockSize(frames)
+	if old != frames {
+		p.logInfof("buffer size changed: %d -> %d frames", old, frames)
+	}
 }
 
 func (p *Plugin) resumeLocked() bool {
@@ -586,6 +649,7 @@ func (p *Plugin) resumeLocked() bool {
 	}
 	p.active = true
 	p.resumeErr = nil
+	p.logInfof("plugin activated")
 	return true
 }
 
@@ -595,6 +659,7 @@ func (p *Plugin) suspendLocked() {
 	}
 	p.host.Suspend()
 	p.active = false
+	p.logInfof("plugin deactivated")
 }
 
 func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
@@ -606,14 +671,14 @@ func (p *Plugin) getChunk(isProgram bool, ptr unsafe.Pointer) int64 {
 		if data, err := p.host.State(); err == nil {
 			state.InnerChunk = data
 		} else {
-			p.reportError("cannot save inner plugin state: %v", err)
+			p.reportWarn("cannot save inner plugin state: %v", err)
 		}
 	}
 	if state.InnerChunk == nil {
 		state.InnerChunk = p.host.GetChunk(isProgram)
 	}
 	if len(state.InnerChunk) > maxStateChunk {
-		p.reportError("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
+		p.reportWarn("inner plugin state is too large (%d bytes)", len(state.InnerChunk))
 		state.InnerChunk = nil
 	}
 	count := p.paramCountLocked()
@@ -655,7 +720,7 @@ func (p *Plugin) acceptStateSelection(stateCfg config) bool {
 	if pluginhost.SelectionMatches(recorded, p.stateSelection()) {
 		return true
 	}
-	p.reportError("refusing to restore state for a different inner plugin: state = %q (%q), configured = %q (%q)",
+	p.reportWarn("refusing to restore state for a different inner plugin: state = %q (%q), configured = %q (%q)",
 		recorded.Path, recorded.ID, p.cfg.Plugin, p.cfg.PluginID)
 	return false
 }
@@ -663,7 +728,7 @@ func (p *Plugin) acceptStateSelection(stateCfg config) bool {
 func (p *Plugin) setChunk(isProgram bool, data []byte) {
 	state, err := decodeWrapperState(data)
 	if err != nil {
-		p.reportError("cannot restore wrapper state: %v", err)
+		p.reportWarn("cannot restore wrapper state: %v", err)
 		return
 	}
 	if !p.acceptStateSelection(state.Config) {
@@ -673,7 +738,7 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 		// The state cannot be restored into a plugin that never loaded.
 		// Keep the configuration and the pass-through host untouched so a
 		// rejected state is not reported as a successful restore.
-		p.reportError("cannot restore wrapper state: %v", p.loadErr)
+		p.reportWarn("cannot restore wrapper state: %v", p.loadErr)
 		return
 	}
 	// Only the display metadata follows the state: it is written back by a
@@ -689,6 +754,7 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 		p.cfg.Product = state.Config.Product
 	}
 	restoreStateParams(p.host, state.Params)
+	restoreOK := true
 	if len(state.InnerChunk) > 0 {
 		if p.host.CanRestoreState() {
 			err := p.host.SetState(state.InnerChunk)
@@ -700,14 +766,17 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 				// envelope to the plugin as if it were a chunk (V2-08).
 				if errors.Is(err, pluginhost.ErrStateFormat) {
 					if legacyErr := p.host.SetChunk(state.InnerChunk, isProgram); legacyErr != nil {
-						p.reportError("cannot restore inner plugin state: %v (legacy: %v)", err, legacyErr)
+						restoreOK = false
+						p.reportWarn("cannot restore inner plugin state: %v (legacy: %v)", err, legacyErr)
 					}
 				} else {
-					p.reportError("cannot restore inner plugin state: %v", err)
+					restoreOK = false
+					p.reportWarn("cannot restore inner plugin state: %v", err)
 				}
 			}
 		} else if err := p.host.SetChunk(state.InnerChunk, isProgram); err != nil {
-			p.reportError("cannot restore inner plugin state: %v", err)
+			restoreOK = false
+			p.reportWarn("cannot restore inner plugin state: %v", err)
 		}
 	}
 	// Recompute the name / vendor / product from the restored configuration
@@ -717,6 +786,9 @@ func (p *Plugin) setChunk(isProgram bool, data []byte) {
 	p.refreshIdentity()
 	p.writeEffect()
 	p.pendingDisplay.Store(true)
+	if restoreOK {
+		p.logInfof("restored plugin state")
+	}
 }
 
 func (p *Plugin) setParam(index int32, value float32) {
@@ -756,15 +828,21 @@ func (p *Plugin) processFloatPointers(inputs **C.float, outputs **C.float, frame
 		p.reportInactive()
 		return
 	}
+	p.blocks++
+	p.lastFrames = frames
+	p.lastPrecision = "float32"
 	p.updateTimeInfo()
 	in := floatChannels(inputs, p.inputs, frames)
 	events := p.pendingEvents
 	p.pendingEvents = nil
+	p.midiInEvents += uint64(len(events))
 	pluginEvents, err := p.host.ProcessFloat(frames, in, out, events)
 	if err != nil {
-		p.reportError("audio process failed: %v", err)
+		p.processFailures++
+		p.reportWarn("audio process failed: %v", err)
 		return
 	}
+	p.midiOutEvents += uint64(len(pluginEvents))
 	p.flushOutputParameterChanges()
 	p.sendEvents(pluginEvents)
 }
@@ -792,15 +870,21 @@ func (p *Plugin) processDoublePointers(inputs **C.double, outputs **C.double, fr
 		p.reportInactive()
 		return
 	}
+	p.blocks++
+	p.lastFrames = frames
+	p.lastPrecision = "float64"
 	p.updateTimeInfo()
 	in := doubleChannels(inputs, p.inputs, frames)
 	events := p.pendingEvents
 	p.pendingEvents = nil
+	p.midiInEvents += uint64(len(events))
 	pluginEvents, err := p.host.ProcessDouble(frames, in, out, events)
 	if err != nil {
-		p.reportError("audio process failed: %v", err)
+		p.processFailures++
+		p.reportWarn("audio process failed: %v", err)
 		return
 	}
+	p.midiOutEvents += uint64(len(pluginEvents))
 	p.flushOutputParameterChanges()
 	p.sendEvents(pluginEvents)
 }
@@ -823,10 +907,10 @@ func clearDoubleChannels(channels [][]float64) {
 // (V2-12).
 func (p *Plugin) reportInactive() {
 	if p.resumeErr != nil {
-		p.reportError("plugin is not active; writing silence (resume failed: %v)", p.resumeErr)
+		p.reportWarn("plugin is not active; writing silence (resume failed: %v)", p.resumeErr)
 		return
 	}
-	p.reportError("plugin is not active; writing silence")
+	p.reportWarn("plugin is not active; writing silence")
 }
 
 func floatChannels(ptrs **C.float, count, frames int) [][]float32 {
@@ -1070,6 +1154,7 @@ func (p *Plugin) closeLocked() {
 	if p.closed {
 		return
 	}
+	p.logInfof("closing plugin")
 	p.closed = true
 	p.pendingEvents = nil
 	if p.editorOpen {
@@ -1081,7 +1166,7 @@ func (p *Plugin) closeLocked() {
 		p.active = false
 	}
 	if err := p.host.Close(); err != nil {
-		p.logger.Printf("%v", err)
+		p.logWarnf("cannot close inner plugin: %v", err)
 	}
 	if p.rect != nil {
 		C.free(p.rect)
@@ -1092,6 +1177,7 @@ func (p *Plugin) closeLocked() {
 		C.pw_vst2_free(p.effect)
 		p.effect = nil
 	}
+	p.closeLogger()
 }
 
 func parseEvents(ptr unsafe.Pointer) []MIDIEvent {

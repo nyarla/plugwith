@@ -1,8 +1,6 @@
 package jack
 
 import (
-	"io"
-	"log"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -118,7 +116,7 @@ func openJACKCLAPFixtureInstance(t *testing.T) *clap.Instance {
 func newJACKCLAPTestRuntime(inst *clap.Instance) *clapRuntime {
 	return &clapRuntime{
 		inst:       inst,
-		logger:     log.New(io.Discard, "", 0),
+		logger:     discardLogger,
 		done:       make(chan struct{}),
 		sampleRate: 44100,
 		maxFrames:  defaultMaxBlock,
@@ -217,7 +215,7 @@ func newJACKVST3TestRuntime(t *testing.T, inst *vst3host.Instance) *vst3Runtime 
 	t.Helper()
 	return &vst3Runtime{
 		inst:       inst,
-		logger:     log.New(io.Discard, "", 0),
+		logger:     discardLogger,
 		done:       make(chan struct{}),
 		mode:       processModeFloat,
 		sampleRate: 44100,

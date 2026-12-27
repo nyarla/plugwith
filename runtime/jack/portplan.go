@@ -3,7 +3,8 @@ package jack
 import (
 	"fmt"
 	"io"
-	"log"
+
+	"github.com/nyarla/plugwith/logging"
 )
 
 // portPlan describes the JACK ports that reflect a plugin's type and declared
@@ -38,13 +39,21 @@ func (p portPlan) audioInPortName(channel int) string {
 	return fmt.Sprintf("audio_in_%d", channel)
 }
 
-// discardLogger drops every line. The runtime constructors accept a nil
+// discardLogger drops every message. The runtime constructors accept a nil
 // logger for embedders and tests; using a shared discard logger keeps the
 // request handlers and the process callback free of nil checks.
-var discardLogger = log.New(io.Discard, "", 0)
+var discardLogger = newDiscardLogger()
+
+func newDiscardLogger() *logging.Logger {
+	logger, err := logging.New(logging.Config{Level: logging.LevelDebug, Output: io.Discard})
+	if err != nil {
+		panic(err)
+	}
+	return logger
+}
 
 // orDiscardLogger returns logger, or discardLogger when it is nil.
-func orDiscardLogger(logger *log.Logger) *log.Logger {
+func orDiscardLogger(logger *logging.Logger) *logging.Logger {
 	if logger != nil {
 		return logger
 	}

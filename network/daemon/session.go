@@ -167,6 +167,7 @@ func (s *Server) handleSessionCreate(ctx context.Context, node Node, req *proto.
 	}
 	s.sessions[id] = sess
 	s.sessionMu.Unlock()
+	s.logInfof("session created: id=%s owner=%s name=%q sample-rate=%d", id, node.ID, payload.Name, payload.SampleRate)
 	return &proto.SessionCreated{SessionID: id, State: proto.SessionConfiguring}, nil
 }
 
@@ -190,11 +191,13 @@ func (s *Server) handleSessionClose(ctx context.Context, node Node, req *proto.M
 	state := sess.state
 	s.sessionMu.Unlock()
 	if state == proto.SessionStopped {
+		s.logDebugf("session %s is already stopped", sess.id)
 		return &proto.SessionClosed{SessionID: sess.id, State: proto.SessionStopped}, nil
 	}
 	if perr := s.closeSessionSerialized(sess, payload.Reason); perr != nil {
 		return nil, perr
 	}
+	s.logInfof("session closed: id=%s reason=%q", sess.id, payload.Reason)
 	return &proto.SessionClosed{SessionID: sess.id, State: proto.SessionStopped}, nil
 }
 
@@ -242,6 +245,8 @@ func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto
 	if perr != nil {
 		return nil, perr
 	}
+	s.logDebugf("instance.create: session=%s plugin=%s path=%q id=%q target=%s",
+		sess.id, payload.Plugin.Format, payload.Plugin.Path, payload.Plugin.ID, target.ID)
 	forward := *payload
 	if forward.SampleRate == 0 {
 		forward.SampleRate = sampleRate
@@ -308,6 +313,8 @@ func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto
 	sess.nodes[target.ID] = struct{}{}
 	sess.updatedAt = now
 	s.sessionMu.Unlock()
+	s.logInfof("instance created: id=%s session=%s node=%s node-instance=%s plugin=%s path=%q id=%q",
+		daemonID, sess.id, target.ID, info.InstanceID, payload.Plugin.Format, payload.Plugin.Path, payload.Plugin.ID)
 
 	return &proto.InstanceInfo{
 		InstanceID:  daemonID,
@@ -383,6 +390,7 @@ func (s *Server) handleInstanceDestroy(ctx context.Context, node Node, req *prot
 	}
 
 	s.setInstanceState(sess.id, payload.InstanceID, proto.InstanceStopped)
+	s.logInfof("instance destroyed: id=%s session=%s node=%s", payload.InstanceID, sess.id, nodeID)
 	return &proto.InstanceDestroyed{InstanceID: payload.InstanceID, State: proto.InstanceStopped}, nil
 }
 
@@ -503,6 +511,7 @@ func (s *Server) markSessionFailed(sess *sessionState) {
 		return
 	}
 	now := time.Now()
+	changed := false
 	s.sessionMu.Lock()
 	if sess.state != proto.SessionStopped {
 		sess.state = proto.SessionFailed
@@ -513,11 +522,16 @@ func (s *Server) markSessionFailed(sess *sessionState) {
 				inst.updatedAt = now
 			}
 		}
+		changed = true
 	}
 	s.sessionMu.Unlock()
+	if changed {
+		s.logWarnf("session %s marked failed", sess.id)
+	}
 }
 
 func (s *Server) closeSessionSerialized(sess *sessionState, reason string) *proto.Error {
+	s.logDebugf("closing session %s: reason=%q", sess.id, reason)
 	s.sessionMu.Lock()
 	nodeIDs := make([]string, 0, len(sess.nodes))
 	for id := range sess.nodes {
@@ -595,10 +609,12 @@ func (s *Server) closeSessionSerialized(sess *sessionState, reason string) *prot
 }
 
 func (s *Server) cleanupAmbiguousInstanceCreate(nodeID, sessionID string) {
+	s.logDebugf("cleaning up ambiguous instance.create: node=%s session=%s", nodeID, sessionID)
 	reqCtx, cancel := s.nodeContext(s.opts.CleanupTimeout)
 	_, err := s.Request(reqCtx, nodeID, proto.TypeSessionClose, sessionID, &proto.SessionClose{Reason: "instance.create result unknown"})
 	cancel()
 	if err != nil && !isNodeGoneError(err) {
+		s.logWarnf("cleanup after ambiguous instance.create failed: node=%s session=%s: %v", nodeID, sessionID, err)
 		s.trackSessionNode(sessionID, nodeID)
 	}
 }
@@ -669,6 +685,7 @@ func (s *Server) handleNodeRemoved(st *nodeState) {
 	if st == nil {
 		return
 	}
+	s.logDebugf("removing node resources: id=%s role=%s", st.id, st.role)
 	switch st.role {
 	case proto.RoleCtl:
 		s.closeSessionsForOwner(st.id, "control client disconnected")
@@ -693,7 +710,10 @@ func (s *Server) closeSessionsForOwner(ownerNodeID, reason string) {
 		state := sess.state
 		s.sessionMu.Unlock()
 		if state != proto.SessionStopped {
-			_ = s.closeSessionSerialized(sess, reason)
+			s.logInfof("closing session %s after owner %s disconnected", sess.id, ownerNodeID)
+			if err := s.closeSessionSerialized(sess, reason); err != nil {
+				s.logWarnf("failed to close session %s after owner %s disconnected: %v", sess.id, ownerNodeID, err)
+			}
 		}
 		sess.opMu.Unlock()
 	}
@@ -772,6 +792,14 @@ func (s *Server) handleAgentNodeRemoved(agentNodeID string) {
 		})
 	}
 	s.sessionMu.Unlock()
+	if len(notices) > 0 || len(streamNotices) > 0 {
+		s.logWarnf("agent node %s disconnected: %d instances lost, %d streams failed",
+			agentNodeID, len(notices), len(streamNotices))
+	}
+	for _, notice := range notices {
+		s.logWarnf("instance lost: session=%s instance=%s node=%s message=%s",
+			notice.sessionID, notice.instanceID, agentNodeID, notice.message)
+	}
 	for _, notice := range streamNotices {
 		s.forwardEventToNode(notice.ownerNodeID, proto.TypeEventStreamState, notice.sessionID, &proto.EventStreamState{
 			StreamID: notice.streamID,
@@ -811,6 +839,7 @@ func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
 		now := time.Now()
 		var ownerNodeID string
 		var shouldForward bool
+		var lostInstanceID string
 		var streamNotices []lostStreamNotice
 		s.sessionMu.Lock()
 		sess := s.sessions[msg.SessionID]
@@ -864,11 +893,17 @@ func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
 					})
 				}
 				shouldForward = true
+				lostInstanceID = matched.id
 			}
 		}
 		s.sessionMu.Unlock()
 		if shouldForward {
+			s.logWarnf("instance lost event: session=%s instance=%s node=%s code=%s message=%s",
+				msg.SessionID, lostInstanceID, nodeID, forward.Code, forward.Message)
 			s.forwardEventToNode(ownerNodeID, msg.Type, msg.SessionID, &forward)
+		} else {
+			s.logDebugf("ignoring instance lost event for unknown instance: session=%s instance=%s node=%s",
+				msg.SessionID, payload.InstanceID, nodeID)
 		}
 		for _, notice := range streamNotices {
 			if notice.sourceNodeID != "" {
@@ -891,12 +926,12 @@ func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
 		now := time.Now()
 		var ownerNodeID string
 		var hasSession bool
+		var connectionMatched bool
 		s.sessionMu.Lock()
 		sess := s.sessions[msg.SessionID]
 		if sess != nil {
 			hasSession = true
 			ownerNodeID = sess.ownerNodeID
-			connectionMatched := false
 			if conn := s.connectionByStreamLocked(msg.SessionID, payload.StreamID); conn != nil {
 				if nodeID != "" && (nodeID == conn.sourceNodeID || nodeID == conn.destinationNodeID) {
 					s.markConnectionStreamStateLocked(conn, payload.State, payload.Error, now)
@@ -922,6 +957,17 @@ func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
 			}
 		}
 		s.sessionMu.Unlock()
+		switch {
+		case connectionMatched && payload.State == proto.StreamFailed:
+			s.logWarnf("stream failed: session=%s stream=%d node=%s error=%v", msg.SessionID, payload.StreamID, nodeID, payload.Error)
+		case connectionMatched && payload.State == proto.StreamStarted:
+			s.logInfof("stream started: session=%s stream=%d node=%s", msg.SessionID, payload.StreamID, nodeID)
+		case connectionMatched:
+			s.logDebugf("stream state changed: session=%s stream=%d node=%s state=%s", msg.SessionID, payload.StreamID, nodeID, payload.State)
+		default:
+			s.logDebugf("stream state event without matching connection: session=%s stream=%d node=%s state=%s",
+				msg.SessionID, payload.StreamID, nodeID, payload.State)
+		}
 		if hasSession {
 			s.forwardEventToNode(ownerNodeID, msg.Type, msg.SessionID, &forward)
 		}
@@ -945,8 +991,11 @@ func (s *Server) forwardEventToNode(nodeID string, typ proto.MessageType, sessio
 		return
 	}
 	ctx, cancel := s.nodeContext(s.opts.RequestTimeout)
-	_ = s.SendEvent(ctx, nodeID, typ, sessionID, payload)
+	err := s.SendEvent(ctx, nodeID, typ, sessionID, payload)
 	cancel()
+	if err != nil {
+		s.logWarnf("failed to forward event %s to node %s (session=%s): %v", typ, nodeID, sessionID, err)
+	}
 }
 
 func cloneEnvironment(env *proto.Environment) *proto.Environment {

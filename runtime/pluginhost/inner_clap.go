@@ -2,7 +2,6 @@ package pluginhost
 
 import (
 	"fmt"
-	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,8 +24,7 @@ var clapAudioStopTimeout = 20 * time.Millisecond
 type clapHosted struct {
 	inst      *clap.Instance
 	callbacks Callbacks
-	logger    *log.Logger
-	debug     bool
+	logger    logSink
 
 	mu          sync.Mutex
 	sampleRate  float64
@@ -90,16 +88,13 @@ func openCLAPHosted(path, pluginID string, opts OpenOptions) (Hosted, error) {
 	if openErr != nil {
 		return nil, openErr
 	}
-	return newMainThreadHosted(host, main, opts.Logger), nil
+	return newMainThreadHostedWithLogger(host, main, host.logger), nil
 }
 
 // newCLAPHosted opens the plugin. It must run on a pinned OS thread.
 func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error) {
 	opts = opts.withDefaults()
-	logger := opts.Logger
-	if logger == nil {
-		logger = log.Default()
-	}
+	logger := newLogSink(opts)
 	openOpts := clap.OpenOptions{
 		PluginID:         pluginID,
 		SampleRate:       opts.SampleRate,
@@ -117,8 +112,7 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 		inst:       inst,
 		callbacks:  opts.Callbacks,
 		logger:     logger,
-		debug:      opts.Debug != nil,
-		embed:      newEditorEmbedder("CLAP editor", logger, opts.Debug != nil),
+		embed:      newEditorEmbedder("CLAP editor", logger),
 		sampleRate: opts.SampleRate,
 		blockSize:  opts.BlockSize,
 		maxBlock:   opts.MaxBlockFrames,
@@ -427,9 +421,7 @@ func (a *clapHosted) CanSendMIDI() bool    { return len(a.inst.NoteOutputs()) > 
 func (a *clapHosted) GetChunk(isProgram bool) []byte {
 	data, err := a.State()
 	if err != nil {
-		if a.debug {
-			a.logger.Printf("cannot read CLAP state: %v", err)
-		}
+		a.logger.Warnf("cannot read CLAP state: %v", err)
 		return nil
 	}
 	return data
@@ -639,7 +631,7 @@ func (a *clapHosted) failLocked(err error) {
 		return
 	}
 	a.fatalErr = err
-	a.logger.Printf("inner CLAP plugin stopped: %v; processing will not resume until the wrapper is reloaded", err)
+	a.logger.Errorf("inner CLAP plugin stopped: %v; processing will not resume until the wrapper is reloaded", err)
 }
 
 func (a *clapHosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
@@ -662,7 +654,7 @@ func (a *clapHosted) reconfigureLocked(oldRate float64, oldBlockSize int) {
 		},
 		activate: a.activateLocked,
 		fail:     a.failLocked,
-		logf:     a.logger.Printf,
+		logf:     func(format string, args ...any) { a.logger.Warnf(format, args...) },
 	})
 }
 
@@ -786,9 +778,7 @@ func (a *clapHosted) showEditorLocked() {
 		return
 	}
 	if err := a.inst.ShowGUI(); err != nil {
-		if a.debug {
-			a.logger.Printf("CLAP editor show() failed; keeping the GUI for the host fallback: %v", err)
-		}
+		a.logger.Warnf("CLAP editor show() failed; keeping the GUI for the host fallback: %v", err)
 		a.showPending = true
 		a.showRetryAt = time.Now().Add(50 * time.Millisecond)
 		return
@@ -802,8 +792,8 @@ func (a *clapHosted) hideEditorLocked() {
 	if !a.editorOpen || !a.editorShown {
 		return
 	}
-	if err := a.inst.HideGUI(); err != nil && a.debug {
-		a.logger.Printf("cannot hide CLAP editor: %v", err)
+	if err := a.inst.HideGUI(); err != nil {
+		a.logger.Warnf("cannot hide CLAP editor: %v", err)
 	}
 	a.editorShown = false
 }
@@ -814,9 +804,7 @@ func (a *clapHosted) retryShowLocked() {
 	}
 	a.showPending = false
 	if err := a.inst.ShowGUI(); err != nil {
-		if a.debug {
-			a.logger.Printf("CLAP editor retry show failed: %v", err)
-		}
+		a.logger.Warnf("CLAP editor retry show failed: %v", err)
 		return
 	}
 	a.editorShown = true
@@ -834,8 +822,8 @@ func (a *clapHosted) finishEditorLocked(pluginDestroyed bool) {
 		return
 	}
 	if !pluginDestroyed && a.editorShown {
-		if err := a.inst.HideGUI(); err != nil && a.debug {
-			a.logger.Printf("cannot hide closed CLAP editor: %v", err)
+		if err := a.inst.HideGUI(); err != nil {
+			a.logger.Warnf("cannot hide closed CLAP editor: %v", err)
 		}
 	}
 	a.inst.DestroyGUI()
@@ -1031,9 +1019,7 @@ func (a *clapHosted) EditorIdle() {
 				width, height := int(requests.Width), int(requests.Height)
 				if width > 0 && height > 0 {
 					if err := a.inst.SetGUISize(width, height); err != nil {
-						if a.debug {
-							a.logger.Printf("cannot resize CLAP editor to %dx%d: %v", width, height, err)
-						}
+						a.logger.Warnf("cannot resize CLAP editor to %dx%d: %v", width, height, err)
 					} else {
 						a.width, a.height = width, height
 						sizeWindow = a.callbacks.SizeWindow
@@ -1065,11 +1051,11 @@ func (a *clapHosted) handleHostRequestsLocked(allowRestart bool, updateDisplay *
 	if requests.Callback {
 		a.inst.OnMainThread()
 	}
-	if requests.Process && a.debug {
-		a.logger.Printf("CLAP plugin requested processing")
+	if requests.Process {
+		a.logger.Debugf("CLAP plugin requested processing")
 	}
-	if requests.StateDirty && a.debug {
-		a.logger.Printf("CLAP plugin marked its state dirty")
+	if requests.StateDirty {
+		a.logger.Debugf("CLAP plugin marked its state dirty")
 	}
 	if a.applyParameterRequestsLocked(requests) {
 		*updateDisplay = true
@@ -1091,14 +1077,14 @@ func (a *clapHosted) handleHostRequestsLocked(allowRestart bool, updateDisplay *
 	// changes are valid even if the wrapper cannot activate the plugin here.
 	if requests.Restart {
 		if allowRestart {
-			a.logger.Printf("CLAP plugin requested a restart")
+			a.logger.Infof("CLAP plugin requested a restart")
 			a.reconfigureLocked(a.sampleRate, a.blockSize)
 			// Drain the requests the plugin made from the activate callback.
 			// The restart bit is consumed without another restart so a plugin
 			// that always requests one does not restart on every idle tick.
 			a.handleHostRequestsLocked(false, updateDisplay)
-		} else if a.debug {
-			a.logger.Printf("consumed a restart request generated by the last activation")
+		} else {
+			a.logger.Debugf("consumed a restart request generated by the last activation")
 		}
 	}
 }
@@ -1131,15 +1117,11 @@ func (a *clapHosted) applyParameterRequestsLocked(requests clap.Requests) bool {
 			// clap_plugin_params.flush must run on the audio thread while
 			// the plugin is active. The queued values are delivered by the
 			// next process call, which already applies pending automation.
-			if a.debug {
-				a.logger.Printf("CLAP plugin requested a parameter flush; deferring to the audio thread")
-			}
+			a.logger.Debugf("CLAP plugin requested a parameter flush; deferring to the audio thread")
 		} else {
 			changes, err := a.inst.FlushParameters()
 			if err != nil {
-				if a.debug {
-					a.logger.Printf("cannot flush CLAP parameters: %v", err)
-				}
+				a.logger.Warnf("cannot flush CLAP parameters: %v", err)
 			} else {
 				a.clearPendingLocked()
 				a.collectOutputChangesLocked(changes)

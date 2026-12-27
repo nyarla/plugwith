@@ -2,7 +2,6 @@ package x11
 
 import (
 	"fmt"
-	"log"
 	"sync"
 	"syscall"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/jezek/xgb/xproto"
 	"github.com/nyarla/plugwith/format/vst3"
 	"github.com/nyarla/plugwith/host"
+	"github.com/nyarla/plugwith/logging"
 )
 
 // VST3Editor displays a VST3 plugin editor in an X11 window.
@@ -21,7 +21,7 @@ import (
 // JACK client's main loop must call them.
 type VST3Editor struct {
 	inst   *vst3.Instance
-	logger *log.Logger
+	logger *logging.Logger
 	debug  bool
 
 	conn *xgb.Conn
@@ -50,7 +50,7 @@ type VST3Editor struct {
 }
 
 // NewVST3Editor returns an editor for inst.
-func NewVST3Editor(inst *vst3.Instance, logger *log.Logger, debug bool) *VST3Editor {
+func NewVST3Editor(inst *vst3.Instance, logger *logging.Logger, debug bool) *VST3Editor {
 	return &VST3Editor{
 		inst:   inst,
 		logger: logger,
@@ -94,16 +94,16 @@ func (e *VST3Editor) start() error {
 	e.win = win
 
 	if !e.inst.ViewCanResize() {
-		if err := e.setSizeHints(e.width, e.height); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 size hints: %v", err)
+		if err := e.setSizeHints(e.width, e.height); err != nil {
+			e.logger.Warnf("cannot set X11 size hints: %v", err)
 		}
 	}
 	if err := xproto.MapWindowChecked(conn, win.id).Check(); err != nil {
 		return fmt.Errorf("cannot map X11 window: %w", err)
 	}
 	conn.Sync()
-	if !e.waitViewable(200*time.Millisecond) && e.debug {
-		e.logger.Printf("VST3 editor host window did not become viewable before embedding")
+	if !e.waitViewable(200 * time.Millisecond) {
+		e.logger.Debug("VST3 editor host window did not become viewable before embedding")
 	}
 
 	if err := e.inst.AttachView(uintptr(win.id)); err != nil {
@@ -115,10 +115,8 @@ func (e *VST3Editor) start() error {
 	e.applyPendingResize()
 	e.embedChildren()
 	e.started = time.Now()
-	if e.debug {
-		e.logger.Printf("opened VST3 editor in X11 window 0x%x (%dx%d)",
-			uint32(win.id), e.width, e.height)
-	}
+	e.logger.Debugf("opened VST3 editor in X11 window 0x%x (%dx%d)",
+		uint32(win.id), e.width, e.height)
 	return nil
 }
 
@@ -152,7 +150,7 @@ func (e *VST3Editor) Pump() bool {
 			e.logWindowTree()
 		}
 		if !e.hasViewableChild() {
-			e.logger.Printf("VST3 editor has no viewable child window")
+			e.logger.Warn("VST3 editor has no viewable child window")
 		}
 	}
 	return true
@@ -210,9 +208,9 @@ func (e *VST3Editor) dispatchRunLoop() {
 			timeout := syscall.Timeval{}
 			n, err := syscall.Select(maxFD+1, &set, nil, nil, &timeout)
 			if err != nil && err != syscall.EINTR {
-				if e.debug && err.Error() != e.lastRunLoopErr {
+				if err.Error() != e.lastRunLoopErr {
 					e.lastRunLoopErr = err.Error()
-					e.logger.Printf("VST3 IRunLoop select failed: %v", err)
+					e.logger.Warnf("VST3 IRunLoop select failed: %v", err)
 				}
 			} else if n > 0 {
 				e.lastRunLoopErr = ""
@@ -241,8 +239,8 @@ func (e *VST3Editor) applyPendingResize() {
 		}
 		e.width, e.height = width, height
 		e.configureWindow(width, height)
-		if err := e.inst.OnViewSize(width, height); err != nil && e.debug {
-			e.logger.Printf("VST3 editor rejected plugin resize: %v", err)
+		if err := e.inst.OnViewSize(width, height); err != nil {
+			e.logger.Debugf("VST3 editor rejected plugin resize: %v", err)
 		}
 	}
 }
@@ -256,13 +254,11 @@ func (e *VST3Editor) applyUserResize(width, height int) {
 	if adjustedWidth, adjustedHeight, ok := e.inst.CheckViewSize(width, height); ok {
 		width, height = normalizeEditorSize(adjustedWidth, adjustedHeight)
 	}
-	if e.debug {
-		e.logger.Printf("VST3 editor resize request: %dx%d -> %dx%d", e.width, e.height, width, height)
-	}
+	e.logger.Debugf("VST3 editor resize request: %dx%d -> %dx%d", e.width, e.height, width, height)
 	e.width, e.height = width, height
 	e.configureWindow(width, height)
-	if err := e.inst.OnViewSize(width, height); err != nil && e.debug {
-		e.logger.Printf("VST3 editor rejected resize: %v", err)
+	if err := e.inst.OnViewSize(width, height); err != nil {
+		e.logger.Debugf("VST3 editor rejected resize: %v", err)
 	}
 }
 
@@ -271,8 +267,8 @@ func (e *VST3Editor) configureWindow(width, height int) {
 		return
 	}
 	if !e.inst.ViewCanResize() {
-		if err := e.setSizeHints(width, height); err != nil && e.debug {
-			e.logger.Printf("cannot update X11 size hints: %v", err)
+		if err := e.setSizeHints(width, height); err != nil {
+			e.logger.Warnf("cannot update X11 size hints: %v", err)
 		}
 	}
 	err := xproto.ConfigureWindowChecked(
@@ -282,9 +278,7 @@ func (e *VST3Editor) configureWindow(width, height int) {
 		[]uint32{uint32(width), uint32(height)},
 	).Check()
 	if err != nil {
-		if e.debug {
-			e.logger.Printf("cannot resize X11 window: %v", err)
-		}
+		e.logger.Warnf("cannot resize X11 window: %v", err)
 		return
 	}
 	e.conn.Sync()
@@ -332,8 +326,8 @@ func (e *VST3Editor) createWindow(conn *xgb.Conn, width, height int) (*x11Window
 	if atom, err := internAtom(conn, "WM_CLASS"); err == nil {
 		class := append(append([]byte(title), 0), []byte("plugwith")...)
 		class = append(class, 0)
-		if err := changeProperty8(conn, wid, atom, xproto.AtomString, class); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 WM_CLASS: %v", err)
+		if err := changeProperty8(conn, wid, atom, xproto.AtomString, class); err != nil {
+			e.logger.Warnf("cannot set X11 WM_CLASS: %v", err)
 		}
 	}
 	if atom, err := internAtom(conn, "WM_PROTOCOLS"); err == nil {
@@ -343,8 +337,8 @@ func (e *VST3Editor) createWindow(conn *xgb.Conn, width, height int) (*x11Window
 		win.wmDelete = atom
 	}
 	if win.wmProtocols != 0 && win.wmDelete != 0 {
-		if err := changeProperty32(conn, wid, win.wmProtocols, xproto.AtomAtom, []uint32{uint32(win.wmDelete)}); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 WM_PROTOCOLS: %v", err)
+		if err := changeProperty32(conn, wid, win.wmProtocols, xproto.AtomAtom, []uint32{uint32(win.wmDelete)}); err != nil {
+			e.logger.Warnf("cannot set X11 WM_PROTOCOLS: %v", err)
 		}
 	}
 	if atom, err := internAtom(conn, "WM_HINTS"); err == nil {
@@ -354,8 +348,8 @@ func (e *VST3Editor) createWindow(conn *xgb.Conn, width, height int) (*x11Window
 			1,
 			0, 0, 0, 0, 0, 0,
 		}
-		if err := changeProperty32(conn, wid, atom, atom, values); err != nil && e.debug {
-			e.logger.Printf("cannot set X11 WM_HINTS: %v", err)
+		if err := changeProperty32(conn, wid, atom, atom, values); err != nil {
+			e.logger.Warnf("cannot set X11 WM_HINTS: %v", err)
 		}
 	}
 	if atom, err := internAtom(conn, "WM_NORMAL_HINTS"); err == nil {
@@ -393,11 +387,9 @@ func (e *VST3Editor) pumpEvents() bool {
 	for {
 		event, xerr := e.conn.PollForEvent()
 		if xerr != nil {
-			if e.debug {
-				e.logger.Printf("X11 error: %v", xerr)
-			}
+			e.logger.Debugf("X11 error: %v", xerr)
 			if e.pump.failed() {
-				e.logger.Printf("X11 event polling failed %d times in a row; closing the VST3 editor: %v", e.pump.errors, xerr)
+				e.logger.Warnf("X11 event polling failed %d times in a row; closing the VST3 editor: %v", e.pump.errors, xerr)
 				e.signalDone()
 				return true
 			}
@@ -405,7 +397,7 @@ func (e *VST3Editor) pumpEvents() bool {
 		}
 		if event == nil {
 			if e.pump.connectionLost(e.conn) {
-				e.logger.Printf("X11 connection is no longer usable; closing the VST3 editor")
+				e.logger.Warn("X11 connection is no longer usable; closing the VST3 editor")
 				e.signalDone()
 				return true
 			}
@@ -416,7 +408,7 @@ func (e *VST3Editor) pumpEvents() bool {
 		case xproto.DestroyNotifyEvent:
 			if e.win != nil && event.Window == e.win.id {
 				e.windowGone = true
-				e.logger.Printf("VST3 editor X11 window was destroyed")
+				e.logger.Info("VST3 editor X11 window was destroyed")
 				return true
 			}
 			delete(e.announced, event.Window)
@@ -427,7 +419,7 @@ func (e *VST3Editor) pumpEvents() bool {
 				event.Type == e.win.wmProtocols &&
 				len(event.Data.Data32) > 0 &&
 				xproto.Atom(event.Data.Data32[0]) == e.win.wmDelete {
-				e.logger.Printf("VST3 editor X11 window close was requested")
+				e.logger.Info("VST3 editor X11 window close was requested")
 				return true
 			}
 		case xproto.ConfigureNotifyEvent:
@@ -512,26 +504,22 @@ func (e *VST3Editor) embedChildren() {
 					xproto.EventMaskPropertyChange |
 					xproto.EventMaskFocusChange |
 					xproto.EventMaskButtonPress)},
-			).Check(); err != nil && e.debug {
-				e.logger.Printf("cannot select events on VST3 editor child 0x%x: %v", uint32(child), err)
+			).Check(); err != nil {
+				e.logger.Warnf("cannot select events on VST3 editor child 0x%x: %v", uint32(child), err)
 			}
 		}
 
 		embedded, _ := e.xembedState(child, infoAtom)
 		if !e.announced[child] {
 			e.announced[child] = true
-			if e.debug {
-				e.logger.Printf("embedding VST3 editor child 0x%x (xembed=%v)", uint32(child), embedded)
-			}
+			e.logger.Debugf("embedding VST3 editor child 0x%x (xembed=%v)", uint32(child), embedded)
 			if embedded {
 				e.sendXEmbed(child, xembedAtom, 0, 0, uint32(e.win.id), 0) // EMBEDDED_NOTIFY
 			}
 		}
 		if attrs.MapState != xproto.MapStateViewable {
 			if err := xproto.MapWindowChecked(e.conn, child).Check(); err != nil {
-				if e.debug {
-					e.logger.Printf("cannot map VST3 editor child 0x%x: %v", uint32(child), err)
-				}
+				e.logger.Warnf("cannot map VST3 editor child 0x%x: %v", uint32(child), err)
 				continue
 			}
 			if e.hasXEmbedInfo(child) {
@@ -693,7 +681,7 @@ func (e *VST3Editor) logWindowTree() {
 	}
 	children := e.windowChildren(e.win.id, 4)
 	if len(children) == 0 {
-		e.logger.Printf("VST3 editor host window 0x%x has no child windows", uint32(e.win.id))
+		e.logger.Debugf("VST3 editor host window 0x%x has no child windows", uint32(e.win.id))
 		return
 	}
 	xembedInfo, _ := internAtom(e.conn, "_XEMBED_INFO")
@@ -701,7 +689,7 @@ func (e *VST3Editor) logWindowTree() {
 		attrs, aerr := xproto.GetWindowAttributes(e.conn, child).Reply()
 		geometry, gerr := xproto.GetGeometry(e.conn, xproto.Drawable(child)).Reply()
 		if aerr != nil || gerr != nil {
-			e.logger.Printf("VST3 editor child 0x%x: cannot inspect", uint32(child))
+			e.logger.Debugf("VST3 editor child 0x%x: cannot inspect", uint32(child))
 			continue
 		}
 		embedded := false
@@ -711,7 +699,7 @@ func (e *VST3Editor) logWindowTree() {
 				embedded = true
 			}
 		}
-		e.logger.Printf("VST3 editor child 0x%x: %dx%d at %d,%d depth=%d class=%d map_state=%d override_redirect=%v xembed=%v",
+		e.logger.Debugf("VST3 editor child 0x%x: %dx%d at %d,%d depth=%d class=%d map_state=%d override_redirect=%v xembed=%v",
 			uint32(child), geometry.Width, geometry.Height, geometry.X, geometry.Y,
 			geometry.Depth, attrs.Class, attrs.MapState, attrs.OverrideRedirect, embedded)
 	}

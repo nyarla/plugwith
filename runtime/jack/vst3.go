@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	ossignal "os/signal"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	vst3host "github.com/nyarla/plugwith/format/vst3"
 	"github.com/nyarla/plugwith/gui/x11"
@@ -18,6 +19,7 @@ import (
 	"github.com/nyarla/plugwith/internal/audiobuf"
 	"github.com/nyarla/plugwith/internal/midi"
 	"github.com/nyarla/plugwith/internal/reactivate"
+	"github.com/nyarla/plugwith/logging"
 	jacklib "github.com/xthexder/go-jack"
 )
 
@@ -26,7 +28,7 @@ type vst3Runtime struct {
 	inst   *vst3host.Instance
 	plan   portPlan
 	client *jacklib.Client
-	logger *log.Logger
+	logger *logging.Logger
 
 	audioIn  []*jacklib.Port
 	audioOut []*jacklib.Port
@@ -69,9 +71,17 @@ type vst3Runtime struct {
 	doneOnce sync.Once
 
 	sampleRate  int
+	bufferSize  int
 	maxFrames   int
 	pendingRate atomic.Uint32
 	sizeWarning atomic.Bool
+	xruns       atomic.Uint64
+
+	lastFrames    int
+	blocks        uint64
+	midiInEvents  uint64
+	midiOutEvents uint64
+	streamLogs    streamLogState
 
 	// failed is set when a reactivation failed without a usable fallback.
 	// The process callback then writes silence until the run loop stops the
@@ -84,7 +94,7 @@ type vst3Runtime struct {
 	hasTransport bool
 }
 
-func newVST3Runtime(inst *vst3host.Instance, plan portPlan, client *jacklib.Client, logger *log.Logger) (*vst3Runtime, error) {
+func newVST3Runtime(inst *vst3host.Instance, plan portPlan, client *jacklib.Client, logger *logging.Logger) (*vst3Runtime, error) {
 	mode := processModeFloat
 	switch {
 	case inst.SupportsFloat():
@@ -115,6 +125,7 @@ func (r *vst3Runtime) start() error {
 		r.maxFrames = defaultMaxBlock
 	}
 	r.sampleRate = sampleRate
+	r.bufferSize = bufferSize
 
 	r.mu.Lock()
 	r.ensureBuffersLocked(bufferSize)
@@ -123,12 +134,17 @@ func (r *vst3Runtime) start() error {
 	if err := r.registerPorts(); err != nil {
 		return err
 	}
+	r.logger.Infof("JACK ports registered: %s", strings.Join(r.portNames, ", "))
 	applyLatency(r.audioOut, r.inst.Info.LatencySamples)
 	if err := r.inst.Activate(float64(sampleRate), r.maxFrames, r.mode == processModeDouble); err != nil {
 		return err
 	}
 
-	return configureJACKClient(r.client, r.process, r.bufferSizeChanged, r.sampleRateChanged, func() { r.signalDone() })
+	if err := configureJACKClientWithLogger(r.client, r.logger, &r.xruns, r.process, r.bufferSizeChanged, r.sampleRateChanged, func() { r.signalDone() }); err != nil {
+		return err
+	}
+	r.logStreamState(true)
+	return nil
 }
 
 func (r *vst3Runtime) stop() {
@@ -146,7 +162,6 @@ func (r *vst3Runtime) stop() {
 func (r *vst3Runtime) fail(err error) {
 	r.failed.Store(true)
 	r.fatal.set(err)
-	orDiscardLogger(r.logger).Printf("%v; stopping the JACK client", err)
 	r.signalDone()
 }
 
@@ -190,6 +205,8 @@ func (r *vst3Runtime) process(nframes uint32) int {
 	}
 	r.ensureBuffersLocked(frames)
 	r.frames = frames
+	r.lastFrames = frames
+	r.blocks++
 	r.updateTransport()
 
 	r.midiOutBuffer = nil
@@ -200,6 +217,7 @@ func (r *vst3Runtime) process(nframes uint32) int {
 	var events []vst3host.MIDIEvent
 	if r.midiIn != nil {
 		events = r.vst3MIDIEvents(r.midiIn.GetMidiEvents(nframes), frames)
+		r.midiInEvents += uint64(len(events))
 	}
 
 	// Copy JACK input to the plugin buffers before processing. Output
@@ -262,6 +280,7 @@ func (r *vst3Runtime) process(nframes uint32) int {
 	}
 
 	if r.midiOut != nil {
+		r.midiOutEvents += uint64(len(outEvents))
 		for _, event := range outEvents {
 			r.writeMIDI(event, frames)
 		}
@@ -317,6 +336,17 @@ func (r *vst3Runtime) writeMIDI(event vst3host.MIDIEvent, frames int) {
 func (r *vst3Runtime) bufferSizeChanged(nframes uint32) int {
 	// Larger JACK blocks are split by process. ensureBuffersLocked grows the
 	// sample buffers from the process callback.
+	size := int(nframes)
+	if size <= 0 {
+		return 0
+	}
+	r.mu.Lock()
+	old := r.bufferSize
+	r.bufferSize = size
+	r.mu.Unlock()
+	if size != old {
+		r.logger.Infof("JACK buffer size changed: %d -> %d frames", old, size)
+	}
 	return 0
 }
 
@@ -335,9 +365,58 @@ func (r *vst3Runtime) service() {
 		r.handleRestartFlags(flags)
 	}
 	if rate := r.pendingRate.Swap(0); rate != 0 && int(rate) != r.sampleRate {
-		orDiscardLogger(r.logger).Printf("sample rate changed to %d Hz, reactivating the plugin", rate)
+		r.logger.Infof("sample rate changed to %d Hz, reactivating the plugin", rate)
 		r.reactivate(int(rate))
 	}
+	r.logStreamState(false)
+}
+
+// streamSnapshot captures the current JACK stream state for debug logging.
+func (r *vst3Runtime) streamSnapshot() streamSnapshot {
+	r.mu.Lock()
+	active := r.inst != nil && r.inst.IsActive()
+	snapshot := streamSnapshot{
+		Format:        "VST3",
+		Active:        active,
+		Failed:        r.failed.Load(),
+		Mode:          r.mode,
+		SampleRate:    r.sampleRate,
+		BufferSize:    r.bufferSize,
+		MaxFrames:     r.maxFrames,
+		Capacity:      r.capacity,
+		LastFrames:    r.lastFrames,
+		InChannels:    r.inChannels,
+		OutChannels:   r.outChannels,
+		Blocks:        r.blocks,
+		MIDIInEvents:  r.midiInEvents,
+		MIDIOutEvents: r.midiOutEvents,
+		Transport:     r.transport,
+		HasTransport:  r.hasTransport,
+		XRuns:         r.xruns.Load(),
+		Ports:         append([]string(nil), r.portNames...),
+	}
+	client := r.client
+	r.mu.Unlock()
+	if client != nil {
+		snapshot.CPULoad = client.CPULoad()
+		snapshot.Realtime = client.IsRealtime()
+	}
+	return snapshot
+}
+
+func (r *vst3Runtime) logStreamState(force bool) {
+	logger := r.logger
+	if logger == nil {
+		return
+	}
+	if !logger.Enabled(logging.LevelDebug) {
+		r.mu.Lock()
+		transport, hasTransport := r.transport, r.hasTransport
+		r.mu.Unlock()
+		r.streamLogs.tickTransport(logger, transport, hasTransport)
+		return
+	}
+	r.streamLogs.tick(logger, time.Now(), r.streamSnapshot(), force)
 }
 
 // handleRestartFlags applies one restartComponent request. Parameter-only
@@ -347,23 +426,24 @@ func (r *vst3Runtime) service() {
 func (r *vst3Runtime) handleRestartFlags(flags int32) {
 	handling := classifyVST3Restart(flags)
 	if unknown := flags &^ allVST3RestartFlags; unknown != 0 {
-		orDiscardLogger(r.logger).Printf("plugin requested an unknown component restart flag %#x", unknown)
+		r.logger.Warnf("plugin requested an unknown component restart flag %#x", unknown)
 	}
 	if handling.MIDICCChanged {
 		r.inst.RefreshMidiMapping()
-		orDiscardLogger(r.logger).Printf("plugin changed its MIDI CC assignments; refreshed IMidiMapping")
+		r.logger.Info("plugin changed its MIDI CC assignments; refreshed IMidiMapping")
 	}
 	if handling.needsInfoRefresh() {
+		r.logger.Infof("VST3 plugin requested a restart (flags=%#x, ports=%t)", flags, handling.needsPortsRefresh())
 		r.reconfigureForRestart(handling)
 		return
 	}
 	if handling.LatencyChanged {
 		latency, tail := r.inst.RefreshLatencyTail()
 		applyLatency(r.audioOut, &latency)
-		orDiscardLogger(r.logger).Printf("plugin changed latency/tail: %d samples latency, %d samples tail", latency, tail)
+		r.logger.Infof("plugin changed latency/tail: %s latency, %s tail", latencyString(&latency), tailString(&tail))
 	}
 	if handling.needsParamRefresh() {
-		orDiscardLogger(r.logger).Printf("plugin changed its parameters (flags %#x)", flags)
+		r.logger.Debugf("plugin changed its parameters (flags=%#x)", flags)
 	}
 }
 
@@ -383,7 +463,7 @@ func (r *vst3Runtime) reconfigureForRestart(handling vst3RestartHandling) {
 	}
 	info := r.inst.RefreshInfo()
 	if info.Path == "" && info.PluginName == "" {
-		orDiscardLogger(r.logger).Printf("cannot refresh VST3 info after a restart request")
+		r.logger.Warn("cannot refresh VST3 info after a restart request")
 		if wasActive {
 			if err := r.inst.Activate(float64(r.sampleRate), r.maxFrames, r.mode == processModeDouble); err != nil {
 				r.fail(fmt.Errorf("cannot reactivate the VST3 plugin after a restart: %w", err))
@@ -409,7 +489,7 @@ func (r *vst3Runtime) reconfigureForRestart(handling vst3RestartHandling) {
 			return
 		}
 	}
-	orDiscardLogger(r.logger).Printf("reconfigured the VST3 plugin after a restart request (%d in / %d out, latency %s)",
+	r.logger.Infof("reconfigured the VST3 plugin after a restart request (%d in / %d out, latency %s)",
 		r.inChannels, r.outChannels, latencyString(info.LatencySamples))
 }
 
@@ -443,6 +523,7 @@ func (r *vst3Runtime) replacePortsLocked(plan portPlan) error {
 		}
 	}
 	r.ensureBuffersLocked(defaultMaxBlock)
+	r.logger.Infof("JACK ports rebuilt: %s", strings.Join(r.portNames, ", "))
 	return nil
 }
 
@@ -470,7 +551,7 @@ func (r *vst3Runtime) reactivate(sampleRate int) {
 			return r.inst.Activate(float64(currentRate), r.maxFrames, r.mode == processModeDouble)
 		},
 		Fail: r.fail,
-		Logf: orDiscardLogger(r.logger).Printf,
+		Logf: r.logger.Warnf,
 	})
 	if result == reactivate.Failed {
 		return
@@ -620,7 +701,7 @@ func vst3ClientName(requested string, info *vst3host.Info) string {
 }
 
 func runVST3Client(path string, cfg config) error {
-	logger := log.New(os.Stderr, "plugwith-jack-client: ", 0)
+	logger := orDiscardLogger(cfg.logger)
 
 	// VST3 wants create/activate/destroy on the plugin's main thread. Pin
 	// this goroutine to one OS thread before the instance is opened.
@@ -634,8 +715,8 @@ func runVST3Client(path string, cfg config) error {
 		PluginID:         cfg.pluginID,
 		KeepModuleLoaded: true,
 	}
-	if cfg.debug {
-		opts.Debug = func(line string) { logger.Printf("debug: %s", line) }
+	if cfg.debugEnabled() {
+		opts.Debug = func(line string) { logger.Debugf("plugin: %s", line) }
 	}
 	inst, err := vst3host.Open(path, opts)
 	if err != nil {
@@ -679,6 +760,7 @@ func runVST3Client(path string, cfg config) error {
 		}); err != nil {
 			return err
 		}
+		logger.Infof("loaded plugin state from %s", cfg.statePath)
 	}
 	if err := r.start(); err != nil {
 		return err
@@ -687,7 +769,7 @@ func runVST3Client(path string, cfg config) error {
 
 	var editor *x11.VST3Editor
 	if cfg.gui {
-		editor = x11.NewVST3Editor(inst, logger, cfg.debug)
+		editor = x11.NewVST3Editor(inst, logger, cfg.debugEnabled())
 		if err := editor.Start(); err != nil {
 			return err
 		}
@@ -706,7 +788,7 @@ func runVST3Client(path string, cfg config) error {
 		inst.Info.TailSamples,
 		editor != nil,
 	)
-	logger.Printf("active; press Ctrl-C to quit")
+	logger.Info("active; press Ctrl-C to quit")
 
 	var editorDone <-chan struct{}
 	if editor != nil {
@@ -724,7 +806,6 @@ func runVST3Client(path string, cfg config) error {
 		editorDone: editorDone,
 		tick: func() (bool, error) {
 			if editor != nil && !editor.Pump() {
-				logger.Printf("editor closed, shutting down")
 				return true, nil
 			}
 			return false, nil

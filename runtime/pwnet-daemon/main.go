@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/daemon"
 )
@@ -47,6 +48,16 @@ func runCLIWithOptions(ctx context.Context, args []string, opts daemon.Options, 
 		fmt.Fprintf(stderr, "pwnet-daemon: %v\n", err)
 		return 2
 	}
+	logger := opts.Logger
+	if logger == nil {
+		logger, err = logging.New(cfg.Logging)
+		if err != nil {
+			fmt.Fprintf(stderr, "pwnet-daemon: %v\n", err)
+			return 2
+		}
+		defer logger.Close()
+	}
+	opts.Logger = logger
 	if err := daemon.Run(ctx, cfg, opts); err != nil {
 		fmt.Fprintf(stderr, "pwnet-daemon: %v\n", err)
 		return 1
@@ -63,6 +74,14 @@ func Run(ctx context.Context, args []string, opts Options, stderr io.Writer) err
 	cfg, err := config.ParseDaemon(args, stderr)
 	if err != nil {
 		return err
+	}
+	if opts.Logger == nil {
+		logger, err := logging.New(cfg.Logging)
+		if err != nil {
+			return err
+		}
+		defer logger.Close()
+		opts.Logger = logger
 	}
 	return daemon.Run(ctx, cfg, opts)
 }

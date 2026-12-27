@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/audio"
 )
 
@@ -113,6 +114,10 @@ type UDPConfig struct {
 type DaemonConfig struct {
 	ListenAddr string
 	Audio      AudioConfig
+	// Logging selects the daemon log level and destination. Logging is
+	// configured with PWNET_DAEMON_LOG_* (falling back to PWNET_LOG_* and
+	// PLUGWITH_LOG_*) and the -log-level / -log-file flags.
+	Logging logging.Config
 }
 
 // AgentConfig configures the agent process.
@@ -123,6 +128,10 @@ type AgentConfig struct {
 	PluginPaths    []string
 	UDP            UDPConfig
 	Audio          AudioConfig
+	// Logging selects the agent log level and destination. Logging is
+	// configured with PWNET_AGENT_LOG_* (falling back to PWNET_LOG_* and
+	// PLUGWITH_LOG_*) and the -log-level / -log-file flags.
+	Logging logging.Config
 }
 
 // PluginHostConfig configures a plugin host process.
@@ -131,6 +140,10 @@ type PluginHostConfig struct {
 	UDP           UDPConfig
 	Audio         AudioConfig
 	MaxFrameBytes int
+	// Logging selects the plugin host log level and destination. Logging is
+	// configured with PWNET_PLUGIN_HOST_LOG_* (falling back to PWNET_LOG_* and
+	// PLUGWITH_LOG_*) and the -log-level / -log-file flags.
+	Logging logging.Config
 }
 
 // CtlConfig configures the control client process. The control-selection fields
@@ -185,6 +198,7 @@ func DefaultDaemonConfig() DaemonConfig {
 	return DaemonConfig{
 		ListenAddr: DefaultDaemonListenAddr,
 		Audio:      DefaultAudioConfig(),
+		Logging:    logging.DefaultConfig(),
 	}
 }
 
@@ -198,6 +212,7 @@ func DefaultAgentConfig() AgentConfig {
 		PluginHostPath: DefaultPluginHostPath,
 		UDP:            DefaultPluginHostUDPConfig(),
 		Audio:          DefaultAudioConfig(),
+		Logging:        logging.DefaultConfig(),
 	}
 }
 
@@ -205,8 +220,9 @@ func DefaultAgentConfig() AgentConfig {
 // must be supplied before the configuration is valid.
 func DefaultPluginHostConfig() PluginHostConfig {
 	return PluginHostConfig{
-		UDP:   DefaultPluginHostUDPConfig(),
-		Audio: DefaultAudioConfig(),
+		UDP:     DefaultPluginHostUDPConfig(),
+		Audio:   DefaultAudioConfig(),
+		Logging: logging.DefaultConfig(),
 	}
 }
 
@@ -274,6 +290,9 @@ func (c DaemonConfig) Validate() error {
 	if err := c.Audio.Validate(); err != nil {
 		return err
 	}
+	if !c.Logging.Level.Valid() {
+		return fmt.Errorf("%w: log level %d is invalid", ErrInvalidConfig, int(c.Logging.Level))
+	}
 	return nil
 }
 
@@ -302,6 +321,9 @@ func (e AgentConfig) Validate() error {
 	if err := e.Audio.Validate(); err != nil {
 		return err
 	}
+	if !e.Logging.Level.Valid() {
+		return fmt.Errorf("%w: log level %d is invalid", ErrInvalidConfig, int(e.Logging.Level))
+	}
 	return nil
 }
 
@@ -318,6 +340,9 @@ func (w PluginHostConfig) Validate() error {
 	}
 	if err := w.Audio.Validate(); err != nil {
 		return err
+	}
+	if !w.Logging.Level.Valid() {
+		return fmt.Errorf("%w: log level %d is invalid", ErrInvalidConfig, int(w.Logging.Level))
 	}
 	return nil
 }

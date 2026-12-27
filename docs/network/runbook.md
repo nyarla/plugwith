@@ -57,8 +57,18 @@ $ cc -std=c11 -shared -fPIC -O0 -Wall -Wextra -Werror \
 
 通常の PoC 実行ではプラグインホストを手動で起動しない。エージェントの `-plugin-host` に
 プラグインホスト実行ファイルのパスを渡す。プラグインホスト単体の CLI フラグ
-（`-plugin` / `-max-frame-bytes` / UDP / 音声フラグ）はローカル IPC のテストや
-直接起動の確認に使う。
+（`-plugin` / `-max-frame-bytes` / `-log-level` / `-log-file` / UDP / 音声フラグ）は
+ローカル IPC のテストや直接起動の確認に使う。プラグインホストのログは既定で
+`info` レベル・標準エラー出力へ出る（標準出力はローカル IPC 専用）。詳細な動作
+ログは `-log-level debug`、ファイルへ追記する場合は `-log-file <path>` を指定する
+（環境変数 `PWNET_PLUGIN_HOST_LOG_LEVEL` / `PWNET_PLUGIN_HOST_LOG_FILE`、
+フォールバックとして `PWNET_LOG_LEVEL` / `PWNET_LOG_FILE` と
+`PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` でも設定できる）。`debug` は
+起動設定・要求受信・応答書き込み・プラグイン読み込み・ストリーム操作・音声パケット
+処理、`info` は UDP バインド・`ready` 通知・インスタンス / ストリームの作成 / 開始 /
+停止・`shutdown` と停止、`warn` は不正なローカル IPC・インスタンス / ストリーム操作や
+プラグイン読み込み / 終了の失敗・音声パケットや受信ループ・後始末の失敗、`error` は
+設定 / 起動失敗・ローカル IPC の読み書き失敗・`shutdown` の致命的な終了失敗を表す。
 
 ### 1. デーモンを起動する（端末 1）
 
@@ -68,6 +78,14 @@ $ /tmp/plugwith-poc/pwnet-daemon -listen 127.0.0.1:7070
 
 既定の待ち受けアドレスは `127.0.0.1:7070`、制御 WebSocket のパスは
 `/v1/control` 固定である。停止は `Ctrl-C`（SIGINT）または SIGTERM で行う。
+ログは既定で `info` レベル・標準出力へ出る。詳細な動作ログは
+`-log-level debug`、ファイルへ追記する場合は `-log-file <path>` を指定する
+（環境変数 `PWNET_DAEMON_LOG_LEVEL` / `PWNET_DAEMON_LOG_FILE`、フォールバックとして
+`PWNET_LOG_LEVEL` / `PWNET_LOG_FILE` と `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE`
+でも設定できる）。`debug` はリクエスト・ハートビート・イベント転送、`info` は待ち受け・停止・
+接続・ノード登録・セッション / インスタンス / 接続のイベント、`warn` は
+タイムアウト・不正要求・ロールバックなどの警告、`error` は待ち受け失敗や
+サーバ異常終了を表す。
 
 ### 2. エージェントを起動する（端末 2）
 
@@ -88,6 +106,14 @@ $ /tmp/plugwith-poc/pwnet-agent \
 PoC では CLAP `gain` フィクスチャのパスを指定する。プラグインホストは
 `instance.create` を受けたときに初めて起動され、`instance.destroy` または
 セッション終了で終了する。停止は `Ctrl-C`（SIGINT）または SIGTERM で行う。
+ログは既定で `info` レベル・標準出力へ出る。`-log-level` / `-log-file` と
+`PWNET_AGENT_LOG_LEVEL` / `PWNET_AGENT_LOG_FILE`（フォールバックとして
+`PWNET_LOG_LEVEL` / `PWNET_LOG_FILE` と `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE`）
+で制御でき、`debug` はカタログ構築・
+接続・hello・ハートビート・イベント受信・プラグインホスト操作・要求処理、
+`info` は接続・登録・停止・インスタンス / ストリーム / セッションのイベント、
+`warn` は不正要求・プラグインホストの起動失敗や異常終了・要求失敗・通知失敗、
+`error` は設定・接続 / 登録失敗・接続断やハートビート失敗による停止を表す。
 
 ### 3. コントロールクライアントを実行する（端末 3）
 
