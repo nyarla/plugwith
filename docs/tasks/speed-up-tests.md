@@ -64,7 +64,7 @@
   - [x] CI とローカルのベースライン値が文書化され、改善前後で同じ条件の比較ができる。
   - [x] 上位ボトルネック（パッケージ、テスト、ビルド、apt などのセットアップ）が特定されている。
 
-記録: `docs/logs/2026-12-25_speed-001-test-baseline.md`
+記録: `docs/logs/2026-12-25_001_speed-001-test-baseline.md`
 
 ### SPEED-002: `runtime/pluginhost` のネイティブフィクスチャ再利用
 
@@ -85,7 +85,7 @@
   - [x] 同一フィクスチャのコンパイルがパッケージ実行ごとに 1 回になる。
   - [x] テスト結果・検出力が変わらず、`runtime/pluginhost` の実行時間が短縮される。
 
-記録: `docs/logs/2026-12-25_speed-002-pluginhost-fixtures.md`
+記録: `docs/logs/2026-12-25_002_speed-002-pluginhost-fixtures.md`
 
 ### SPEED-003: VST2 / VST3 ラッパー c-shared ビルドの再利用
 
@@ -105,7 +105,7 @@
   - [x] 各テストパッケージで c-shared ラッパーのビルドが 1 回になり、パッケージ実行時間が短縮される。
   - [x] sidecar・環境変数・複数インスタンスの分離が維持されている。
 
-記録: `docs/logs/2026-12-25_speed-003-wrapper-builds.md`
+記録: `docs/logs/2026-12-25_003_speed-003-wrapper-builds.md`
 
 ### SPEED-004: パッケージ横断のテストフィクスチャ共有キャッシュ
 
@@ -130,7 +130,7 @@
   - [x] キャッシュヒット時にビルド時間が減り、キャッシュミス時は従来どおりビルドして成功する。
   - [x] テストの期待値・スキップ条件・エラー条件が変わっていない。
 
-記録: `docs/logs/2026-12-25_speed-004-shared-fixture-cache.md`
+記録: `docs/logs/2026-12-25_004_speed-004-shared-fixture-cache.md`
 
 ### SPEED-005: CI の通常テストと race テストの並列 job 化・`-v` 削減
 
@@ -149,7 +149,7 @@
   - [x] テスト検出力（実行されるテスト集合）が変わっていない。
   - [x] CI ログが過剰に大きくなっていない。
 
-記録: `docs/logs/2026-12-25_speed-005-ci-parallel-jobs.md`
+記録: `docs/logs/2026-12-25_005_speed-005-ci-parallel-jobs.md`
 
 ### SPEED-006: CI でのフィクスチャ／ラッパー成果物のキャッシュまたは artifact 共有
 
@@ -203,7 +203,7 @@
   - [x] 重複フィクスチャビルドがなくなり、`network/loopback` / `network/agent` の実行時間が短縮される。
   - [x] 複数回実行しても失敗や flaky が発生しない。
 
-記録: `docs/logs/2026-12-25_speed-008-network-test-speed.md`
+記録: `docs/logs/2026-12-25_007_speed-008-network-test-speed.md`
 
 ### SPEED-009: 安全な範囲での `t.Parallel()` 導入
 
@@ -219,7 +219,7 @@
   - [x] 並列化対象のテストが `-race` を含めて安定して通る。
   - [x] パッケージまたは全体の実行時間が短縮され、テスト間の状態共有による flaky が発生しない。
 
-記録: `docs/logs/2026-12-25_speed-009-parallel-tests.md`
+記録: `docs/logs/2026-12-25_006_speed-009-parallel-tests.md`
 
 ### SPEED-010: CI セットアップ時間（apt 等）の削減（支配的な場合のみ）
 

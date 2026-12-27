@@ -255,10 +255,10 @@
 ### P3: リアルタイム性・GUI
 
 7. **X-06 / X-31（RT スレッド）— 完了**
-    - JACK の process 内の割り当て・ロック・ログ、`mainThreadHosted` のメインスレッド待ちを削減した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-14_x-06-x-31-rt-threads.md` を参照する。
+    - JACK の process 内の割り当て・ロック・ログ、`mainThreadHosted` のメインスレッド待ちを削減した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-14_004_x-06-x-31-rt-threads.md` を参照する。
     - 完了条件: activate 時の事前確保、lock-free なログキュー、オーディオスレッドから呼ばれる `Hosted` メソッドのキャッシュ化を実装した。
 8. **X-08 / X-19 / X-20 / CL-07 / CL-08 / X-26 — 完了**
-    - X11 の接続断、ラッパー内 XEmbed、エディタなしの main-thread サービスとプラグインタイマー、CLAP の parameter unit、`-gui` 事前チェック、`HasEditor` の意味を揃えた。詳細は「4. 解決済み課題」と `docs/logs/2026-12-14_x-08-x-19-x-20-cl-07-cl-08-x-26.md` を参照する。
+    - X11 の接続断、ラッパー内 XEmbed、エディタなしの main-thread サービスとプラグインタイマー、CLAP の parameter unit、`-gui` 事前チェック、`HasEditor` の意味を揃えた。詳細は「4. 解決済み課題」と `docs/logs/2026-12-14_005_x-08-x-19-x-20-cl-07-cl-08-x-26.md` を参照する。
     - 完了条件: `PollForEvent` の連続エラーと X11 接続断で終了、`EMBEDDED_NOTIFY` / map / focus、エディタなしでも `OnMainThread` / timer / request / VST3 gesture を処理、`HasEditor` と実際の view 可否を一致させた。
 
 ### P4: 品質・ビルド・ドキュメント
@@ -266,9 +266,9 @@
 9. **X-23 / B-01〜B-09**
     - Nix の `checkPhase`、アーキテクチャ依存パス、version、cleanSource、CI の path / vet / race / nix build、`.gitignore`、`go.mod` を埋める。
 10. **X-24 / T-01〜T-08 — 完了**
-    - standalone / pluginhost / JACK モック結合 / X11 / c-shared ラッパー / fuzz の回帰テストを追加し、CI に `go test -race ./...` を追加した。VST2 ラッパーの time info probe が callback 登録前に走って常に無効になる問題も修正した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-15_x-24-regression-tests.md` を参照する。
+    - standalone / pluginhost / JACK モック結合 / X11 / c-shared ラッパー / fuzz の回帰テストを追加し、CI に `go test -race ./...` を追加した。VST2 ラッパーの time info probe が callback 登録前に走って常に無効になる問題も修正した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-15_003_x-24-regression-tests.md` を参照する。
 11. **X-09 / X-10 — 完了**
-    - `Hosted` の処理部分を `ProcessHost` として切り出し、JACK のポート登録・クライアント接続・state 入出力・起動情報表示・クライアントループ・コールバック設定、ラッパーの XEmbed・latency / tail・再 activate ロールバック・MIDI 変換・CLAP 停止ハンドシェイクを共通化した。重複ユーティリティは `internal/*` に統合した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-15_x-09-x-10-host-abstraction-utilities.md` を参照する。
+    - `Hosted` の処理部分を `ProcessHost` として切り出し、JACK のポート登録・クライアント接続・state 入出力・起動情報表示・クライアントループ・コールバック設定、ラッパーの XEmbed・latency / tail・再 activate ロールバック・MIDI 変換・CLAP 停止ハンドシェイクを共通化した。重複ユーティリティは `internal/*` に統合した。詳細は「4. 解決済み課題」と `docs/logs/2026-12-15_001_x-09-x-10-host-abstraction-utilities.md` を参照する。
 12. **X-25 — 完了**
     - 形式非依存の `Kind` から VST2 カテゴリへの変換で、`KindEffect` だけを Effect にし、不明な `Kind` は Unknown にした。詳細は「4. 解決済み課題」を参照する。
 13. **DOC-01〜DOC-09、X-32**
@@ -1075,7 +1075,7 @@
   - `CGO_LDFLAGS=-L/lib go test ./... -count=1` / `-short -count=1` が全パッケージ成功。
   - 6 つの fuzz target を各 1 秒実行して成功。
   - Xvfb 上で `gui/x11` の全テスト（新規リサイズ・接続テストを含む）が成功。
-  - Caster による独立検証は `docs/logs/2026-12-15_x-24-regression-tests.md` を参照する。
+  - Caster による独立検証は `docs/logs/2026-12-15_003_x-24-regression-tests.md` を参照する。
 - 残る制約:
   - 実 JACK サーバ、実 DAW、実 X11 上のプラグイン editor 表示はこの環境で実行できないため、JACK はモック、X11 は Xvfb、ラッパーは実フィクスチャの c-shared テストで代替した。
   - 32-bit 実機・実ビルドは 32-bit libc ヘッダと上流 `pipelined.dev/audio/vst2` の制約により未実行である。
