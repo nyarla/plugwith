@@ -26,7 +26,7 @@
 | `host`                                        | 形式非依存の語彙（`Kind`）                             |
 
 詳細は `README.md`（使い方・構成・設計メモ・既知の制限）、現行タスクは
-`docs/current-tasks.md`、過去の作業記録は `docs/logs/` を参照する。
+`docs/tasks/done/2026-12-27_001_current-tasks.md`、過去の作業記録は `docs/logs/` を参照する。
 
 ## 利用技術
 

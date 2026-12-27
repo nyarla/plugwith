@@ -1,12 +1,18 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: ドラフト（PoC の範囲は決定済み。PoC 以降は要望・仮定・未確定を含む）
-- 参照リビジョン: `5fe1954`
-- 関連文書: `docs/network/draft.md`（試案）、`docs/network/0000-poc.md`（PoC ドメイン仕様）
+- ステータス: PoC（NET-001〜NET-018）は実装済み。PoC 以降はドラフト（要望・仮定・未確定を含む）
+- 参照リビジョン: `fadb9cf`（2026-12-27 時点）
+- 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
 本仕様は、plugwith のネットワーク対応について現時点で合意または仮置きした
 ドメイン仕様をまとめる。プロトコルの詳細、設計の比較、将来案の詳細は
 `docs/network/draft.md` を参照する。
+
+現行コードベースでは NET-001〜NET-018 の Linux ネイティブ PoC が
+`network/`、`runtime/pwnet-*`、`cmd/pwnet-*` に実装されている。loopback の
+自動テストと異常系テストは実装済みで、実 LAN の 2 マシン間確認は任意の
+未実施項目として `docs/network/runbook.md` に記録している。PoC 後の最終ゴールと
+現行実装の差分は `docs/network/features.md` を参照する。
 
 ## 目的と主体
 
@@ -185,7 +191,10 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 `streamId`、`media`（`audio` / `midi`）、`sampleRate`、`framesPerPacket` と、
 音声ストリームでは正の `channels` を必須とする。`stream.start` と
 `stream.close` は正の `streamId` を必須とする。イベントは対象の
-`instanceId` / `streamId` と、必要に応じて状態・エラーを持つ。
+`instanceId` / `streamId` と、必要に応じて状態・エラー・パラメータ情報を持つ。
+`event.param_changed` は型と検証のみ定義しており、現行実装では送出しない。
+`event.stream_state` の `packetsReceived` / `packetsLost` は任意の統計フィールド
+として定義する。
 
 ### 検証とエラー
 
@@ -238,7 +247,10 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 - 1 メッセージの受信上限は既定 8 MiB（`DefaultMaxMessageBytes`）。
   設定で変更でき、超過は無効メッセージとして扱う。
 - サーバは既定で同一ホストからの接続（Origin 検証）のみ受け付ける。
-  クロスオリジンを許可する設定は明示時のみ有効にする。
+  クロスオリジンを許可する設定は `ServerOptions.OriginPatterns` または
+  `ServerOptions.InsecureSkipVerify` を明示した場合のみ有効にする。
+- トランスポートの書き込みタイムアウト既定値は 10 秒
+  （`transport.DefaultWriteTimeout`）とする。
 - メッセージのエンコード・デコードと検証は `network/proto` を使う。
 
 ### 要求応答・タイムアウト・イベント
@@ -407,7 +419,7 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 | `DaemonConfig` | `ListenAddr`, `Audio`, `Logging` | `127.0.0.1:7070`, 上記音声既定値, `logging.DefaultConfig()`（`info`） | `ListenAddr` は WebSocket 待ち受けアドレス。`Logging` は不正なレベルを `ErrInvalidConfig` で拒否する |
 | `AgentConfig` | `DaemonURL`, `NodeID`, `PluginHostPath`, `PluginPaths`, `UDP`, `Audio`, `Logging` | `ws://127.0.0.1:7070/v1/control`, `agent-1`, `pwnet-plugin-host`, なし, プラグインホスト UDP 範囲, 音声既定値, `logging.DefaultConfig()`（`info`） | `PluginPaths` は 1 つ以上必須。`Logging` は不正なレベルを `ErrInvalidConfig` で拒否する |
 | `PluginHostConfig` | `PluginPath`, `UDP`, `Audio`, `MaxFrameBytes`, `Logging` | なし, プラグインホスト UDP 範囲, 音声既定値, `0`（プラグインホスト既定の 64 KiB）, `logging.DefaultConfig()`（`info`） | `PluginPath` は必須。`MaxFrameBytes` は正の値をローカル IPC 上限として使う。`Logging` は不正なレベルを `ErrInvalidConfig` で拒否する |
-| `CtlConfig` | `DaemonURL`, `NodeID`, `UDP`, `Audio`、任意で `PluginPath` / `PluginID` / `TargetNodeID` / `Duration`（NET-014 で追加） | 上記 URL, `ctl-1`, コントロールクライアント UDP 範囲, 音声既定値, 空 / 空 / 空 / `0` | `PluginPath` / `PluginID` の少なくとも一方はコントロールクライアント実行時の制御シーケンスで必須 |
+| `CtlConfig` | `DaemonURL`, `NodeID`, `UDP`, `Audio`、任意で `PluginPath` / `PluginID` / `TargetNodeID` / `Duration`（NET-014 で追加）、`OutputPath`（NET-016 で追加） | 上記 URL, `ctl-1`, コントロールクライアント UDP 範囲, 音声既定値, 空 / 空 / 空 / `0` / 空 | `PluginPath` / `PluginID` の少なくとも一方はコントロールクライアント実行時の制御シーケンスで必須。`OutputPath` は疑似出力 JSON の保存先 |
 
 デーモンの設定が受け付ける制御 WebSocket パスは既定の `/v1/control` に
 固定する（トランスポート自体は `ServerOptions.Path` で差し替え可能）。
@@ -425,7 +437,7 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 | デーモン | `-listen`, `-log-level`, `-log-file`, 音声フラグ |
 | エージェント | `-daemon-url`, `-node-id`, `-plugin-host`, `-plugin`（複数回指定可）, `-log-level`, `-log-file`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
 | プラグインホスト | `-plugin`, `-max-frame-bytes`, `-log-level`, `-log-file`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
-| コントロールクライアント | `-daemon-url`, `-node-id`, `-plugin`, `-plugin-id`, `-target-node-id`, `-duration`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
+| コントロールクライアント | `-daemon-url`, `-node-id`, `-plugin`, `-plugin-id`, `-target-node-id`, `-duration`, `-output`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
 
 音声フラグは `-sample-rate` / `-channels` / `-frames-per-packet` と、
 任意の `-max-packet-size` / `-packet-version` / `-magic`。任意の 3 フラグは
@@ -437,14 +449,16 @@ PoC のコントロールクライアントは NET-004 時点では接続先・�
 設定型で扱い、プラグイン選択は NET-014 の制御操作で扱う。NET-014 でコントロールクライアント
 制御用の任意フラグ `-plugin` / `-plugin-id` / `-target-node-id` / `-duration` を
 追加した（`-duration` はストリーム開始から停止までの待ち時間、既定 `0`）。
+NET-016 で疑似出力 JSON の保存先を指定する `-output` を追加した。
 `-plugin` / `-plugin-id` はコントロールクライアント実行時に少なくとも一方が必要で、PoC の
 プラグイン形式は CLAP 固定とする。
 ログ設定はコマンド別の環境変数（`PWNET_DAEMON_LOG_*` / `PWNET_AGENT_LOG_*` /
 `PWNET_PLUGIN_HOST_LOG_*`）を最初に読み、未指定の項目はグループ共通の
 `PWNET_LOG_LEVEL` / `PWNET_LOG_FILE`、さらに共通の `PLUGWITH_LOG_LEVEL` /
 `PLUGWITH_LOG_FILE` にフォールバックする。`-log-level` / `-log-file` は環境変数より
-優先する。`pwnet-plugin-host` のログの既定出力先は標準エラー出力で、
-`-log-file` を指定するとファイルへ追記する。
+優先する。環境変数のログレベルが不正でも、`-log-level` を明示した場合は CLI の
+値を優先して環境変数側のエラーにしない。`pwnet-plugin-host` のログの既定出力先は
+標準エラー出力で、`-log-file` を指定するとファイルへ追記する。
 
 ### 検証とエラー
 
@@ -463,6 +477,8 @@ PoC のコントロールクライアントは NET-004 時点では接続先・�
   指定した場合は、その値で検証した `network/audio.Config` の制約に従う。
 - 必須文字列（`NodeID`, `PluginHostPath`, `PluginPaths` の各要素、`PluginPath`）は
   空白のみを不可とし、パスは NUL、ID は NUL・改行を含まないこと。
+  `CtlConfig.OutputPath` は空を許容するが、空でない場合は空白のみや NUL を含む
+  パスを設定エラーで拒否する。
   プラグイン・プラグインホストのパスがファイルシステム上に実在するかは設定検証では
   確認せず、起動時のプロセス起動・プラグイン読み込みでエラーにする。
 - CLI の数値フラグは `uint64` として解釈してから上限（`uint32` / `uint16`）を
@@ -1014,8 +1030,9 @@ NET-013 以降で追加する。
 
 ### CLI
 
-- `cmd/pwnet-daemon` は `config.ParseDaemon` で `-listen` と音声フラグを
-  解析し、SIGINT / SIGTERM ではサーバを閉じて終了コード 0 で終了する。
+- `cmd/pwnet-daemon` は `config.ParseDaemon` で `-listen`、`-log-level` /
+  `-log-file`、音声フラグを解析し、SIGINT / SIGTERM ではサーバを閉じて
+  終了コード 0 で終了する。
 - `-h` / `--help` は終了コード 0、設定・引数エラーは stderr 出力で終了コード
   2、待ち受け・実行時エラーは stderr 出力で終了コード 1 とする。
 - ログは共通 `logging` パッケージで出力し、`PWNET_DAEMON_LOG_LEVEL` /
@@ -1272,10 +1289,11 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
 - `config.ParseCtl` は既存の接続先・ノード ID・UDP・音声フラグに加え、
   任意の `-plugin`（選択パス）、`-plugin-id`（選択 ID）、`-target-node-id`
   （エージェント ID または `hello.name`）、`-duration`（ストリーム維持時間、
-  既定 `0`、負値は検証エラー）を受け付ける。`CtlConfig` の該当フィールドは
-  空または `0` を既定とし、`Validate` は指定された値の形式と負の `Duration` を
-  検証する。コントロールクライアント実行時は `-plugin` / `-plugin-id` の少なくとも一方を
-  必須とし、形式は CLAP 固定とする。
+  既定 `0`、負値は検証エラー）、`-output`（疑似出力 JSON の保存先、既定空）を
+  受け付ける。`CtlConfig` の該当フィールドは空または `0` を既定とし、
+  `Validate` は指定された値の形式、負の `Duration`、空でない `OutputPath` の
+  妥当性を検証する。コントロールクライアント実行時は `-plugin` / `-plugin-id` の
+  少なくとも一方を必須とし、形式は CLAP 固定とする。
 - `ctl.Start(ctx, cfg, opts)` は設定検証後、`cfg.UDP` の範囲から空き UDP
   ソケットを 1 つバインドしてローカルエンドポイントとし、デーモンへ
   `network/transport` で接続して最初の要求 `hello`（`role: ctl`、
@@ -1343,6 +1361,8 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
      キャンセルを監視する
   6. `connection.remove`（ストリーム停止）
   7. `session.close`（インスタンス・プラグインホストの破棄を含む）
+  8. `-output` が指定されている場合は、クリーンアップ後に疑似出力 JSON を
+     保存してから制御接続を閉じる
 - 通常終了・異常終了のどちらでも、残っている接続とセッションをクリーンアップ
   してから制御接続と UDP ソケットを閉じる。親コンテキストのキャンセル
   （SIGINT / SIGTERM を含む）時はクリーンアップ後に正常終了する。
@@ -1595,6 +1615,8 @@ PoC のビルド方法、4 プロセスの起動方法、コントロールク�
 - 複数デーモンのフェデレーション、IPC 共有グループは対象外。
 - 1 プラグインインスタンス（CLAP `gain` フィクスチャ）、1 ストリームのみで、
   複数インスタンス・複数ストリーム・fan-out・循環グラフは対象外。
+  コントロールクライアントのプラグイン形式は CLAP 固定で、プラグインホストは
+  Gain パラメータ ID `1` を `-6 dB` 相当に設定する PoC 契約に依存する。
 - 認証・暗号化・NAT 越え・永続化・自動再起動・MIDI・パラメータ・state・GUI・
   JACK ブリッジ・ジッタ調整・クロックドリフト補正・再送・パケット損失や順序
   入れ替えの補正は対象外。信頼できる LAN 上での利用に限定する。
@@ -1744,4 +1766,4 @@ NET-018 で確定済みであり、下表には含まれない（「PoC 実行�
 
 未確定事項の決定者はすべて plugwith 開発者（または実装担当者）とする。
 PoC の未確定事項のうち 1 件（UDP パケットの損失・順序入れ替え時の扱い）は
-`docs/network/0000-poc.md` と同一の内容である。
+`docs/network/PoC.md` と同一の内容である。
