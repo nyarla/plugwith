@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/audio"
 )
 
@@ -113,6 +114,9 @@ type UDPConfig struct {
 type DaemonConfig struct {
 	ListenAddr string
 	Audio      AudioConfig
+	// Logging selects the daemon log level and destination. Logging is
+	// configured with PLUGWITH_LOG_* and the -log-level / -log-file flags.
+	Logging logging.Config
 }
 
 // AgentConfig configures the agent process.
@@ -185,6 +189,7 @@ func DefaultDaemonConfig() DaemonConfig {
 	return DaemonConfig{
 		ListenAddr: DefaultDaemonListenAddr,
 		Audio:      DefaultAudioConfig(),
+		Logging:    logging.DefaultConfig(),
 	}
 }
 
@@ -273,6 +278,9 @@ func (c DaemonConfig) Validate() error {
 	}
 	if err := c.Audio.Validate(); err != nil {
 		return err
+	}
+	if !c.Logging.Level.Valid() {
+		return fmt.Errorf("%w: log level %d is invalid", ErrInvalidConfig, int(c.Logging.Level))
 	}
 	return nil
 }

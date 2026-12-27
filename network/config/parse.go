@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/nyarla/plugwith/logging"
 )
 
 type audioFlags struct {
@@ -131,8 +133,14 @@ func checkPositionalArgs(fs *flag.FlagSet) error {
 // resulting configuration. Help requests return flag.ErrHelp.
 func ParseDaemon(args []string, output io.Writer) (DaemonConfig, error) {
 	cfg := DefaultDaemonConfig()
+	logCfg, err := logging.ConfigFromEnv(nil)
+	if err != nil {
+		return DaemonConfig{}, err
+	}
+	cfg.Logging = logCfg
 	fs := newFlagSet("pwnet-daemon", output)
 	fs.StringVar(&cfg.ListenAddr, "listen", cfg.ListenAddr, "WebSocket listen address (host:port)")
+	logging.RegisterFlags(fs, &cfg.Logging)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
 		return DaemonConfig{}, err

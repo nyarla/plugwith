@@ -982,6 +982,13 @@ NET-013 以降で追加する。
   解析し、SIGINT / SIGTERM ではサーバを閉じて終了コード 0 で終了する。
 - `-h` / `--help` は終了コード 0、設定・引数エラーは stderr 出力で終了コード
   2、待ち受け・実行時エラーは stderr 出力で終了コード 1 とする。
+- ログは共通 `logging` パッケージで出力し、`PLUGWITH_LOG_LEVEL` /
+  `PLUGWITH_LOG_FILE` と `-log-level` / `-log-file` で設定する（既定は
+  `info`・標準出力）。`debug` はリクエスト・ハートビート・イベント転送などの
+  詳細ログ、`info` は待ち受け・停止・接続・ノード登録・セッション /
+  インスタンス / 接続のイベント、`warn` はタイムアウト・不正要求・ロールバック
+  などの警告、`error` は待ち受け失敗やサーバ異常終了などのエラーを出力する。
+  `daemon.Options.Logger` でロガーを差し替えられる（未指定時は出力しない）。
 - `runtime/pwnet-daemon` は `Main`、`runCLI` / `runCLIWithOptions`、
   `Run(ctx, args, opts, stderr)` を提供し、テストから短い設定・任意の
   `daemon.Options` で起動できる。

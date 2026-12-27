@@ -68,6 +68,13 @@ $ /tmp/plugwith-poc/pwnet-daemon -listen 127.0.0.1:7070
 
 既定の待ち受けアドレスは `127.0.0.1:7070`、制御 WebSocket のパスは
 `/v1/control` 固定である。停止は `Ctrl-C`（SIGINT）または SIGTERM で行う。
+ログは既定で `info` レベル・標準出力へ出る。詳細な動作ログは
+`-log-level debug`、ファイルへ追記する場合は `-log-file <path>` を指定する
+（環境変数 `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` でも設定できる）。
+`debug` はリクエスト・ハートビート・イベント転送、`info` は待ち受け・停止・
+接続・ノード登録・セッション / インスタンス / 接続のイベント、`warn` は
+タイムアウト・不正要求・ロールバックなどの警告、`error` は待ち受け失敗や
+サーバ異常終了を表す。
 
 ### 2. エージェントを起動する（端末 2）
 

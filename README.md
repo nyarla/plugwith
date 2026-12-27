@@ -652,6 +652,15 @@ Linux ネイティブ環境でデーモン（`pwnet-daemon`）・エージェン
 フィクスチャ 1 プラグイン・1 ストリームで、Wine / Windows / macOS、複数デーモン、
 IPC 共有グループ、JACK ブリッジなどは対象外です。
 
+`pwnet-daemon` は共通の `logging` パッケージを使い、`-log-level` / `-log-file` と
+`PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` でログを制御します（既定は `info`・
+標準出力、コマンドライン引数が環境変数より優先）。`debug` はリクエスト受信・
+ハートビート・イベント転送などの詳細な動作ログ、`info` は待ち受け・停止・接続・
+ノード登録・セッション / インスタンス / 接続の作成終了などの内部イベント、
+`warn` はハートビートタイムアウト・不正な要求・ロールバック・イベント転送失敗
+などの動作上の警告、`error` は待ち受け失敗やサーバ異常終了などの動作上のエラー
+です。
+
 ## 構成
 
 ```
@@ -761,9 +770,10 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
 - `ConfigFromEnv` / `RegisterFlags` — `PLUGWITH_LOG_LEVEL` /
   `PLUGWITH_LOG_FILE` と `-log-level` / `-log-file` から設定を読み取る。
   環境変数を既定値にして、コマンドライン引数で上書きできる。
-- `plugwith-jack-client`、`plugwith-vst2`、`plugwith-vst3` はこのパッケージを
-  使ってログを出力する。VST2 / VST3 ラッパーはコマンドライン引数を持たない
-  ため環境変数で設定する。他のコマンド・runtime への組み込みは未実施。
+- `plugwith-jack-client`、`plugwith-vst2`、`plugwith-vst3`、`pwnet-daemon` は
+  このパッケージを使ってログを出力する。VST2 / VST3 ラッパーはコマンドライン
+  引数を持たないため環境変数で設定する。他のコマンド・runtime への組み込みは
+  未実施。
 
 `format` パッケージ:
 
