@@ -80,7 +80,7 @@ network PoC の最終処理として、実行ファイル名を確定し、ド�
 
 ### ドキュメントとドメイン用語
 
-- `docs/network/0000-poc.md`、`docs/network/spec.md`、
+- `docs/network/PoC.md`、`docs/network/spec.md`、
   `docs/network/draft.md`、`docs/network/runbook.md`、
   `docs/tasks/done/2026-12-24_001_network.md`、`README.md` のコマンド名・設定名・フラグ名・
   プロトコル例を更新した。
@@ -141,7 +141,7 @@ network PoC の最終処理として、実行ファイル名を確定し、ド�
 - `network/audio/packet.go`、`network/transport/errors.go`
 - `network/loopback/harness.go`、`network/loopback/loopback_test.go`、
   `network/loopback/failure_test.go`
-- `docs/network/0000-poc.md`、`docs/network/spec.md`、
+- `docs/network/PoC.md`、`docs/network/spec.md`、
   `docs/network/draft.md`、`docs/network/runbook.md`
 - `docs/tasks/done/2026-12-24_001_network.md`、`README.md`
 - `docs/logs/2026-12-24_011_network-finalize-rename.md`（本ファイル）

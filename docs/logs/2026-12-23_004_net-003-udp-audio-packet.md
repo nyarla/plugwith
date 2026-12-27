@@ -90,7 +90,7 @@ NET-003 として、クライアントとワーカーが共有する UDP 音声�
     `streamId` / `sequence` / `samplePos` の扱い、検証規則、エラー種別、
     最大割り当てとバッファ再利用、MIDI media の予約扱いを記録した。
   - 未確定事項から UDP の固定パラメータ行を削除し、NET-003 確定済みの注記
-    と `docs/network/0000-poc.md` との共通未確定事項 6 件への更新を行った。
+    と `docs/network/PoC.md` との共通未確定事項 6 件への更新を行った。
 - `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-003 完了に更新し、NET-003 の状態を追記した。
 
@@ -125,7 +125,7 @@ NET-003 として、クライアントとワーカーが共有する UDP 音声�
     はマジック不一致で落ちている点、fuzz 対象を `AppendAudio` /
     `DecodeAudioInto` や境界フォーマットへ広げられる点、検証順序
     （ヘッダ長 → マジック → バージョン → …）の仕様明記、歴史的文書
-    `docs/network/0000-poc.md` の未確定行との対応注記が挙げられた。
+    `docs/network/PoC.md` の未確定行との対応注記が挙げられた。
 
 ## 動作
 
@@ -146,7 +146,7 @@ NET-003 として、クライアントとワーカーが共有する UDP 音声�
 - MIDI のパケットコーデックは PoC 対象外。
 - 非ブロッカーの改善余地: 1200 バイト超の正当パケットに余分を足した直接
   テスト、`AppendAudio` / `DecodeAudioInto` を含む fuzz、検証順序の仕様
-  明記、`docs/network/0000-poc.md` の未確定行との対応注記。
+  明記、`docs/network/PoC.md` の未確定行との対応注記。
 
 ## 変更ファイル
 
