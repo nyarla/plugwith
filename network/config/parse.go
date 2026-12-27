@@ -206,10 +206,16 @@ func ParseAgent(args []string, output io.Writer) (AgentConfig, error) {
 // configuration. Help requests return flag.ErrHelp.
 func ParsePluginHost(args []string, output io.Writer) (PluginHostConfig, error) {
 	cfg := DefaultPluginHostConfig()
+	logCfg, err := logging.ConfigFromEnv(nil)
+	if err != nil {
+		return PluginHostConfig{}, err
+	}
+	cfg.Logging = logCfg
 	fs := newFlagSet("pwnet-plugin-host", output)
 	fs.StringVar(&cfg.PluginPath, "plugin", cfg.PluginPath, "plugin path to load")
 	var maxFrameBytes uint64
 	fs.Uint64Var(&maxFrameBytes, "max-frame-bytes", 0, "maximum local IPC frame bytes (0 uses the default)")
+	logging.RegisterFlags(fs, &cfg.Logging)
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {

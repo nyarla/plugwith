@@ -406,7 +406,7 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 | `UDPConfig` | `BindHost` / `PortMin` / `PortMax` | `127.0.0.1` / プラグインホスト `20000`–`20099`（コントロールクライアントは `20100`–`20199`） | 待ち受けホストと包含ポート範囲 |
 | `DaemonConfig` | `ListenAddr`, `Audio` | `127.0.0.1:7070`, 上記音声既定値 | `ListenAddr` は WebSocket 待ち受けアドレス |
 | `AgentConfig` | `DaemonURL`, `NodeID`, `PluginHostPath`, `PluginPaths`, `UDP`, `Audio` | `ws://127.0.0.1:7070/v1/control`, `agent-1`, `pwnet-plugin-host`, なし, プラグインホスト UDP 範囲, 音声既定値 | `PluginPaths` は 1 つ以上必須 |
-| `PluginHostConfig` | `PluginPath`, `UDP`, `Audio`, `MaxFrameBytes` | なし, プラグインホスト UDP 範囲, 音声既定値, `0`（プラグインホスト既定の 64 KiB） | `PluginPath` は必須。`MaxFrameBytes` は正の値をローカル IPC 上限として使う |
+| `PluginHostConfig` | `PluginPath`, `UDP`, `Audio`, `MaxFrameBytes`, `Logging` | なし, プラグインホスト UDP 範囲, 音声既定値, `0`（プラグインホスト既定の 64 KiB）, `logging.DefaultConfig()`（`info`） | `PluginPath` は必須。`MaxFrameBytes` は正の値をローカル IPC 上限として使う。`Logging` は不正なレベルを `ErrInvalidConfig` で拒否する |
 | `CtlConfig` | `DaemonURL`, `NodeID`, `UDP`, `Audio`、任意で `PluginPath` / `PluginID` / `TargetNodeID` / `Duration`（NET-014 で追加） | 上記 URL, `ctl-1`, コントロールクライアント UDP 範囲, 音声既定値, 空 / 空 / 空 / `0` | `PluginPath` / `PluginID` の少なくとも一方はコントロールクライアント実行時の制御シーケンスで必須 |
 
 デーモンの設定が受け付ける制御 WebSocket パスは既定の `/v1/control` に
@@ -424,7 +424,7 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
 | --- | --- |
 | デーモン | `-listen`, 音声フラグ |
 | エージェント | `-daemon-url`, `-node-id`, `-plugin-host`, `-plugin`（複数回指定可）, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
-| プラグインホスト | `-plugin`, `-max-frame-bytes`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
+| プラグインホスト | `-plugin`, `-max-frame-bytes`, `-log-level`, `-log-file`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
 | コントロールクライアント | `-daemon-url`, `-node-id`, `-plugin`, `-plugin-id`, `-target-node-id`, `-duration`, `-udp-host`, `-udp-port-min`, `-udp-port-max`, 音声フラグ |
 
 音声フラグは `-sample-rate` / `-channels` / `-frames-per-packet` と、
@@ -439,6 +439,9 @@ PoC のコントロールクライアントは NET-004 時点では接続先・�
 追加した（`-duration` はストリーム開始から停止までの待ち時間、既定 `0`）。
 `-plugin` / `-plugin-id` はコントロールクライアント実行時に少なくとも一方が必要で、PoC の
 プラグイン形式は CLAP 固定とする。
+`pwnet-plugin-host` は `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` を読み込み、
+`-log-level` / `-log-file` で上書きできる。ログの既定出力先は標準エラー出力で、
+`-log-file` を指定するとファイルへ追記する。
 
 ### 検証とエラー
 
@@ -603,10 +606,23 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
 ### プラグインホスト起動・終了
 
 - プラグインホストは `network/config` の `ParsePluginHost` で CLI フラグ（`-plugin`、
-  `-max-frame-bytes`、`-udp-host`、`-udp-port-min`、`-udp-port-max`、音声フラグ）を
-  解析・検証し、起動直後に `ready` 通知を stdout へ書き出してから制御ループに入る。
-  `-h` / `--help` は終了コード `0`、設定・引数エラーは stderr にエラーを出して
-  終了コード `2`、実行時エラーは終了コード `1` で終了する。
+  `-max-frame-bytes`、`-log-level`、`-log-file`、`-udp-host`、`-udp-port-min`、
+  `-udp-port-max`、音声フラグ）を解析・検証し、起動直後に `ready` 通知を stdout へ
+  書き出してから制御ループに入る。`-h` / `--help` は終了コード `0`、設定・引数
+  エラーは stderr にエラーを出して終了コード `2`、実行時エラーは終了コード `1`
+  で終了する。ログは共通 `logging` パッケージで出力し、`PLUGWITH_LOG_LEVEL` /
+  `PLUGWITH_LOG_FILE` と `-log-level` / `-log-file` で設定する（既定は `info`・
+  標準エラー出力。標準出力はローカル IPC 専用のためログを混ぜない）。`debug` は
+  起動設定・要求受信・応答書き込み・プラグイン読み込み・ストリーム操作・音声
+  パケット処理・受信ループの詳細ログ、`info` は UDP バインド・`ready` 通知・
+  インスタンスとストリームの作成 / 開始 / 停止・`shutdown` と停止のイベント、
+  `warn` は不正なローカル IPC・インスタンス / ストリーム操作の失敗・プラグイン
+  読み込みや終了の失敗・音声パケットや受信ループ・後始末の失敗の警告、`error` は
+  設定 / 起動失敗・ローカル IPC の読み書き失敗・`shutdown` の致命的な終了失敗を
+  出力する。
+  `pwnetpluginhost.Options.Logger` でロガーを差し替えられ、未指定時は出力しない。
+  `runtime/pwnet-plugin-host` の `runCLIWithOptions` は `logging.New` でロガーを
+  作り、設定・ログファイルのエラーは CLI で終了コード 2 とする。
 - `ping` は成功応答を返す。`shutdown` は成功応答を書いてフラッシュした後に
   終了コード `0` で終了する。stdin の EOF も正常終了として扱う。
 - 復帰可能な不正フレーム・不正メッセージにはエラーを返して制御ループを継続する。

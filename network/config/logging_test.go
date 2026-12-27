@@ -105,3 +105,60 @@ func TestParseAgentRejectsInvalidEnvironmentLogLevel(t *testing.T) {
 		t.Fatal("ParseAgent accepted an invalid environment log level")
 	}
 }
+
+func TestDefaultPluginHostConfigUsesDefaultLogging(t *testing.T) {
+	cfg := DefaultPluginHostConfig()
+	if cfg.Logging.Level != logging.LevelInfo || cfg.Logging.File != "" || cfg.Logging.Output != nil {
+		t.Fatalf("Logging = %+v, want default info logging", cfg.Logging)
+	}
+}
+
+func TestPluginHostConfigValidateRejectsInvalidLogLevel(t *testing.T) {
+	cfg := DefaultPluginHostConfig()
+	cfg.PluginPath = "/plugins/gain.clap"
+	cfg.Logging.Level = logging.Level(99)
+	if err := cfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("Validate() = %v, want ErrInvalidConfig", err)
+	}
+}
+
+func TestParsePluginHostLoggingFlagsOverrideEnvironment(t *testing.T) {
+	t.Setenv(logging.EnvLevel, "warn")
+	t.Setenv(logging.EnvFile, "env.log")
+	cfg, err := ParsePluginHost([]string{
+		"-plugin", "/plugins/gain.clap",
+		"-log-level", "debug",
+		"-log-file", "cli.log",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParsePluginHost: %v", err)
+	}
+	if cfg.Logging.Level != logging.LevelDebug || cfg.Logging.File != "cli.log" {
+		t.Fatalf("Logging = %+v, want debug/cli.log", cfg.Logging)
+	}
+}
+
+func TestParsePluginHostLoggingEnvironment(t *testing.T) {
+	t.Setenv(logging.EnvLevel, "warn")
+	t.Setenv(logging.EnvFile, "env.log")
+	cfg, err := ParsePluginHost([]string{"-plugin", "/plugins/gain.clap"}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParsePluginHost: %v", err)
+	}
+	if cfg.Logging.Level != logging.LevelWarn || cfg.Logging.File != "env.log" {
+		t.Fatalf("Logging = %+v, want warn/env.log", cfg.Logging)
+	}
+}
+
+func TestParsePluginHostRejectsInvalidLogLevel(t *testing.T) {
+	if _, err := ParsePluginHost([]string{"-plugin", "/plugins/gain.clap", "-log-level", "verbose"}, io.Discard); err == nil {
+		t.Fatal("ParsePluginHost accepted an invalid log level")
+	}
+}
+
+func TestParsePluginHostRejectsInvalidEnvironmentLogLevel(t *testing.T) {
+	t.Setenv(logging.EnvLevel, "verbose")
+	if _, err := ParsePluginHost([]string{"-plugin", "/plugins/gain.clap"}, io.Discard); err == nil {
+		t.Fatal("ParsePluginHost accepted an invalid environment log level")
+	}
+}

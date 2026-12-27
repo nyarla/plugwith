@@ -57,8 +57,16 @@ $ cc -std=c11 -shared -fPIC -O0 -Wall -Wextra -Werror \
 
 通常の PoC 実行ではプラグインホストを手動で起動しない。エージェントの `-plugin-host` に
 プラグインホスト実行ファイルのパスを渡す。プラグインホスト単体の CLI フラグ
-（`-plugin` / `-max-frame-bytes` / UDP / 音声フラグ）はローカル IPC のテストや
-直接起動の確認に使う。
+（`-plugin` / `-max-frame-bytes` / `-log-level` / `-log-file` / UDP / 音声フラグ）は
+ローカル IPC のテストや直接起動の確認に使う。プラグインホストのログは既定で
+`info` レベル・標準エラー出力へ出る（標準出力はローカル IPC 専用）。詳細な動作
+ログは `-log-level debug`、ファイルへ追記する場合は `-log-file <path>` を指定する
+（環境変数 `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` でも設定できる）。`debug` は
+起動設定・要求受信・応答書き込み・プラグイン読み込み・ストリーム操作・音声パケット
+処理、`info` は UDP バインド・`ready` 通知・インスタンス / ストリームの作成 / 開始 /
+停止・`shutdown` と停止、`warn` は不正なローカル IPC・インスタンス / ストリーム操作や
+プラグイン読み込み / 終了の失敗・音声パケットや受信ループ・後始末の失敗、`error` は
+設定 / 起動失敗・ローカル IPC の読み書き失敗・`shutdown` の致命的な終了失敗を表す。
 
 ### 1. デーモンを起動する（端末 1）
 

@@ -138,6 +138,9 @@ type PluginHostConfig struct {
 	UDP           UDPConfig
 	Audio         AudioConfig
 	MaxFrameBytes int
+	// Logging selects the plugin host log level and destination. Logging is
+	// configured with PLUGWITH_LOG_* and the -log-level / -log-file flags.
+	Logging logging.Config
 }
 
 // CtlConfig configures the control client process. The control-selection fields
@@ -214,8 +217,9 @@ func DefaultAgentConfig() AgentConfig {
 // must be supplied before the configuration is valid.
 func DefaultPluginHostConfig() PluginHostConfig {
 	return PluginHostConfig{
-		UDP:   DefaultPluginHostUDPConfig(),
-		Audio: DefaultAudioConfig(),
+		UDP:     DefaultPluginHostUDPConfig(),
+		Audio:   DefaultAudioConfig(),
+		Logging: logging.DefaultConfig(),
 	}
 }
 
@@ -333,6 +337,9 @@ func (w PluginHostConfig) Validate() error {
 	}
 	if err := w.Audio.Validate(); err != nil {
 		return err
+	}
+	if !w.Logging.Level.Valid() {
+		return fmt.Errorf("%w: log level %d is invalid", ErrInvalidConfig, int(w.Logging.Level))
 	}
 	return nil
 }
