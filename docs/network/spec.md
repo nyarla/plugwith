@@ -764,7 +764,10 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
   `name` は `NodeID`、公開カタログは `PluginPaths` の許可リストだけから
   作る。`UDP` の範囲はプラグインホスト起動時に使う設定として保持し、NET-009 の
   エージェント自身は UDP ソケットを開かないため `hello.udpEndpoint` は
-  省略する。
+  省略する。`AgentConfig.Logging` は既定で `logging.DefaultConfig()`
+  （`info`・標準出力）を持ち、不正なログレベルは `ErrInvalidConfig` で拒否する。
+  `config.ParseAgent` は `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` を読み込み、
+  `-log-level` / `-log-file` で上書きできる。
 - カタログは `agent.BuildCatalog` が設定順に作成し、各パスを
   `format.Detect` で判定して `clap` / `vst2` / `vst3` を設定する。
   `name` はパスのベース名から拡張子を除いた値、`path` は設定されたパスを
@@ -802,6 +805,17 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
   `-h` / `--help` は終了コード 0、設定・引数エラーは stderr 出力で終了コード
   2、登録・接続・ハートビートの実行時エラーは stderr 出力で終了コード 1 と
   する。SIGINT / SIGTERM では接続を閉じて正常終了する。
+- ログは共通 `logging` パッケージで出力し、`PLUGWITH_LOG_LEVEL` /
+  `PLUGWITH_LOG_FILE` と `-log-level` / `-log-file` で設定する（既定は
+  `info`・標準出力）。`debug` はカタログ構築・接続・hello・ハートビート・
+  イベント受信・プラグインホスト操作・要求処理の詳細ログ、`info` は接続・
+  登録・停止・インスタンス / ストリーム / セッションのイベント、`warn` は
+  不正要求・プラグインホストの起動失敗や異常終了・要求失敗・通知失敗などの
+  警告、`error` は設定・接続 / 登録失敗・接続断やハートビート失敗による停止
+  などのエラーを出力する。`agent.Options.Logger` でロガーを差し替えられる
+  （未指定時は出力しない）。`runtime/pwnet-agent` の `runCLIWithOptions` /
+  `Run` は `logging.New` でロガーを作り、設定・ログファイルのエラーは CLI で
+  終了コード 2 とする。
 
 ## エージェントのプラグインホスト起動・監視とローカル IPC 中継（NET-010 で確定）
 

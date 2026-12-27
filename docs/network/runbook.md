@@ -95,6 +95,12 @@ $ /tmp/plugwith-poc/pwnet-agent \
 PoC では CLAP `gain` フィクスチャのパスを指定する。プラグインホストは
 `instance.create` を受けたときに初めて起動され、`instance.destroy` または
 セッション終了で終了する。停止は `Ctrl-C`（SIGINT）または SIGTERM で行う。
+ログは既定で `info` レベル・標準出力へ出る。`-log-level` / `-log-file` と
+`PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` で制御でき、`debug` はカタログ構築・
+接続・hello・ハートビート・イベント受信・プラグインホスト操作・要求処理、
+`info` は接続・登録・停止・インスタンス / ストリーム / セッションのイベント、
+`warn` は不正要求・プラグインホストの起動失敗や異常終了・要求失敗・通知失敗、
+`error` は設定・接続 / 登録失敗・接続断やハートビート失敗による停止を表す。
 
 ### 3. コントロールクライアントを実行する（端末 3）
 

@@ -163,12 +163,18 @@ func ParseDaemon(args []string, output io.Writer) (DaemonConfig, error) {
 // the resulting configuration. Help requests return flag.ErrHelp.
 func ParseAgent(args []string, output io.Writer) (AgentConfig, error) {
 	cfg := DefaultAgentConfig()
+	logCfg, err := logging.ConfigFromEnv(nil)
+	if err != nil {
+		return AgentConfig{}, err
+	}
+	cfg.Logging = logCfg
 	fs := newFlagSet("pwnet-agent", output)
 	fs.StringVar(&cfg.DaemonURL, "daemon-url", cfg.DaemonURL, "daemon WebSocket URL")
 	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "agent node ID")
 	fs.StringVar(&cfg.PluginHostPath, "plugin-host", cfg.PluginHostPath, "plugin host executable path")
 	var plugins stringListFlag
 	fs.Var(&plugins, "plugin", "allowed plugin path (repeatable)")
+	logging.RegisterFlags(fs, &cfg.Logging)
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {

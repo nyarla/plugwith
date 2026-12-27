@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nyarla/plugwith/format"
+	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/proto"
 	"github.com/nyarla/plugwith/network/transport"
@@ -115,6 +116,8 @@ type Options struct {
 	// PluginHostStderr receives pluginHost stderr. PluginHost stderr is always captured
 	// for error messages; nil discards the stream.
 	PluginHostStderr io.Writer
+	// Logger receives leveled agent diagnostics. Nil discards all output.
+	Logger *logging.Logger
 }
 
 func resolveOptions(opts Options) (Options, error) {

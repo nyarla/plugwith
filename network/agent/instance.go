@@ -35,28 +35,39 @@ type lostNotice struct {
 }
 
 func (s *Supervisor) handleRequest(ctx context.Context, req *proto.Message) (any, *proto.Error) {
+	s.logDebugf("request received: type=%s session=%q", req.Type, req.SessionID)
+	var result any
+	var perr *proto.Error
 	switch req.Type {
 	case proto.TypeInstanceCreate:
-		return s.handleInstanceCreate(ctx, req)
+		result, perr = s.handleInstanceCreate(ctx, req)
 	case proto.TypeInstanceDestroy:
-		return s.handleInstanceDestroy(req)
+		result, perr = s.handleInstanceDestroy(req)
 	case proto.TypeStreamOpen:
-		return s.handleStreamOpen(ctx, req)
+		result, perr = s.handleStreamOpen(ctx, req)
 	case proto.TypeStreamStart:
-		return s.handleStreamStart(ctx, req)
+		result, perr = s.handleStreamStart(ctx, req)
 	case proto.TypeStreamClose:
-		return s.handleStreamClose(ctx, req)
+		result, perr = s.handleStreamClose(ctx, req)
 	case proto.TypeSessionClose:
-		return s.handleSessionClose(req)
+		result, perr = s.handleSessionClose(req)
 	default:
 		if s.opts.Handler != nil {
-			return s.opts.Handler(ctx, req)
-		}
-		return nil, &proto.Error{
-			Code:    proto.ErrorCodeUnsupportedMessage,
-			Message: fmt.Sprintf("unsupported message type %q", req.Type),
+			result, perr = s.opts.Handler(ctx, req)
+		} else {
+			perr = &proto.Error{
+				Code:    proto.ErrorCodeUnsupportedMessage,
+				Message: fmt.Sprintf("unsupported message type %q", req.Type),
+			}
 		}
 	}
+	if perr != nil {
+		s.logWarnf("request %s failed: session=%q code=%s message=%s",
+			req.Type, req.SessionID, perr.Code, perr.Message)
+	} else {
+		s.logDebugf("request %s completed: session=%q", req.Type, req.SessionID)
+	}
+	return result, perr
 }
 
 func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Message) (any, *proto.Error) {
@@ -68,6 +79,8 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 	if perr != nil {
 		return nil, perr
 	}
+	s.logDebugf("instance.create: session=%s plugin=%s name=%q path=%q",
+		req.SessionID, entry.Format, entry.Name, entry.Path)
 
 	s.stateMu.Lock()
 	if s.closing || !s.registered || s.ctx.Err() != nil {
@@ -133,6 +146,9 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 		nodeID = s.cfg.NodeID
 	}
 	s.stateMu.Unlock()
+	s.logInfof("instance created: id=%s session=%s plugin=%s path=%q endpoint=%s:%d",
+		inst.id, inst.sessionID, entry.Format, entry.Path, endpoint.Host, endpoint.Port)
+	s.logDebugf("instance details: id=%s node=%s ports=%d/%d", inst.id, nodeID, info.Inputs, info.Outputs)
 
 	return &proto.InstanceInfo{
 		InstanceID:  inst.id,
@@ -172,6 +188,7 @@ func (s *Supervisor) handleInstanceDestroy(req *proto.Message) (any, *proto.Erro
 	if perr != nil {
 		return nil, perr
 	}
+	s.logInfof("instance destroyed: id=%s session=%s", payload.InstanceID, req.SessionID)
 	return &proto.InstanceDestroyed{
 		InstanceID: payload.InstanceID,
 		State:      proto.InstanceStopped,
@@ -186,12 +203,19 @@ func (s *Supervisor) handleSessionClose(req *proto.Message) (any, *proto.Error) 
 	s.stateMu.Lock()
 	inst := s.instance
 	var perr *proto.Error
+	var destroyedID string
 	if inst != nil && inst.sessionID == req.SessionID {
+		destroyedID = inst.id
 		perr = s.destroyInstanceLocked(inst)
 	}
 	s.stateMu.Unlock()
 	if perr != nil {
 		return nil, perr
+	}
+	if destroyedID != "" {
+		s.logInfof("session closed: session=%s instance=%s reason=%q", req.SessionID, destroyedID, payload.Reason)
+	} else {
+		s.logDebugf("session.close without active instance: session=%s reason=%q", req.SessionID, payload.Reason)
 	}
 	return &proto.SessionClosed{
 		SessionID: req.SessionID,
@@ -217,6 +241,8 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 			Message: "pluginHost already has an open stream",
 		}
 	}
+	s.logDebugf("opening stream: session=%s stream=%d media=%s channels=%d sample-rate=%d frames=%d",
+		req.SessionID, payload.StreamID, payload.Media, payload.Channels, payload.SampleRate, payload.FramesPerPacket)
 	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
 	result, err := inst.proc.StreamOpen(reqCtx, &pluginhost.StreamOpen{
 		StreamID:        payload.StreamID,
@@ -241,6 +267,7 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 	}
 	inst.streams[result.StreamID] = proto.StreamCreated
 	s.stateMu.Unlock()
+	s.logInfof("stream opened: session=%s stream=%d media=%s", req.SessionID, result.StreamID, payload.Media)
 	return &proto.StreamOpenResult{
 		StreamID: result.StreamID,
 		State:    proto.StreamCreated,
@@ -267,6 +294,7 @@ func (s *Supervisor) handleStreamStart(ctx context.Context, req *proto.Message) 
 		s.stateMu.Unlock()
 		return nil, invalidError("stream %d is already started", payload.StreamID)
 	}
+	s.logDebugf("starting stream: session=%s stream=%d", req.SessionID, payload.StreamID)
 	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
 	result, err := inst.proc.StreamStart(reqCtx, payload.StreamID)
 	cancel()
@@ -285,6 +313,7 @@ func (s *Supervisor) handleStreamStart(ctx context.Context, req *proto.Message) 
 	}
 	inst.streams[result.StreamID] = proto.StreamStarted
 	s.stateMu.Unlock()
+	s.logInfof("stream started: session=%s stream=%d", req.SessionID, result.StreamID)
 	return &proto.StreamStartResult{
 		StreamID: result.StreamID,
 		State:    proto.StreamStarted,
@@ -306,6 +335,7 @@ func (s *Supervisor) handleStreamClose(ctx context.Context, req *proto.Message) 
 		s.stateMu.Unlock()
 		return nil, invalidError("stream %d is not open", payload.StreamID)
 	}
+	s.logDebugf("closing stream: session=%s stream=%d reason=%q", req.SessionID, payload.StreamID, payload.Reason)
 	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
 	result, err := inst.proc.StreamClose(reqCtx, payload.StreamID)
 	cancel()
@@ -315,6 +345,8 @@ func (s *Supervisor) handleStreamClose(ctx context.Context, req *proto.Message) 
 				delete(inst.streams, payload.StreamID)
 			}
 			s.stateMu.Unlock()
+			s.logDebugf("stream.close returned error: session=%s stream=%d code=%s",
+				req.SessionID, payload.StreamID, perr.Code)
 			return nil, perr
 		}
 		perr, notice := s.handlePluginHostFailureLocked(inst, "stream.close", err)
@@ -331,6 +363,7 @@ func (s *Supervisor) handleStreamClose(ctx context.Context, req *proto.Message) 
 	}
 	delete(inst.streams, result.StreamID)
 	s.stateMu.Unlock()
+	s.logInfof("stream closed: session=%s stream=%d reason=%q", req.SessionID, result.StreamID, payload.Reason)
 	return &proto.StreamCloseResult{
 		StreamID: result.StreamID,
 		State:    proto.StreamStopped,
@@ -456,9 +489,15 @@ func (s *Supervisor) shutdownInstances() {
 	}
 	s.stateMu.Unlock()
 	if inst != nil {
-		_ = s.shutdownPluginHostLocked(inst.proc)
+		s.logInfof("stopping active instance: id=%s session=%s", inst.id, inst.sessionID)
+		if err := s.shutdownPluginHostLocked(inst.proc); err != nil {
+			s.logWarnf("failed to stop pluginHost: instance=%s session=%s: %v", inst.id, inst.sessionID, err)
+		}
+		s.logDebugf("active instance stopped: id=%s", inst.id)
 	}
+	s.logDebugf("waiting for pluginHost watchers")
 	s.pluginHostWG.Wait()
+	s.logDebugf("pluginHost watchers stopped")
 }
 
 func (s *Supervisor) shutdownPluginHostLocked(proc *pluginhost.Process) error {
@@ -489,6 +528,7 @@ func (s *Supervisor) terminatePluginHostLocked(proc *pluginhost.Process, gracefu
 			_ = proc.Close()
 			return
 		}
+		s.logDebugf("graceful pluginHost shutdown failed, killing: %v", err)
 	}
 	_ = proc.Kill()
 	_ = proc.Close()
@@ -497,10 +537,13 @@ func (s *Supervisor) terminatePluginHostLocked(proc *pluginhost.Process, gracefu
 func (s *Supervisor) watchInstance(inst *managedInstance) {
 	<-inst.proc.Done()
 	procErr := inst.proc.Err()
-	_ = inst.proc.Close()
+	if err := inst.proc.Close(); err != nil {
+		s.logWarnf("failed to close pluginHost: instance=%s session=%s: %v", inst.id, inst.sessionID, err)
+	}
 	s.stateMu.Lock()
 	if inst.stopping || s.instance != inst {
 		s.stateMu.Unlock()
+		s.logDebugf("pluginHost stopped: instance=%s session=%s", inst.id, inst.sessionID)
 		return
 	}
 	s.instance = nil
@@ -514,6 +557,7 @@ func (s *Supervisor) watchInstance(inst *managedInstance) {
 	if procErr != nil {
 		message = fmt.Sprintf("pluginHost process exited: %v", procErr)
 	}
+	s.logWarnf("pluginHost exited unexpectedly: instance=%s session=%s: %s", inst.id, inst.sessionID, message)
 	s.sendLostNotice(&lostNotice{
 		conn:       conn,
 		sessionID:  inst.sessionID,
@@ -554,7 +598,13 @@ func (s *Supervisor) handlePluginHostFailureLocked(inst *managedInstance, action
 }
 
 func (s *Supervisor) sendLostNotice(notice *lostNotice) {
-	if notice == nil || notice.conn == nil || s.ctx.Err() != nil {
+	if notice == nil {
+		return
+	}
+	s.logWarnf("instance lost: id=%s session=%s code=%s streams=%v message=%s",
+		notice.instanceID, notice.sessionID, notice.code, notice.streams, notice.message)
+	if notice.conn == nil || s.ctx.Err() != nil {
+		s.logDebugf("skipping lost notice: instance=%s session=%s", notice.instanceID, notice.sessionID)
 		return
 	}
 	message := truncateMessage(notice.message, 4096)
@@ -568,8 +618,14 @@ func (s *Supervisor) sendLostNotice(notice *lostNotice) {
 			},
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, s.opts.PluginHostRequestTimeout)
-		_ = notice.conn.SendEvent(ctx, proto.TypeEventStreamState, notice.sessionID, event)
+		s.logDebugf("sending stream failure event: session=%s stream=%d", notice.sessionID, streamID)
+		err := notice.conn.SendEvent(ctx, proto.TypeEventStreamState, notice.sessionID, event)
 		cancel()
+		if err != nil {
+			s.logWarnf("failed to send stream failure event: session=%s stream=%d: %v", notice.sessionID, streamID, err)
+		} else {
+			s.logDebugf("stream failure event sent: session=%s stream=%d", notice.sessionID, streamID)
+		}
 	}
 	event := &proto.EventInstanceLost{
 		InstanceID: notice.instanceID,
@@ -577,8 +633,14 @@ func (s *Supervisor) sendLostNotice(notice *lostNotice) {
 		Message:    message,
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, s.opts.PluginHostRequestTimeout)
-	_ = notice.conn.SendEvent(ctx, proto.TypeEventInstanceLost, notice.sessionID, event)
+	s.logDebugf("sending instance lost event: session=%s instance=%s", notice.sessionID, notice.instanceID)
+	err := notice.conn.SendEvent(ctx, proto.TypeEventInstanceLost, notice.sessionID, event)
 	cancel()
+	if err != nil {
+		s.logWarnf("failed to send instance lost event: session=%s instance=%s: %v", notice.sessionID, notice.instanceID, err)
+	} else {
+		s.logDebugf("instance lost event sent: session=%s instance=%s", notice.sessionID, notice.instanceID)
+	}
 }
 
 func streamIDs(streams map[uint64]proto.StreamState) []uint64 {

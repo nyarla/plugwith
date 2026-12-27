@@ -127,6 +127,9 @@ type AgentConfig struct {
 	PluginPaths    []string
 	UDP            UDPConfig
 	Audio          AudioConfig
+	// Logging selects the agent log level and destination. Logging is
+	// configured with PLUGWITH_LOG_* and the -log-level / -log-file flags.
+	Logging logging.Config
 }
 
 // PluginHostConfig configures a plugin host process.
@@ -203,6 +206,7 @@ func DefaultAgentConfig() AgentConfig {
 		PluginHostPath: DefaultPluginHostPath,
 		UDP:            DefaultPluginHostUDPConfig(),
 		Audio:          DefaultAudioConfig(),
+		Logging:        logging.DefaultConfig(),
 	}
 }
 
@@ -309,6 +313,9 @@ func (e AgentConfig) Validate() error {
 	}
 	if err := e.Audio.Validate(); err != nil {
 		return err
+	}
+	if !e.Logging.Level.Valid() {
+		return fmt.Errorf("%w: log level %d is invalid", ErrInvalidConfig, int(e.Logging.Level))
 	}
 	return nil
 }
