@@ -4,8 +4,8 @@
 - 対応項目: SPEED-001（CI とローカルのベースライン計測・ボトルネックの記録）
 - 計測対象コミット: CI は `aff51a3`（`8fb0eee` からテストコード変更なし）、ローカルは `3591de0`（`aff51a3` からドキュメント・タスク文書のみ変更）
 - 使用データ:
-  - GitHub Actions `test.yml` job ログ: `tmp/logs_139786603472/Running go test/`（2026-12-25 04:18:03–04:19:51 UTC）
-  - GitHub Actions 計測 workflow artifact: `tmp/plugwith-speed-measurement-51723602106-1/`（run_id `51723602106`, run_attempt `1`）
+  - GitHub Actions `test.yml` job ログ取得のための一時ファイル（2026-12-25 04:18:03–04:19:51 UTC）
+  - GitHub Actions 計測 workflow artifact 取得のための一時ファイル（run_id `51723602106`, run_attempt `1`）
   - ローカル計測 JSON: `/tmp/speed001-local/normal.json`, `/tmp/speed001-local/race.json`（`-count=1`、全パッケージ実行）
 
 ## 目的
