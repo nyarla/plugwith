@@ -3,7 +3,7 @@
 - 日付: 2026-12-27
 - ブランチ: `documents-organization`
 - 対応項目: `docs/logs/` の作業ログを日付ごとの連番プレフィックスで整列し、文書内の参照パスを追従させる
-- スコープ: `docs/logs/`、`docs/current-tasks.md`、`docs/tasks/speed-up-tests.md`、本ログ
+- スコープ: `docs/logs/`、`docs/tasks/done/2026-12-27_001_current-tasks.md`、`docs/tasks/done/2026-12-27_002_speed-up-tests.md`、本ログ
 
 ## 目的
 
@@ -49,9 +49,9 @@
 ### 文書内の参照パス
 
 - `docs/logs/` 内の自己参照と関連ログへのパスを新しいファイル名へ更新した。
-- `docs/current-tasks.md` のログ参照パスを更新した。
-- `docs/tasks/speed-up-tests.md` の記録ログ参照パスを更新した。
-- `docs/current-tasks.md` の日付ワイルドカードの参照は新しいファイル名にも
+- `docs/tasks/done/2026-12-27_001_current-tasks.md` のログ参照パスを更新した。
+- `docs/tasks/done/2026-12-27_002_speed-up-tests.md` の記録ログ参照パスを更新した。
+- `docs/tasks/done/2026-12-27_001_current-tasks.md` の日付ワイルドカードの参照は新しいファイル名にも
   一致するためそのまま維持した。
 
 ## 検証
@@ -60,15 +60,15 @@
   日付ごとの `NNN` が `001` から欠番なく連続していることを確認した。
 - `docs/logs/` を参照する全追跡ファイルについて、参照先ファイルが存在することを確認した。
 - 変更前の完全なログファイル名が追跡ファイル内に残っていないことを確認した。
-  `docs/current-tasks.md` の日付ワイルドカードのみ、新ファイル名に一致する形で残している。
+  `docs/tasks/done/2026-12-27_001_current-tasks.md` の日付ワイルドカードのみ、新ファイル名に一致する形で残している。
 - ドキュメントのみの変更のため、Go のテストは実行していない。
 
 ## 変更ファイル
 
 - `docs/logs/` の全 82 ログファイル（リネームおよび参照パス更新）
 - `docs/logs/2026-12-27_005_log-prefix-sequence.md`（本ファイル）
-- `docs/current-tasks.md`
-- `docs/tasks/speed-up-tests.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`
+- `docs/tasks/done/2026-12-27_002_speed-up-tests.md`
 
 ## コミット
 

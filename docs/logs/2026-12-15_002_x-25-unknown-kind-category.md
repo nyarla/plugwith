@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-15
 - ブランチ: `remaining-tasks`
-- 対応項目: `docs/current-tasks.md` X-25
-- スコープ: `runtime/pluginhost`、`docs/current-tasks.md`
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` X-25
+- スコープ: `runtime/pluginhost`、`docs/tasks/done/2026-12-27_001_current-tasks.md`
 
 ## 目的
 
@@ -27,7 +27,7 @@
 
 ### ドキュメント
 
-- `docs/current-tasks.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`
   - X-25 を完了にし、チェックリストの該当箇所（横断、VST2 / VST3 / CLAP の
     各ラッパー）を `[x]` に更新した。
   - 解決済み課題の節に問題だった点・解決手法・検証・残スコープを追加し、
@@ -70,7 +70,7 @@
 
 - `runtime/pluginhost/pluginhost.go`
 - `runtime/pluginhost/category_test.go`
-- `docs/current-tasks.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`
 - `docs/logs/2026-12-15_002_x-25-unknown-kind-category.md`（本ファイル）
 
 ## コミット

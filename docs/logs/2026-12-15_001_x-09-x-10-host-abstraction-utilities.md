@@ -2,10 +2,10 @@
 
 - 日付: 2026-12-15
 - ブランチ: `remaining-tasks`
-- 対応項目: `docs/current-tasks.md` X-09 / X-10
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` X-09 / X-10
 - スコープ: `internal/*`、`runtime/jack`、`runtime/pluginhost`、
   `runtime/vst2plugin`、`runtime/vst3plugin`、`format`、`lib/vst2`、
-  `docs/current-tasks.md`
+  `docs/tasks/done/2026-12-27_001_current-tasks.md`
 
 ## 目的
 
@@ -192,7 +192,7 @@
 - `format/scan.go`
 - `format/vst2/host.go`, `format/vst2/scan.go`
 - `lib/vst2/ascii.go`, `lib/vst2/ascii_test.go`, `lib/vst2/plugin.go`
-- `docs/current-tasks.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`
 - `docs/logs/2026-12-15_001_x-09-x-10-host-abstraction-utilities.md`（本ファイル）
 
 ## コミット

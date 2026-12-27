@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-23
 - ブランチ: `network-poc-006`
-- 対応項目: `docs/tasks/network.md` NET-006 の構成整理
-- スコープ: `runtime/network-worker`、`cmd/plugwith-net-worker`、`network/worker`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-006 の構成整理
+- スコープ: `runtime/network-worker`、`cmd/plugwith-net-worker`、`network/worker`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -36,7 +36,7 @@ NET-006 で `network/worker` に置いていたワーカープロセスの
   - `docs/network/spec.md` の NET-006 節で、ワーカーアプリケーションを
     `runtime/network-worker`（パッケージ名 `networkworker`）、共有 IPC・
     プロセス管理を `network/worker` とする分担と `Main` の呼び出し形を記載した。
-  - `docs/tasks/network.md` の NET-006 状態に `runtime/network-worker` を追記した。
+  - `docs/tasks/done/2026-12-24_001_network.md` の NET-006 状態に `runtime/network-worker` を追記した。
 
 ## テスト
 
@@ -87,7 +87,7 @@ NET-006 で `network/worker` に置いていたワーカープロセスの
 - `network/worker/worker.go`（削除）
 - `network/worker/worker_test.go`（削除）
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-23_010_net-006-worker-runtime-move.md`（本ファイル）
 
 ## コミット

@@ -1280,4 +1280,4 @@
 - ビルド・CI:
   - `default.nix`, `flake.nix`, `.github/workflows/test.yml`, `.gitignore`, `go.mod`
 - ドキュメント:
-  - `README.md`, `docs/current-tasks.md`, `docs/logs/2026-12-04_*migration.md`, `docs/logs/2026-12-05_*`, `docs/logs/2026-12-09_*`, `docs/logs/2026-12-12_*`
+  - `README.md`, `docs/tasks/done/2026-12-27_001_current-tasks.md`, `docs/logs/2026-12-04_*migration.md`, `docs/logs/2026-12-05_*`, `docs/logs/2026-12-09_*`, `docs/logs/2026-12-12_*`

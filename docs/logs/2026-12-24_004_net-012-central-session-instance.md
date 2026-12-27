@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-24
 - ブランチ: `network-poc-012`
-- 対応項目: `docs/tasks/network.md` NET-012
-- スコープ: `network/central`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-012
+- スコープ: `network/central`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -107,7 +107,7 @@ NET-012 として、中央ノードがクライアントの `session.create` / `
     セッション・インスタンスの検証、状態遷移、実行ノードへの中継とタイムアウト
     後始末、イベント転送、切断時クリーンアップ、`Options` 追加項目を記載した。
   - NET-011 節と未確定事項の前置きに NET-012 確定済みを反映した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-012 完了に更新し、NET-012 に完了状態を追記した。
 
 ## テスト
@@ -173,7 +173,7 @@ NET-012 として、中央ノードがクライアントの `session.create` / `
 - `network/central/central_test.go`
 - `network/central/session_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-24_004_net-012-central-session-instance.md`（本ファイル）
 
 ## コミット

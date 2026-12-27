@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-05
 - ブランチ: `fix-safety-issues`
-- 対応項目: `docs/current-tasks.md` CL-06
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` CL-06
 - スコープ: `runtime/pluginhost` の内部 CLAP アダプタ、
   `format/clap` の GUI 公開 API、`lib/clap` のネイティブフィクスチャと
   回帰テスト
@@ -127,7 +127,7 @@ CLAP の `clap.gui` は一部のコールバックを `create()` 後だけ許可
 - `buildTracedCLAPFixture` を可変長の追加コンパイルフラグを受け取れるように
   した。既存呼び出しは変更なしで互換。
 
-### `docs/current-tasks.md`
+### `docs/tasks/done/2026-12-27_001_current-tasks.md`
 
 - CL-06 のチェックボックスと優先順位を完了にした。
 - 3.4 の完了済みに、状態機械・`closed` の分岐・保留要求の破棄・外側ホストへ
@@ -232,4 +232,4 @@ subagent Caster に 3 回の読み取り専用検証を委譲し、いずれも 
 - `format/clap/gui.go`
 - `format/clap/gui_test.go`
 - `lib/clap/testdata/gain.c`
-- `docs/current-tasks.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`

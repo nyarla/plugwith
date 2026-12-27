@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-05
 - ブランチ: `fix-safety-issues`
-- 対応項目: `docs/current-tasks.md` X-02
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` X-02
 - スコープ: `plugwith info` / `plugwith scan` の probe 子プロセス管理
 
 ## 目的
@@ -11,7 +11,7 @@
 標準出力・標準エラー・結果用 fd を握ったままになったりしても、
 `plugwith` 全体が待ち続けないようにする。
 
-`docs/current-tasks.md` の X-02 は次の 4 点を問題として挙げていた。
+`docs/tasks/done/2026-12-27_001_current-tasks.md` の X-02 は次の 4 点を問題として挙げていた。
 
 1. `exec.CommandContext` は直接の子プロセスしか kill しないため、孫プロセスが
    残り得る。
@@ -193,7 +193,7 @@ subagent Caster に 2 回の独立検証を実施させ、最終判定 **合格*
   有界）。
 - テストの許容時間を 5 秒へ短縮。
 - `-timeout 0` の無効を README と usage に明記。
-- `docs/current-tasks.md` の優先順位・完了済み・実装順序を更新。
+- `docs/tasks/done/2026-12-27_001_current-tasks.md` の優先順位・完了済み・実装順序を更新。
 
 2 回目:
 

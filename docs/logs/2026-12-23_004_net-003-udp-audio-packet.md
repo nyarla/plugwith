@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-23
 - ブランチ: `network-poc-003`
-- 対応項目: `docs/tasks/network.md` NET-003
-- スコープ: `network/audio`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-003
+- スコープ: `network/audio`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -91,7 +91,7 @@ NET-003 として、クライアントとワーカーが共有する UDP 音声�
     最大割り当てとバッファ再利用、MIDI media の予約扱いを記録した。
   - 未確定事項から UDP の固定パラメータ行を削除し、NET-003 確定済みの注記
     と `docs/network/0000-poc.md` との共通未確定事項 6 件への更新を行った。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-003 完了に更新し、NET-003 の状態を追記した。
 
 ## テスト
@@ -154,7 +154,7 @@ NET-003 として、クライアントとワーカーが共有する UDP 音声�
 - `network/audio/codec.go`
 - `network/audio/packet_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-23_004_net-003-udp-audio-packet.md`（本ファイル）
 
 ## コミット

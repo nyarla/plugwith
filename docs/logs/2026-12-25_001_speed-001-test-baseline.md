@@ -122,7 +122,7 @@ job は 04:18:03.036 UTC に runner を要求し、04:19:51.086 UTC に cleanup 
 | `CGO_LDFLAGS=-L/lib go test -json ./... -count=1` | 12.676 s | 46 packages / 2045 tests（2039 pass, 6 skip, 0 fail） |
 | `CGO_LDFLAGS=-L/lib go test -race -json ./... -count=1` | 13.911 s | 46 packages / 2045 tests（2039 pass, 6 skip, 0 fail） |
 
-`docs/tasks/speed-up-tests.md` の参考値（通常 12.571 秒、race 14.505 秒）と同程度で、再計測値として妥当。両コマンドとも non-JSON 行 0、`cached` パッケージ 0。
+`docs/tasks/done/2026-12-27_002_speed-up-tests.md` の参考値（通常 12.571 秒、race 14.505 秒）と同程度で、再計測値として妥当。両コマンドとも non-JSON 行 0、`cached` パッケージ 0。
 
 パッケージ elapsed 上位（通常／race）:
 

@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-05
 - ブランチ: `fix-safety-issues`
-- 対応項目: `docs/current-tasks.md` X-14
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` X-14
 - スコープ: `runtime/vst2plugin` / `runtime/vst3plugin` / `runtime/pluginhost` の
   state 復元経路
 
@@ -13,7 +13,7 @@ VST2 / VST3 ラッパーの state chunk は DAW のプロジェクトファイ�
 であり、旧実装はここに記録された `Config.Plugin` / `Config.PluginID` をそのまま
 使って内部プラグインを再ロードしていた。
 
-`docs/current-tasks.md` の X-14 は次の 2 点を問題として挙げていた。
+`docs/tasks/done/2026-12-27_001_current-tasks.md` の X-14 は次の 2 点を問題として挙げていた。
 
 1. `runtime/vst2plugin/plugin.go` の `setChunk` が `decodeWrapperState` の
    `Config.Plugin` / `PluginID` を `openHosted` に渡す。
@@ -125,7 +125,7 @@ state の選択と設定の照合を 1 か所に集約した。両ラッパー�
     state からは切り替えられないことを追記した。
   - 相対パスはプロセスの作業ディレクトリ基準で解決するため、CWD が変わると
     一致せず拒否される旨を但し書きとして追加した。
-- `docs/current-tasks.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`
   - X-14 のチェックボックス（2.1、2.2.4、2.2.5、2.3.4、2.3.5、2.4.4、2.4.5）を
     完了にした。X-15 / X-16 は未着手のため分離して `[ ]` のまま残した。
   - 1.4 の制約、1.6 の優先順位、3.3 の X-14 詳細、3.4 の完了済み、

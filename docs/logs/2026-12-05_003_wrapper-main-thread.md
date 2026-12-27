@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-05
 - ブランチ: `fix-safety-issues`
-- 対応項目: `docs/current-tasks.md` X-17
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` X-17
 - スコープ: `runtime/pluginhost` / `runtime/vst2plugin` /
   `runtime/vst3plugin` の内部 VST3 / CLAP ライフサイクルとスレッド契約
 - コミット:
@@ -97,7 +97,7 @@ CLAP の `clap.thread-check` は `pw_host_new` 時に記録した `pthread_self(
 
 ### ドキュメント
 
-- `docs/current-tasks.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`
   - X-17 のチェックボックス（2.1、2.3.4、2.3.5、2.4.4、2.4.5）を完了にした。
   - 1.2 のサポート表、1.4 のスレッドモデル、1.6 の優先順位、3.3 の X-17、
     3.4 の完了済み、3.5 の実装順序を現状に合わせた。
@@ -225,7 +225,7 @@ Caster は `/app` を変更せず、`/tmp` の複製で変異テストを行っ�
 - `runtime/pluginhost/mainthread_dispatch_test.go` を追加し、`Hosted` の全
   37 メソッドのディスパッチ先を検証した。
 - inner panic の回復と nil 実行器の inline 実行をテストした。
-- `docs/current-tasks.md` の表現を「オーディオ処理以外の全 `Hosted`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md` の表現を「オーディオ処理以外の全 `Hosted`
   呼び出し」に修正した。
 - README に `audioMaster` 相当コールバックのスレッドを追記した。
 

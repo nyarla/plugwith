@@ -22,7 +22,7 @@ cgo と C ソースを直接持たない状態を移行の境界とする。
 - `lib/clap` の公開 API に合わせた型変換とエラー処理
 - 上記を固定する単体・ネイティブフィクスチャ結合テスト
 - CLAP ヘッダの `lib/clap/include` への一本化
-- README / `docs/current-tasks.md` / `lib/clap` のドキュメント更新
+- README / `docs/tasks/done/2026-12-27_001_current-tasks.md` / `lib/clap` のドキュメント更新
 
 非スコープ:
 

@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-05
 - ブランチ: `fix-safety-issues`
-- 対応項目: `docs/current-tasks.md` V2-11
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` V2-11
 - スコープ: `runtime/vst3plugin` の Go bridge と C++ shim
 
 ## 目的

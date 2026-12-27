@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-23
 - ブランチ: `network-poc-005`
-- 対応項目: `docs/tasks/network.md` NET-005
-- スコープ: `internal/clapfixture`、`format/clap`・`lib/clap` のテストビルダー、`network/fixture`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-005
+- スコープ: `internal/clapfixture`、`format/clap`・`lib/clap` のテストビルダー、`network/fixture`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -94,7 +94,7 @@ NET-005 として、PoC の受け入れ条件で比較する CLAP `gain` フィ�
   - 未確定事項の前置きに NET-005 確定済みを追記し、CLAP `gain` フィクスチャの
     期待出力固定の行を削除した。`docs/network/0000-poc.md` と共通の未確定事項
     件数を 5 件から 4 件へ更新した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-005 完了に更新し、NET-005 に完了状態を追記した。
 
 ## テスト
@@ -173,7 +173,7 @@ NET-005 として、PoC の受け入れ条件で比較する CLAP `gain` フィ�
 - `network/fixture/fixture_test.go`
 - `network/fixture/testdata/gain_golden.json`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-23_008_net-005-gain-fixture-golden.md`（本ファイル）
 
 ## コミット

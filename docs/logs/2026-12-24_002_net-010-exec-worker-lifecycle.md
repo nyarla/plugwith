@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-24
 - ブランチ: `network-poc-010`
-- 対応項目: `docs/tasks/network.md` NET-010
-- スコープ: `network/exec`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-010
+- スコープ: `network/exec`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -126,7 +126,7 @@ NET-010 として、実行ノードのスーパーバイザが中央ノードか
   - 未確定事項の前置きに NET-010 確定済みを追記し、ハングしたワーカーの
     タイムアウト強制終了の未確定行を削除した。
   - 例外と失敗時の扱い表のハング時の行を NET-010 の実装内容へ更新した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-010 完了に更新し、NET-010 に完了状態を追記した。
   - NET-010 内容節と NET-017 内容節・タスク外・保留のハング時タイムアウト記述を
     決定内容（PoC に含め NET-010 で実装済み）へ更新した。
@@ -141,12 +141,12 @@ NET-010 として、実行ノードのスーパーバイザが中央ノードか
     stdin パイプ FD が `Process.Close` 未呼び出しのため GC まで残留する。
     `GOGC=off` でプラグイン読み込み失敗を 200 回反復した実測で FD が
     10 → 210 と単調増加した。
-  - 非ブロッカー: `docs/tasks/network.md` に旧未確定記述が残る、ワーカー応答の
+  - 非ブロッカー: `docs/tasks/done/2026-12-24_001_network.md` に旧未確定記述が残る、ワーカー応答の
     `StreamID` 未照合、`stream.close` の `udp_unreachable` 時の中間状態、
     追加テスト観点。
   - 対応: `shutdownWorkerLocked`・`terminateWorkerLocked` の成功経路と
     `watchInstance` で必ず `Process.Close` を実行するよう修正した。あわせて
-    `docs/tasks/network.md` の記述更新、`StreamID` 照合と `udp_unreachable` 時の
+    `docs/tasks/done/2026-12-24_001_network.md` の記述更新、`StreamID` 照合と `udp_unreachable` 時の
     管理マップ削除、テスト追加（`stream.close` 後の UDP 解放、構造化エラー後の
     継続、クラッシュ後の明示再作成）を実施した。
 - Caster 2 回目: 合格（PASS）。必須指摘なし。
@@ -160,7 +160,7 @@ NET-010 として、実行ノードのスーパーバイザが中央ノードか
     FD 最大 18・増加なし、同テスト全 3 サブテストを 200 回反復して最大 18、
     クラッシュテスト 30 回で最大 18、ライフサイクルテスト 10 回で最大 13。
     テスト終了後の `plugwith-net-worker` 残存プロセスなし。
-  - `docs/network/spec.md` と `docs/tasks/network.md` の NET-010 記述・状態の
+  - `docs/network/spec.md` と `docs/tasks/done/2026-12-24_001_network.md` の NET-010 記述・状態の
     整合を確認した。非ブロッカーとして異常系分岐の直接テストや仕様文面の
     軽微な明確化余地が挙げられたが、必須指摘はなかった。
 
@@ -194,7 +194,7 @@ NET-010 として、実行ノードのスーパーバイザが中央ノードか
 - `network/exec/supervisor_test.go`
 - `network/exec/supervisor_worker_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-24_002_net-010-exec-worker-lifecycle.md`（本ファイル）
 
 ## コミット

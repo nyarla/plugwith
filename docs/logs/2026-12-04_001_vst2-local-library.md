@@ -646,5 +646,5 @@ Go の const block で `A = upstream.A` の後に名前だけを書くと、
    `plugwith-vst2` を `lib/vst2` でロードする結合テストを追加する。
 8. 上流 `pipelined.dev/audio/vst2` の `dlerror` free と `Plugin.Close` の
    キー誤りを upstream へ報告できる形に整理する。
-9. `docs/current-tasks.md` の `V2-01`、`V2-02`、`V2-03`、`V2-04` の
+9. `docs/tasks/done/2026-12-27_001_current-tasks.md` の `V2-01`、`V2-02`、`V2-03`、`V2-04` の
    状態を、`lib/vst2` の実装状況に合わせて更新する。

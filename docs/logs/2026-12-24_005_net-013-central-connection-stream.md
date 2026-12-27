@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-24
 - ブランチ: `network-poc-013`
-- 対応項目: `docs/tasks/network.md` NET-013
-- スコープ: `network/central`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-013
+- スコープ: `network/central`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -98,7 +98,7 @@ UDP エンドポイント収集、受信側の `stream.open` → 送信側の `s
     `ConnectionIDPrefix`、ハンドラ委譲を記載した。
   - NET-012 節の組み込み処理対象に `connection.*` を追記し、未確定事項の
     前置きに NET-013 確定済みを反映した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-013 完了に更新し、NET-013 に完了状態を追記した。
 
 ## テスト
@@ -173,7 +173,7 @@ UDP エンドポイント収集、受信側の `stream.open` → 送信側の `s
 - `network/central/central_test.go`
 - `network/central/connection_test.go`（新規）
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-24_005_net-013-central-connection-stream.md`（本ファイル）
 
 ## コミット

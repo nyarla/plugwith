@@ -3,7 +3,7 @@
 - 対象仕様: `docs/network/0000-poc.md`、`docs/network/spec.md`
 - 対象環境: Linux ネイティブ環境（x86_64 など）
 - 最終更新: 2026-12-24
-- 対応項目: `docs/tasks/network.md` NET-018
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-018
 
 この文書は、Linux 上で 4 プロセス（デーモン、エージェント、
 プラグインホスト、コントロールクライアント）からなる PoC をビルド・実行し、loopback の自動テストと

@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-24
 - ブランチ: `network-poc-011`
-- 対応項目: `docs/tasks/network.md` NET-011
-- スコープ: `network/central`、`runtime/network-central`、`cmd/plugwith-net-central`、`network/transport`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-011
+- スコープ: `network/central`、`runtime/network-central`、`cmd/plugwith-net-central`、`network/transport`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -103,7 +103,7 @@ NET-011 として、中央ノードがクライアントと実行ノードの We
     死活監視と切断・再接続、ノード送信と `Handler` / `Events`、CLI 終了コード
     を記載した。
   - 未確定事項の前置きに NET-011 確定済みを追記した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-011 完了に更新し、NET-011 に完了状態を追記した。
 
 ## テスト
@@ -143,7 +143,7 @@ NET-011 として、中央ノードがクライアントと実行ノードの We
   - `go build -o /tmp/plugwith-net-central ./cmd/plugwith-net-central` 成功。
     `-h`/`--help`=0、設定・引数エラー=2、使用中ポートでの待ち受け=1、
     SIGINT/SIGTERM=0 を実バイナリで確認した。
-  - 仕様 `docs/network/spec.md` NET-011 節・`docs/tasks/network.md` の完了状態と
+  - 仕様 `docs/network/spec.md` NET-011 節・`docs/tasks/done/2026-12-24_001_network.md` の完了状態と
     実装・テストの整合を確認した。
   - 非ブロッカーの改善余地として、`stopping` 分岐の理論上の登録窓、切断直後の
     キュー済みイベントの nodeID、未起動 `Close()` の `Done()` 挙動、
@@ -185,7 +185,7 @@ NET-011 として、中央ノードがクライアントと実行ノードの We
 - `runtime/network-central/main_test.go`
 - `cmd/plugwith-net-central/main.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-24_003_net-011-central-websocket-server.md`（本ファイル）
 
 ## コミット

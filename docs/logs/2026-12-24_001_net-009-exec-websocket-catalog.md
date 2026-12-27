@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-24
 - ブランチ: `network-poc-009`
-- 対応項目: `docs/tasks/network.md` NET-009
-- スコープ: `network/exec`、`runtime/network-exec`、`cmd/plugwith-net-exec`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-009
+- スコープ: `network/exec`、`runtime/network-exec`、`cmd/plugwith-net-exec`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -113,7 +113,7 @@ NET-009 として、実行ノードのスーパーバイザが中央ノードへ
     追加禁止）、`hello` / `welcome`、ハートビート既定値とエラー、要求ハンドラ・
     イベント処理、接続断・終了処理、CLI 終了コードとシグナル処理を記載した。
   - 未確定事項の前置きに NET-009 確定済みを追記した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-009 完了に更新し、NET-009 に完了状態を追記した。
 
 ## テスト
@@ -151,7 +151,7 @@ NET-009 として、実行ノードのスーパーバイザが中央ノードへ
     `-race -count=1` が全パッケージ成功。
   - `plugwith-net-exec` のビルド、`-h` / `--help` 終了コード 0、設定・引数
     エラー終了コード 2、接続失敗終了コード 1 と stderr を確認した。
-  - `docs/network/spec.md` NET-009 節と `docs/tasks/network.md` の完了状態が
+  - `docs/network/spec.md` NET-009 節と `docs/tasks/done/2026-12-24_001_network.md` の完了状態が
     実装・テストと整合していることを確認した。
   - 実プロセスへの SIGINT / SIGTERM 送出によるプロセスレベル確認は、テスト用
     中央ノード CLI が未実装のため未実施。コンテキストキャンセルテストと
@@ -194,7 +194,7 @@ NET-009 として、実行ノードのスーパーバイザが中央ノードへ
 - `runtime/network-exec/main_test.go`
 - `cmd/plugwith-net-exec/main.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-24_001_net-009-exec-websocket-catalog.md`（本ファイル）
 
 ## コミット

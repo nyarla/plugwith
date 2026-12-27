@@ -2,10 +2,10 @@
 
 - 日付: 2026-12-12
 - ブランチ: `task-v2-13`
-- 対応項目: `docs/current-tasks.md` V2-13
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` V2-13
 - スコープ: `format/vst2`、`lib/vst2` のテストフィクスチャ、
   `runtime/pluginhost`、`runtime/vst2plugin`、`runtime/jack`、
-  `runtime/standalone`、`README.md`、`docs/current-tasks.md`
+  `runtime/standalone`、`README.md`、`docs/tasks/done/2026-12-27_001_current-tasks.md`
 
 ## 目的
 
@@ -19,7 +19,7 @@ V2-13 は、VST2 の `AEffect.InitialDelay` と `effGetTailSize` を
 - `format/vst2.Host` が `audioMasterGetInputLatency` /
   `audioMasterGetOutputLatency` に答えない。
 - 境界値（負値、0、1、`UINT32_MAX`、ヘッダ不可）の回帰テストが不足。
-- `docs/current-tasks.md` の V2-13 が一部対応のまま残っている。
+- `docs/tasks/done/2026-12-27_001_current-tasks.md` の V2-13 が一部対応のまま残っている。
 
 ## 実装
 
@@ -88,7 +88,7 @@ V2-13 は、VST2 の `AEffect.InitialDelay` と `effGetTailSize` を
 ### ドキュメント
 
 - `README.md` の VST2 `info` 出力例に `Latency:` / `Tail:` を追加した。
-- `docs/current-tasks.md` の V2-13 を全箇所 `[x]` にし、詳細節を
+- `docs/tasks/done/2026-12-27_001_current-tasks.md` の V2-13 を全箇所 `[x]` にし、詳細節を
   対応済みとして書き直した。負値・未知テール・`uint32` 超過・
   int32 / 32-bit clamp・ヘッダ不可時の tail を明記した。
 

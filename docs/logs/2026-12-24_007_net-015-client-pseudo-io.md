@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-24
 - ブランチ: `network-poc-015`
-- 対応項目: `docs/tasks/network.md` NET-015
-- スコープ: `network/client`、`runtime/network-client`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-015
+- スコープ: `network/client`、`runtime/network-client`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -76,7 +76,7 @@ NET-015 として、クライアントが自分の UDP ソケットで固定の�
     ソケット・疑似入出力の開始／終了、固定疑似入力、受信検証、疑似出力と取得 API、
     CLI の扱いを記載した。
   - 未確定事項の前置きに NET-015 確定済みを追記した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-015 完了に更新し、NET-015 に完了状態を追記した。
 
 ### テスト
@@ -143,7 +143,7 @@ NET-015 として、クライアントが自分の UDP ソケットで固定の�
 - `network/client/client_test.go`
 - `runtime/network-client/main_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-24_007_net-015-client-pseudo-io.md`（本ファイル）
 
 ## コミット

@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-12
 - ブランチ: `tasks-p0`
-- 対応項目: `docs/current-tasks.md` V3-05
-- スコープ: `runtime/vst3plugin`、`docs/current-tasks.md`
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` V3-05
+- スコープ: `runtime/vst3plugin`、`docs/tasks/done/2026-12-27_001_current-tasks.md`
 
 ## 目的
 
@@ -76,7 +76,7 @@ VST3 ホストには初期化・state 復元が成功したように見えるた
 
 ### ドキュメント
 
-- `docs/current-tasks.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`
   - V3-05 を解決済み節へ移し、`hostErr` / `templateState.err` の保持と
     `Initialize` / `SetState` の拒否条件を記録した。
   - 3.3.1 / 3.3.5 の V3-05 を `[x]` にした。

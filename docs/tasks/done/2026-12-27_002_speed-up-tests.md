@@ -248,7 +248,7 @@
     - [ ] `gofmt -l` で差分がないこと
   - [ ] 変更の影響が大きいパッケージ（`runtime/pluginhost`、`runtime/vst2plugin`、`runtime/vst3plugin`、`runtime/jack`、`network/loopback`）を `-race -count=3` で追加確認する。
   - [ ] `SPEED-001` と同じ条件で CI とローカルの時間を再計測し、改善前後を表にまとめる。
-  - [ ] 得られた知見と残課題を `docs/logs/` に記録し、必要なら `docs/current-tasks.md` の該当項目を更新する。
+  - [ ] 得られた知見と残課題を `docs/logs/` に記録し、必要なら `docs/tasks/done/2026-12-27_001_current-tasks.md` の該当項目を更新する。
 - [ ] **完了条件**:
   - [ ] 通常・short・race・race-short の全テスト、vet、gofmt 確認が通る。
   - [ ] 改善前後の実測値と、採用・不採用にした案の理由が記録されている。

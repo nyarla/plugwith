@@ -1,7 +1,7 @@
 # cgo export の panic recover とラッパーのエラー値化
 
 - 日付: 2026-12-05
-- 対応項目: `docs/current-tasks.md` X-21
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` X-21
 - スコープ: `plugwith-vst2` / `plugwith-vst3` の cgo export と `lib/vst2` の host callback
 
 ## 目的

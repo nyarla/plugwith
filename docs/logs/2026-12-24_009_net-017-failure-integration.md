@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-24
 - ブランチ: `network-poc-017`
-- 対応項目: `docs/tasks/network.md` NET-017
-- スコープ: `network/loopback/failure_test.go`、`network/exec/supervisor_worker_test.go`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-017
+- スコープ: `network/loopback/failure_test.go`、`network/exec/supervisor_worker_test.go`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -91,7 +91,7 @@ NET-017 として、PoC の最小限の異常系と終了処理を loopback 上�
     残留確認の方針と、PoC の自動テストでは UDP パケット損失・順序入れ替えを
     意図的に発生させない判断を記載した。
   - 未確定事項の前置きに NET-017 確定済みの範囲を追記した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-017 完了（NET-018 未着手）に更新し、NET-017 に
     完了状態を追記した。
 
@@ -149,7 +149,7 @@ NET-017 として、PoC の最小限の異常系と終了処理を loopback 上�
 - `network/loopback/failure_test.go`（新規）
 - `network/exec/supervisor_worker_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-24_009_net-017-failure-integration.md`（本ファイル）
 
 ## コミット

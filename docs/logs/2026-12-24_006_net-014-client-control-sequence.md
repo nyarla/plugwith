@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-24
 - ブランチ: `network-poc-014`
-- 対応項目: `docs/tasks/network.md` NET-014
-- スコープ: `network/client`、`runtime/network-client`、`cmd/plugwith-net-client`、`network/config`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-014
+- スコープ: `network/client`、`runtime/network-client`、`cmd/plugwith-net-client`、`network/config`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -126,7 +126,7 @@ UDP 音声送受信は NET-015 のスコープとして分離した。
     `network/client` / `runtime/network-client` / `cmd/plugwith-net-client` の
     接続・ハンドラ・操作メソッド・クリーンアップ・CLI 順序・終了コードを記載。
   - 未確定事項の前置きに NET-014 確定済みを追記。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-014 完了に更新し、NET-014 に完了状態を追記。
 
 ## テスト
@@ -189,7 +189,7 @@ UDP 音声送受信は NET-015 のスコープとして分離した。
 - `network/config/parse.go`
 - `network/config/config_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-24_006_net-014-client-control-sequence.md`（本ファイル）
 
 ## コミット

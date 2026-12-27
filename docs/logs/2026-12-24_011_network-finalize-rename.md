@@ -3,7 +3,7 @@
 - 日付: 2026-12-24
 - ブランチ: `finalize-network-poc`
 - 対応項目: network PoC 最終処理（コマンド名の決定・ドメイン用語改訂・内部実装の追従）
-- スコープ: `cmd/`、`runtime/`、`network/`、`docs/network/`、`docs/tasks/network.md`、`README.md`
+- スコープ: `cmd/`、`runtime/`、`network/`、`docs/network/`、`docs/tasks/done/2026-12-24_001_network.md`、`README.md`
 
 ## 目的
 
@@ -82,7 +82,7 @@ network PoC の最終処理として、実行ファイル名を確定し、ド�
 
 - `docs/network/0000-poc.md`、`docs/network/spec.md`、
   `docs/network/draft.md`、`docs/network/runbook.md`、
-  `docs/tasks/network.md`、`README.md` のコマンド名・設定名・フラグ名・
+  `docs/tasks/done/2026-12-24_001_network.md`、`README.md` のコマンド名・設定名・フラグ名・
   プロトコル例を更新した。
 - 日本語のドメイン用語を統一した。
   - 中央ノード → デーモン
@@ -143,7 +143,7 @@ network PoC の最終処理として、実行ファイル名を確定し、ド�
   `network/loopback/failure_test.go`
 - `docs/network/0000-poc.md`、`docs/network/spec.md`、
   `docs/network/draft.md`、`docs/network/runbook.md`
-- `docs/tasks/network.md`、`README.md`
+- `docs/tasks/done/2026-12-24_001_network.md`、`README.md`
 - `docs/logs/2026-12-24_011_network-finalize-rename.md`（本ファイル）
 
 ## コミット

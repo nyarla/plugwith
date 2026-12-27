@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-15
 - ブランチ: `remaining-tasks`
-- 対応項目: `docs/current-tasks.md` X-24 / T-01〜T-08（VST2 / VST3 の X-24 を含む）
-- スコープ: `runtime/*`、`gui/x11`、`lib/*`、`internal/*`、`.github/workflows/test.yml`、`docs/current-tasks.md`
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` X-24 / T-01〜T-08（VST2 / VST3 の X-24 を含む）
+- スコープ: `runtime/*`、`gui/x11`、`lib/*`、`internal/*`、`.github/workflows/test.yml`、`docs/tasks/done/2026-12-27_001_current-tasks.md`
 
 ## 目的
 
@@ -86,7 +86,7 @@
 
 ### ドキュメント
 
-- `docs/current-tasks.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`
   - X-24、VST2 / VST3 の X-24、T-02〜T-08 を `[x]` にした。
   - 解決済み課題に X-24 の実装・検証・残制約を追加した。
   - V2-10 の probe タイミングを実装に合わせて更新した。
@@ -136,7 +136,7 @@
 ## 変更ファイル
 
 - `.github/workflows/test.yml`
-- `docs/current-tasks.md`
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`
 - `docs/logs/2026-12-15_003_x-24-regression-tests.md`
 - `gui/x11/x11_test.go`
 - `internal/midi/midi_test.go`

@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-23
 - ブランチ: `network-poc-003`
-- 対応項目: `docs/tasks/network.md` NET-003 フォローアップ
-- スコープ: `network/audio`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-003 フォローアップ
+- スコープ: `network/audio`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -57,7 +57,7 @@ NET-003 で固定値として決めたサンプルレート、チャンネル数
   - `docs/network/spec.md` の「UDP 音声パケット仕様」をデフォルト
     パラメータと `Config` / `Codec` による差し替え可能な仕様へ更新し、
     API、派生サイズ、検証上限、エラー条件、最大サンプル割り当てを追記した。
-  - `docs/tasks/network.md` の NET-003 状態に `Config` で差し替え可能で
+  - `docs/tasks/done/2026-12-24_001_network.md` の NET-003 状態に `Config` で差し替え可能で
     デフォルトは PoC 値である旨を追記した。
 
 ## テスト
@@ -113,7 +113,7 @@ NET-003 で固定値として決めたサンプルレート、チャンネル数
 - `network/audio/codec.go`
 - `network/audio/packet_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-23_005_net-003-configurable-parameters.md`（本ファイル）
 
 ## コミット

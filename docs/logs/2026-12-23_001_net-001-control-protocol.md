@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-23
 - ブランチ: `network-poc-001`
-- 対応項目: `docs/tasks/network.md` NET-001
-- スコープ: `network/proto`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-001
+- スコープ: `network/proto`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -69,7 +69,7 @@ round-trip、入力検証、不正入力をプロセスを落とさずエラー�
     フィールドの扱い、固定エラーコードを「制御プレーン PoC メッセージ仕様」に追記した。
   - 未確定事項の節に、エンベロープ・メッセージ型・検証規則は NET-001 で
     確定済みであることを追記した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001 完了に更新し、NET-001 の状態を追記した。
 
 ## テスト
@@ -78,7 +78,7 @@ round-trip、入力検証、不正入力をプロセスを落とさずエラー�
   - 1 回目: 不合格。`StreamState` 定数 `StreamStarted` と `stream.start` の
     成功結果型 `StreamStarted` が同名で `network/proto` がコンパイル不能に
     なっていた。あわせて `docs/network/spec.md` の新節が `入出力` 表の途中に
-    挿入されて表が分断されていたこと、`docs/tasks/network.md` の完了日と
+    挿入されて表が分断されていたこと、`docs/tasks/done/2026-12-24_001_network.md` の完了日と
     作業ログの日付不一致、作業ログの検証結果未記載を指摘された。
   - 対応: ストリーム結果型を `StreamOpenResult` / `StreamStartResult` /
     `StreamCloseResult` に改名し、`Encode(nil)` と明示的な `null` の
@@ -126,7 +126,7 @@ round-trip、入力検証、不正入力をプロセスを落とさずエラー�
 - `network/proto/message.go`
 - `network/proto/proto_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-23_001_net-001-control-protocol.md`（本ファイル）
 
 ## コミット

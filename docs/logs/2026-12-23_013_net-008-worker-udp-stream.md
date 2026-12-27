@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-23
 - ブランチ: `network-poc-008`
-- 対応項目: `docs/tasks/network.md` NET-008
-- スコープ: `runtime/network-worker`、`network/worker`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-008
+- スコープ: `runtime/network-worker`、`network/worker`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -125,7 +125,7 @@ UDP ソケットと受信 goroutine が解放されることを確認する。
     返送、停止・終了時の解放、エラーコード、非ゴール（損失・順序補正なし）を
     記載した。
   - 未確定事項の前置きへ NET-008 確定済みを追記した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-008 完了まで更新し、NET-008 に完了状態を追記した。
 
 ## テスト
@@ -200,7 +200,7 @@ UDP ソケットと受信 goroutine が解放されることを確認する。
 - `runtime/network-worker/worker.go`
 - `runtime/network-worker/worker_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-23_013_net-008-worker-udp-stream.md`（本ファイル）
 
 ## コミット

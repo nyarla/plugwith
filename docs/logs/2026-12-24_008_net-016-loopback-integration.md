@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-24
 - ブランチ: `network-poc-016`
-- 対応項目: `docs/tasks/network.md` NET-016
-- スコープ: `network/loopback`、`network/central`、`network/client`、`network/config`、`runtime/network-client`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-016
+- スコープ: `network/loopback`、`network/central`、`network/client`、`network/config`、`runtime/network-client`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -82,7 +82,7 @@ NET-016 として、中央ノード・実行ノードのスーパーバイザ・
   - 「PoC loopback 結合テスト（NET-016 で確定）」を追加し、プロセスハーネス、
     検証項目、`-output` の CLI 仕様と JSON フィールドを記載した。
   - 未確定事項の前置きに NET-016 確定済みを追記した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-001〜NET-016 完了に更新し、NET-016 に完了状態を追記した。
 
 ## テスト
@@ -140,7 +140,7 @@ NET-016 として、中央ノード・実行ノードのスーパーバイザ・
 - `runtime/network-client/main.go`
 - `runtime/network-client/main_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-24_008_net-016-loopback-integration.md`（本ファイル）
 
 ## コミット

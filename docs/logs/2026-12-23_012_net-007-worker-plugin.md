@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-23
 - ブランチ: `network-poc-007`
-- 対応項目: `docs/tasks/network.md` NET-007
-- スコープ: `runtime/network-worker`、`network/worker`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-007
+- スコープ: `runtime/network-worker`、`network/worker`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -143,7 +143,7 @@ NET-007 として、ワーカープロセス上で CLAP `gain` フィクスチ�
   - 例外表のプラグインのロード失敗の記述を、ワーカーはエラーを返して制御を
     継続し、起動済みワーカーを終了するのは実行ノード（NET-010）である旨へ
     修正した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-007 完了まで更新し、NET-007 に完了状態を追記した。
 
 ## テスト
@@ -225,7 +225,7 @@ NET-007 として、ワーカープロセス上で CLAP `gain` フィクスチ�
 - `network/worker/process.go`
 - `network/worker/process_test.go`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-23_012_net-007-worker-plugin.md`（本ファイル）
 
 ## コミット

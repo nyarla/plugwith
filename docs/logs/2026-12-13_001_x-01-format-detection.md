@@ -2,9 +2,9 @@
 
 - 日付: 2026-12-13
 - ブランチ: `tasks-p1`
-- 対応項目: `docs/current-tasks.md` X-01
+- 対応項目: `docs/tasks/done/2026-12-27_001_current-tasks.md` X-01
 - スコープ: `format`、`format/vst3`、`runtime/standalone`、`runtime/jack`、
-  `runtime/pluginhost`、`README.md`、`docs/current-tasks.md`
+  `runtime/pluginhost`、`README.md`、`docs/tasks/done/2026-12-27_001_current-tasks.md`
 
 ## 目的
 
@@ -74,7 +74,7 @@ X-01 は、VST2 / VST3 / CLAP の形式判定が standalone / JACK / pluginhost 
 
 - `README.md`: JACK の形式判定説明、構成ツリー、`format` パッケージ節、
   JACK / pluginhost の `format.Detect` 利用を追記した。
-- `docs/current-tasks.md`:
+- `docs/tasks/done/2026-12-27_001_current-tasks.md`:
   - X-01 をチェックリストと推奨タスクで完了にした。
   - §4 に実装・検証・残スコープを追加し、§5.1 の未解決詳細から削除した。
   - X-10 / X-12 / T-02 から「形式判定が 3 箇所」「`detectFormat`」という

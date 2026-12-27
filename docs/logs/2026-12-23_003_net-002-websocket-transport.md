@@ -2,8 +2,8 @@
 
 - 日付: 2026-12-23
 - ブランチ: `network-poc-002`
-- 対応項目: `docs/tasks/network.md` NET-002
-- スコープ: `network/transport`、`go.mod` / `go.sum`、`default.nix`、`docs/network/spec.md`、`docs/tasks/network.md`
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-002
+- スコープ: `network/transport`、`go.mod` / `go.sum`、`default.nix`、`docs/network/spec.md`、`docs/tasks/done/2026-12-24_001_network.md`
 
 ## 目的
 
@@ -83,7 +83,7 @@ frame の送受信、要求 ID と応答の対応付け、タイムアウト、�
     （バックプレッシャーと head-of-line blocking）、エラー種別、クローズ
     ハンドシェイク、WriteTimeout 時の切断、replyTo 偽装の既知制約を記録した。
   - 未確定事項から WebSocket ライブラリの行を削除した。
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
   - ステータスを NET-002 完了に更新し、NET-002 の状態を追記した。
 
 ## テスト
@@ -165,7 +165,7 @@ frame の送受信、要求 ID と応答の対応付け、タイムアウト、�
 - `go.sum`
 - `default.nix`
 - `docs/network/spec.md`
-- `docs/tasks/network.md`
+- `docs/tasks/done/2026-12-24_001_network.md`
 - `docs/logs/2026-12-23_003_net-002-websocket-transport.md`（本ファイル）
 
 ## コミット
