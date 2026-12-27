@@ -407,23 +407,73 @@ func TestClientLoopChecksFatalErrorOnContextCancel(t *testing.T) {
 }
 
 func TestRunUsesEnvironmentLoggingConfig(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "env.log")
-	pluginPath := filepath.Join(t.TempDir(), "missing.vst3")
-	t.Setenv(logging.EnvLevel, "error")
-	t.Setenv(logging.EnvFile, logPath)
-	err := Run([]string{pluginPath})
-	if err == nil {
-		t.Fatal("Run accepted a missing plugin")
-	}
-	data, readErr := os.ReadFile(logPath)
-	if readErr != nil {
-		t.Fatalf("read log file: %v", readErr)
-	}
-	got := string(data)
-	if !strings.Contains(got, "[ERROR]") {
-		t.Errorf("environment log file = %q, want error entry", got)
-	}
-	if strings.Contains(got, "[DEBUG]") || strings.Contains(got, "[INFO]") || strings.Contains(got, "[WARN]") {
-		t.Errorf("error level environment log contains lower level entries: %q", got)
-	}
+	t.Run("command specific", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "env.log")
+		pluginPath := filepath.Join(t.TempDir(), "missing.vst3")
+		t.Setenv(logging.EnvLevel, "debug")
+		t.Setenv(logging.EnvFile, filepath.Join(t.TempDir(), "common.log"))
+		t.Setenv("PLUGWITH_JACK_CLIENT_LOG_LEVEL", "error")
+		t.Setenv("PLUGWITH_JACK_CLIENT_LOG_FILE", logPath)
+		err := Run([]string{pluginPath})
+		if err == nil {
+			t.Fatal("Run accepted a missing plugin")
+		}
+		data, readErr := os.ReadFile(logPath)
+		if readErr != nil {
+			t.Fatalf("read log file: %v", readErr)
+		}
+		got := string(data)
+		if !strings.Contains(got, "[ERROR]") {
+			t.Errorf("environment log file = %q, want error entry", got)
+		}
+		if strings.Contains(got, "[DEBUG]") || strings.Contains(got, "[INFO]") || strings.Contains(got, "[WARN]") {
+			t.Errorf("error level environment log contains lower level entries: %q", got)
+		}
+	})
+
+	t.Run("common fallback", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "env.log")
+		pluginPath := filepath.Join(t.TempDir(), "missing.vst3")
+		t.Setenv(logging.EnvLevel, "error")
+		t.Setenv(logging.EnvFile, logPath)
+		t.Setenv("PLUGWITH_JACK_CLIENT_LOG_LEVEL", "")
+		t.Setenv("PLUGWITH_JACK_CLIENT_LOG_FILE", "")
+		err := Run([]string{pluginPath})
+		if err == nil {
+			t.Fatal("Run accepted a missing plugin")
+		}
+		data, readErr := os.ReadFile(logPath)
+		if readErr != nil {
+			t.Fatalf("read log file: %v", readErr)
+		}
+		got := string(data)
+		if !strings.Contains(got, "[ERROR]") {
+			t.Errorf("environment log file = %q, want error entry", got)
+		}
+		if strings.Contains(got, "[DEBUG]") || strings.Contains(got, "[INFO]") || strings.Contains(got, "[WARN]") {
+			t.Errorf("error level environment log contains lower level entries: %q", got)
+		}
+	})
+
+	t.Run("command line overrides environment", func(t *testing.T) {
+		envPath := filepath.Join(t.TempDir(), "env.log")
+		cliPath := filepath.Join(t.TempDir(), "cli.log")
+		pluginPath := filepath.Join(t.TempDir(), "missing.vst3")
+		t.Setenv("PLUGWITH_JACK_CLIENT_LOG_LEVEL", "verbose")
+		t.Setenv("PLUGWITH_JACK_CLIENT_LOG_FILE", envPath)
+		err := Run([]string{"-log-level", "error", "-log-file", cliPath, pluginPath})
+		if err == nil {
+			t.Fatal("Run accepted a missing plugin")
+		}
+		if _, statErr := os.Stat(envPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("environment log file was created despite -log-file: %v", statErr)
+		}
+		data, readErr := os.ReadFile(cliPath)
+		if readErr != nil {
+			t.Fatalf("read CLI log file: %v", readErr)
+		}
+		if got := string(data); !strings.Contains(got, "[ERROR]") {
+			t.Errorf("CLI log file = %q, want error entry", got)
+		}
+	})
 }

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/proto"
 )
 
@@ -136,8 +135,8 @@ func TestRunCLILogsFatalErrorToFileFromEnvironment(t *testing.T) {
 		t.Fatalf("write plugin: %v", err)
 	}
 	logPath := filepath.Join(t.TempDir(), "error.log")
-	t.Setenv(logging.EnvLevel, "error")
-	t.Setenv(logging.EnvFile, logPath)
+	t.Setenv("PWNET_AGENT_LOG_LEVEL", "error")
+	t.Setenv("PWNET_AGENT_LOG_FILE", logPath)
 
 	var stderr bytes.Buffer
 	if code := runCLI(context.Background(), []string{

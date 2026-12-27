@@ -4,9 +4,10 @@
 // A Logger writes timestamped lines to standard output by default. Messages
 // are filtered by one of four levels: debug, info, warn, and error. A file
 // destination can be selected programmatically with Config.File, from the
-// PLUGWITH_LOG_FILE environment variable, or with the -log-file flag. The
-// matching level controls are Config.Level, PLUGWITH_LOG_LEVEL, and
-// -log-level.
+// <prefix>_LOG_FILE environment variable, or with the -log-file flag. The
+// matching level controls are Config.Level, <prefix>_LOG_LEVEL, and
+// -log-level. Commands resolve command-specific prefixes before their group
+// fallback; PLUGWITH_LOG_LEVEL / PLUGWITH_LOG_FILE remain the common fallback.
 //
 // This package only provides the shared foundation. Individual commands and
 // runtimes are expected to adopt it separately.
@@ -25,8 +26,11 @@ import (
 // Environment variables and command-line flags understood by the logging
 // configuration helpers.
 const (
-	EnvLevel  = "PLUGWITH_LOG_LEVEL"
-	EnvFile   = "PLUGWITH_LOG_FILE"
+	// EnvPrefix is the common fallback prefix shared by all commands.
+	EnvPrefix = "PLUGWITH"
+	// EnvLevel and EnvFile are the common fallback environment variables.
+	EnvLevel  = EnvPrefix + "_LOG_LEVEL"
+	EnvFile   = EnvPrefix + "_LOG_FILE"
 	FlagLevel = "log-level"
 	FlagFile  = "log-file"
 )

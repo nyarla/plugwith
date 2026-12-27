@@ -115,7 +115,8 @@ type DaemonConfig struct {
 	ListenAddr string
 	Audio      AudioConfig
 	// Logging selects the daemon log level and destination. Logging is
-	// configured with PLUGWITH_LOG_* and the -log-level / -log-file flags.
+	// configured with PWNET_DAEMON_LOG_* (falling back to PWNET_LOG_* and
+	// PLUGWITH_LOG_*) and the -log-level / -log-file flags.
 	Logging logging.Config
 }
 
@@ -128,7 +129,8 @@ type AgentConfig struct {
 	UDP            UDPConfig
 	Audio          AudioConfig
 	// Logging selects the agent log level and destination. Logging is
-	// configured with PLUGWITH_LOG_* and the -log-level / -log-file flags.
+	// configured with PWNET_AGENT_LOG_* (falling back to PWNET_LOG_* and
+	// PLUGWITH_LOG_*) and the -log-level / -log-file flags.
 	Logging logging.Config
 }
 
@@ -139,7 +141,8 @@ type PluginHostConfig struct {
 	Audio         AudioConfig
 	MaxFrameBytes int
 	// Logging selects the plugin host log level and destination. Logging is
-	// configured with PLUGWITH_LOG_* and the -log-level / -log-file flags.
+	// configured with PWNET_PLUGIN_HOST_LOG_* (falling back to PWNET_LOG_* and
+	// PLUGWITH_LOG_*) and the -log-level / -log-file flags.
 	Logging logging.Config
 }
 

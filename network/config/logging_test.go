@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/nyarla/plugwith/logging"
@@ -160,5 +161,110 @@ func TestParsePluginHostRejectsInvalidEnvironmentLogLevel(t *testing.T) {
 	t.Setenv(logging.EnvLevel, "verbose")
 	if _, err := ParsePluginHost([]string{"-plugin", "/plugins/gain.clap"}, io.Discard); err == nil {
 		t.Fatal("ParsePluginHost accepted an invalid environment log level")
+	}
+}
+
+func TestParsePwnetLoggingEnvironmentPrecedence(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		parse  func([]string) (logging.Config, error)
+		args   []string
+	}{
+		{
+			name:   "daemon",
+			prefix: "PWNET_DAEMON",
+			parse: func(args []string) (logging.Config, error) {
+				cfg, err := ParseDaemon(args, io.Discard)
+				return cfg.Logging, err
+			},
+		},
+		{
+			name:   "agent",
+			prefix: "PWNET_AGENT",
+			parse: func(args []string) (logging.Config, error) {
+				cfg, err := ParseAgent(append([]string{"-plugin", "/plugins/gain.clap"}, args...), io.Discard)
+				return cfg.Logging, err
+			},
+		},
+		{
+			name:   "plugin host",
+			prefix: "PWNET_PLUGIN_HOST",
+			parse: func(args []string) (logging.Config, error) {
+				cfg, err := ParsePluginHost(append([]string{"-plugin", "/plugins/gain.clap"}, args...), io.Discard)
+				return cfg.Logging, err
+			},
+		},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			specificLevel := logging.EnvLevelName(test.prefix)
+			specificFile := logging.EnvFileName(test.prefix)
+			t.Run("command specific wins", func(t *testing.T) {
+				t.Setenv("PWNET_LOG_LEVEL", "warn")
+				t.Setenv("PWNET_LOG_FILE", "group.log")
+				t.Setenv(logging.EnvLevel, "error")
+				t.Setenv(logging.EnvFile, "common.log")
+				t.Setenv(specificLevel, " debug ")
+				t.Setenv(specificFile, " command.log ")
+				cfg, err := test.parse(test.args)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				if cfg.Level != logging.LevelDebug || cfg.File != "command.log" {
+					t.Fatalf("Logging = %+v, want debug/command.log", cfg)
+				}
+			})
+			t.Run("group fallback", func(t *testing.T) {
+				t.Setenv(logging.EnvLevel, "error")
+				t.Setenv(logging.EnvFile, "common.log")
+				t.Setenv("PWNET_LOG_LEVEL", "warn")
+				t.Setenv("PWNET_LOG_FILE", "group.log")
+				cfg, err := test.parse(test.args)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				if cfg.Level != logging.LevelWarn || cfg.File != "group.log" {
+					t.Fatalf("Logging = %+v, want warn/group.log", cfg)
+				}
+			})
+			t.Run("common fallback", func(t *testing.T) {
+				t.Setenv(logging.EnvLevel, "error")
+				t.Setenv(logging.EnvFile, "common.log")
+				cfg, err := test.parse(test.args)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				if cfg.Level != logging.LevelError || cfg.File != "common.log" {
+					t.Fatalf("Logging = %+v, want error/common.log", cfg)
+				}
+			})
+			t.Run("flags override invalid environment", func(t *testing.T) {
+				t.Setenv(specificLevel, "verbose")
+				t.Setenv(specificFile, "env.log")
+				cfg, err := test.parse(append(test.args, "-log-level", "debug", "-log-file", "cli.log"))
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				if cfg.Level != logging.LevelDebug || cfg.File != "cli.log" {
+					t.Fatalf("Logging = %+v, want debug/cli.log", cfg)
+				}
+			})
+			t.Run("invalid environment without flag is rejected", func(t *testing.T) {
+				t.Setenv(specificLevel, "verbose")
+				if _, err := test.parse(test.args); err == nil {
+					t.Fatal("parse accepted invalid command-specific log level")
+				} else if !strings.Contains(err.Error(), specificLevel) {
+					t.Fatalf("error = %v, want variable %s", err, specificLevel)
+				}
+			})
+			t.Run("invalid group fallback without flag is rejected", func(t *testing.T) {
+				t.Setenv("PWNET_LOG_LEVEL", "verbose")
+				if _, err := test.parse(test.args); err == nil {
+					t.Fatal("parse accepted invalid group log level")
+				}
+			})
+		})
 	}
 }

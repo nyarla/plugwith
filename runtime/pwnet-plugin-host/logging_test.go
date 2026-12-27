@@ -358,8 +358,8 @@ func TestRunCLILogFileAndInvalidLoggingOptions(t *testing.T) {
 
 func TestRunCLILogsFatalErrorFromEnvironment(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "error.log")
-	t.Setenv(logging.EnvLevel, "error")
-	t.Setenv(logging.EnvFile, logPath)
+	t.Setenv("PWNET_PLUGIN_HOST_LOG_LEVEL", "error")
+	t.Setenv("PWNET_PLUGIN_HOST_LOG_FILE", logPath)
 	cfg := testPluginHostConfig(t)
 	var stdout, stderr bytes.Buffer
 	code := runCLI([]string{"-plugin", cfg.PluginPath}, strings.NewReader(`{"v":1`), &stdout, &stderr)

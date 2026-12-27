@@ -74,11 +74,15 @@ the audio-ports extension get no audio ports.
 MIDI output ports are created only for plugins that can send events to their
 host. Connect the ports with a JACK patchbay or with jack_connect(1).
 
-The log level and destination can also be set with PLUGWITH_LOG_LEVEL and
-PLUGWITH_LOG_FILE. Log levels are debug (detailed plugin calls and stream
-state), info (routing and lifecycle events), warn (recoverable problems), and
-error (failures that stop the JACK client).
+The log level and destination can also be set with
+PLUGWITH_JACK_CLIENT_LOG_LEVEL and PLUGWITH_JACK_CLIENT_LOG_FILE, falling back
+to PLUGWITH_LOG_LEVEL and PLUGWITH_LOG_FILE. Command-line options take
+precedence over environment variables. Log levels are debug (detailed plugin
+calls and stream state), info (routing and lifecycle events), warn (recoverable
+problems), and error (failures that stop the JACK client).
 `
+
+const logEnvPrefix = "PLUGWITH_JACK_CLIENT"
 
 type config struct {
 	name          string
@@ -122,10 +126,7 @@ func Main(args []string) int {
 // Run executes the JACK client CLI.
 func Run(args []string) error {
 	var cfg config
-	logConfig, err := logging.ConfigFromEnv(nil)
-	if err != nil {
-		return err
-	}
+	logConfig, envErr := logging.ConfigFromEnvFor(nil, logEnvPrefix, logging.EnvPrefix)
 	fs := flag.NewFlagSet("plugwith-jack-client", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(fs.Output(), usageText) }
 	fs.StringVar(&cfg.name, "name", "", "JACK client name")
@@ -148,6 +149,9 @@ func Run(args []string) error {
 	if cfg.version {
 		fmt.Println(Version)
 		return nil
+	}
+	if envErr != nil && !logging.FlagProvided(fs, logging.FlagLevel) && !cfg.debug {
+		return envErr
 	}
 	if cfg.debug {
 		logConfig.Level = logging.LevelDebug

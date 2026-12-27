@@ -213,8 +213,10 @@ Tail: 321 samples
 | `-debug` | debug ログを有効にする（`-log-level debug` の別名） |
 | `-version` | バージョンを表示する |
 
-ログの出力先とレベルは環境変数 `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE`
-でも指定でき、コマンドライン引数が優先されます。`logging` パッケージの
+ログの出力先とレベルは環境変数 `PLUGWITH_JACK_CLIENT_LOG_LEVEL` /
+`PLUGWITH_JACK_CLIENT_LOG_FILE` でも指定でき、未指定の項目は共通の
+`PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` にフォールバックします。
+コマンドライン引数が環境変数より優先されます。`logging` パッケージの
 出力形式は `2026-12-25T10:20:30.123Z [INFO] message` です。レベルは次の
 粒度で使い分けます。
 
@@ -653,9 +655,12 @@ Linux ネイティブ環境でデーモン（`pwnet-daemon`）・エージェン
 IPC 共有グループ、JACK ブリッジなどは対象外です。
 
 `pwnet-daemon`・`pwnet-agent`・`pwnet-plugin-host` は共通の `logging`
-パッケージを使い、`-log-level` / `-log-file` と `PLUGWITH_LOG_LEVEL` /
-`PLUGWITH_LOG_FILE` でログを制御します（既定は `info`、コマンドライン引数が
-環境変数より優先）。`pwnet-daemon` と `pwnet-agent` の既定出力先は標準出力、
+パッケージを使い、`-log-level` / `-log-file` とコマンド別の
+`PWNET_DAEMON_LOG_*` / `PWNET_AGENT_LOG_*` / `PWNET_PLUGIN_HOST_LOG_*` でログを
+制御します（既定は `info`、コマンドライン引数が環境変数より優先）。コマンド別の
+環境変数が未指定の項目はグループ共通の `PWNET_LOG_LEVEL` / `PWNET_LOG_FILE`、
+さらに共通の `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` の順にフォールバック
+します。`pwnet-daemon` と `pwnet-agent` の既定出力先は標準出力、
 `pwnet-plugin-host` は標準出力をローカル IPC に使うため既定出力先を標準エラー
 出力にします（`-log-file` 指定時はファイルへ追記）。`pwnet-daemon` では
 `debug` はリクエスト受信・ハートビート・イベント転送などの詳細な動作ログ、
@@ -785,9 +790,11 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   （RFC3339 ミリ秒のタイムスタンプ、大文字のレベル、改行）で出力する。
   既定の出力先は標準出力。`Config.File` を指定するとファイルへ追記する。
   `Config.Output` は `File` 未指定時の出力先を差し替える（テスト・埋め込み用）。
-- `ConfigFromEnv` / `RegisterFlags` — `PLUGWITH_LOG_LEVEL` /
-  `PLUGWITH_LOG_FILE` と `-log-level` / `-log-file` から設定を読み取る。
-  環境変数を既定値にして、コマンドライン引数で上書きできる。
+- `ConfigFromEnv` / `ConfigFromEnvFor` — `PLUGWITH_LOG_LEVEL` /
+  `PLUGWITH_LOG_FILE`、または指定した接頭辞（例: `PWNET_AGENT`）の
+  `<prefix>_LOG_LEVEL` / `<prefix>_LOG_FILE` を優先順に解決する。
+  `RegisterFlags` は `-log-level` / `-log-file` を登録し、環境変数を既定値に
+  してコマンドライン引数で上書きできる。
 - `plugwith-jack-client`、`plugwith-vst2`、`plugwith-vst3`、`pwnet-daemon`、
   `pwnet-agent`、`pwnet-plugin-host` はこのパッケージを使ってログを出力する。
   VST2 / VST3 ラッパーはコマンドライン引数を持たないため環境変数で設定する。

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/daemon"
 	"github.com/nyarla/plugwith/network/proto"
 )
@@ -112,8 +111,8 @@ func TestRunCLILogsFatalErrorToFileFromEnvironment(t *testing.T) {
 	}
 	defer ln.Close()
 	logPath := filepath.Join(t.TempDir(), "error.log")
-	t.Setenv(logging.EnvLevel, "error")
-	t.Setenv(logging.EnvFile, logPath)
+	t.Setenv("PWNET_DAEMON_LOG_LEVEL", "error")
+	t.Setenv("PWNET_DAEMON_LOG_FILE", logPath)
 
 	var stderr bytes.Buffer
 	if code := runCLI(context.Background(), []string{"-listen", ln.Addr().String()}, &stderr); code != 1 {

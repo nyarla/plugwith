@@ -148,6 +148,158 @@ func TestConfigFromEnvInvalidLevel(t *testing.T) {
 	}
 }
 
+func TestEnvNames(t *testing.T) {
+	t.Parallel()
+	if EnvPrefix != "PLUGWITH" || EnvLevel != "PLUGWITH_LOG_LEVEL" || EnvFile != "PLUGWITH_LOG_FILE" {
+		t.Fatalf("common env names = %q/%q/%q", EnvPrefix, EnvLevel, EnvFile)
+	}
+	if got := EnvLevelName("PWNET_AGENT"); got != "PWNET_AGENT_LOG_LEVEL" {
+		t.Fatalf("EnvLevelName = %q", got)
+	}
+	if got := EnvFileName("PWNET_AGENT"); got != "PWNET_AGENT_LOG_FILE" {
+		t.Fatalf("EnvFileName = %q", got)
+	}
+}
+
+func TestConfigFromEnvForPrecedence(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		env       map[string]string
+		prefixes  []string
+		level     Level
+		file      string
+		wantError string
+	}{
+		{
+			name:     "defaults",
+			prefixes: []string{"PWNET_AGENT", "PWNET", "PLUGWITH"},
+			level:    LevelInfo,
+		},
+		{
+			name: "command specific wins",
+			env: map[string]string{
+				"PWNET_AGENT_LOG_LEVEL": " debug ",
+				"PWNET_AGENT_LOG_FILE":  " /tmp/agent.log ",
+				"PWNET_LOG_LEVEL":       "warn",
+				"PWNET_LOG_FILE":        "/tmp/group.log",
+				"PLUGWITH_LOG_LEVEL":    "error",
+				"PLUGWITH_LOG_FILE":     "/tmp/common.log",
+			},
+			prefixes: []string{"PWNET_AGENT", "PWNET", "PLUGWITH"},
+			level:    LevelDebug,
+			file:     "/tmp/agent.log",
+		},
+		{
+			name: "group fallback",
+			env: map[string]string{
+				"PWNET_LOG_LEVEL":    "warn",
+				"PWNET_LOG_FILE":     "/tmp/group.log",
+				"PLUGWITH_LOG_LEVEL": "error",
+				"PLUGWITH_LOG_FILE":  "/tmp/common.log",
+			},
+			prefixes: []string{"PWNET_AGENT", "PWNET", "PLUGWITH"},
+			level:    LevelWarn,
+			file:     "/tmp/group.log",
+		},
+		{
+			name: "common fallback",
+			env: map[string]string{
+				"PLUGWITH_LOG_LEVEL": "error",
+				"PLUGWITH_LOG_FILE":  "/tmp/common.log",
+			},
+			prefixes: []string{"PWNET_AGENT", "PWNET", "PLUGWITH"},
+			level:    LevelError,
+			file:     "/tmp/common.log",
+		},
+		{
+			name: "level and file resolve independently",
+			env: map[string]string{
+				"PWNET_AGENT_LOG_LEVEL": "debug",
+				"PWNET_LOG_FILE":        "/tmp/group.log",
+			},
+			prefixes: []string{"PWNET_AGENT", "PWNET", "PLUGWITH"},
+			level:    LevelDebug,
+			file:     "/tmp/group.log",
+		},
+		{
+			name: "empty primary falls back",
+			env: map[string]string{
+				"PWNET_AGENT_LOG_LEVEL": "  ",
+				"PWNET_LOG_LEVEL":       "warn",
+				"PWNET_AGENT_LOG_FILE":  "",
+				"PWNET_LOG_FILE":        "/tmp/group.log",
+			},
+			prefixes: []string{"PWNET_AGENT", "PWNET", "PLUGWITH"},
+			level:    LevelWarn,
+			file:     "/tmp/group.log",
+		},
+		{
+			name: "invalid primary still resolves file",
+			env: map[string]string{
+				"PWNET_AGENT_LOG_LEVEL": "verbose",
+				"PWNET_AGENT_LOG_FILE":  "/tmp/agent.log",
+			},
+			prefixes:  []string{"PWNET_AGENT", "PWNET", "PLUGWITH"},
+			level:     LevelInfo,
+			file:      "/tmp/agent.log",
+			wantError: "PWNET_AGENT_LOG_LEVEL",
+		},
+		{
+			name: "valid primary ignores invalid fallback",
+			env: map[string]string{
+				"PWNET_AGENT_LOG_LEVEL": "debug",
+				"PWNET_LOG_LEVEL":       "verbose",
+			},
+			prefixes: []string{"PWNET_AGENT", "PWNET", "PLUGWITH"},
+			level:    LevelDebug,
+		},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := ConfigFromEnvFor(func(key string) string { return test.env[key] }, test.prefixes...)
+			if test.wantError != "" {
+				if err == nil {
+					t.Fatal("ConfigFromEnvFor accepted an invalid level")
+				}
+				if !strings.Contains(err.Error(), test.wantError) || !strings.Contains(err.Error(), "verbose") {
+					t.Fatalf("error = %q, want variable and value", err)
+				}
+			} else if err != nil {
+				t.Fatalf("ConfigFromEnvFor: %v", err)
+			}
+			if cfg.Level != test.level || cfg.File != test.file {
+				t.Fatalf("config = %+v, want level %v file %q", cfg, test.level, test.file)
+			}
+		})
+	}
+}
+
+func TestFlagProvided(t *testing.T) {
+	t.Parallel()
+	cfg := DefaultConfig()
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	RegisterFlags(fs, &cfg)
+	if FlagProvided(fs, FlagLevel) {
+		t.Fatal("FlagProvided before Parse = true")
+	}
+	if err := fs.Parse([]string{"-log-file", "/tmp/test.log"}); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if FlagProvided(fs, FlagLevel) {
+		t.Fatal("FlagProvided(log-level) = true when only log-file was set")
+	}
+	if !FlagProvided(fs, FlagFile) {
+		t.Fatal("FlagProvided(log-file) = false after setting it")
+	}
+	if FlagProvided(nil, FlagLevel) {
+		t.Fatal("FlagProvided(nil) = true")
+	}
+}
+
 func TestConfigFromEnvNilLookup(t *testing.T) {
 	t.Setenv(EnvLevel, "warn")
 	t.Setenv(EnvFile, "/tmp/from-env.log")
