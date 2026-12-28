@@ -822,3 +822,49 @@ func TestCtlControlFlagsAndValidation(t *testing.T) {
 		t.Fatalf("ParseCtl(negative duration) = %v, want ErrInvalidConfig", err)
 	}
 }
+
+func TestPluginHostPluginSelectionConfig(t *testing.T) {
+	cfg, err := ParsePluginHost([]string{
+		"-plugin", "/plugins/gain.clap",
+		"-plugin-format", "clap",
+		"-plugin-id", "jp.nyarla.plugwith.gain",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParsePluginHost(plugin selection): %v", err)
+	}
+	if cfg.PluginPath != "/plugins/gain.clap" || cfg.PluginFormat != "clap" ||
+		cfg.PluginID != "jp.nyarla.plugwith.gain" {
+		t.Fatalf("ParsePluginHost(plugin selection) = %+v", cfg)
+	}
+
+	base := func() PluginHostConfig {
+		cfg := DefaultPluginHostConfig()
+		cfg.PluginPath = "/plugins/gain.clap"
+		return cfg
+	}
+	tests := []struct {
+		name   string
+		mutate func(*PluginHostConfig)
+		want   error
+	}{
+		{name: "bad format", mutate: func(c *PluginHostConfig) { c.PluginFormat = "au" }, want: ErrInvalidConfig},
+		{name: "vst2 with id", mutate: func(c *PluginHostConfig) {
+			c.PluginFormat = "vst2"
+			c.PluginID = "x"
+		}, want: ErrInvalidConfig},
+		{name: "blank id", mutate: func(c *PluginHostConfig) { c.PluginID = "  " }, want: ErrMissingField},
+		{name: "newline id", mutate: func(c *PluginHostConfig) { c.PluginID = "a\nb" }, want: ErrInvalidConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := base()
+			tt.mutate(&cfg)
+			if err := cfg.Validate(); !errors.Is(err, tt.want) {
+				t.Fatalf("Validate() = %v, want %v", err, tt.want)
+			}
+		})
+	}
+	if _, err := ParsePluginHost([]string{"-plugin", "/a", "-plugin-format", "au"}, io.Discard); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("ParsePluginHost bad format = %v, want ErrInvalidConfig", err)
+	}
+}

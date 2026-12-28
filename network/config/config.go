@@ -136,7 +136,14 @@ type AgentConfig struct {
 
 // PluginHostConfig configures a plugin host process.
 type PluginHostConfig struct {
-	PluginPath    string
+	PluginPath string
+	// PluginFormat optionally specifies the default plugin format (vst2, vst3,
+	// or clap) used when instance.create omits a plugin selection. Empty lets
+	// the loader detect the format from PluginPath.
+	PluginFormat string
+	// PluginID optionally specifies the default VST3/CLAP plugin ID used when
+	// instance.create omits a plugin selection. It must be empty for vst2.
+	PluginID      string
 	UDP           UDPConfig
 	Audio         AudioConfig
 	MaxFrameBytes int
@@ -331,6 +338,21 @@ func (e AgentConfig) Validate() error {
 func (w PluginHostConfig) Validate() error {
 	if err := validateRequiredPath("plugin", w.PluginPath); err != nil {
 		return err
+	}
+	if w.PluginFormat != "" {
+		switch w.PluginFormat {
+		case "vst2", "vst3", "clap":
+		default:
+			return fmt.Errorf("%w: plugin-format %q must be vst2, vst3, or clap", ErrInvalidConfig, w.PluginFormat)
+		}
+	}
+	if w.PluginFormat == "vst2" && w.PluginID != "" {
+		return fmt.Errorf("%w: plugin-id is not allowed for vst2", ErrInvalidConfig)
+	}
+	if w.PluginID != "" {
+		if err := validateRequiredID("plugin-id", w.PluginID); err != nil {
+			return err
+		}
 	}
 	if w.MaxFrameBytes < 0 {
 		return fmt.Errorf("%w: max-frame-bytes must not be negative", ErrInvalidConfig)

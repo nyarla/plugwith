@@ -13,10 +13,14 @@ package pluginhost
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 
+	"github.com/nyarla/plugwith/network/audio"
 	"github.com/nyarla/plugwith/network/proto"
 )
 
@@ -38,39 +42,61 @@ const (
 	StreamStateStarted = "started"
 	// StreamStateStopped is the state of a closed stream.
 	StreamStateStopped = "stopped"
+
+	// MediaAudio and MediaMIDI identify local IPC stream media types.
+	MediaAudio = "audio"
+	MediaMIDI  = "midi"
+
+	// Plugin formats accepted by local IPC plugin selection and metadata.
+	PluginFormatVST2 = "vst2"
+	PluginFormatVST3 = "vst3"
+	PluginFormatCLAP = "clap"
 )
 
 // MessageType identifies a local pluginHost IPC message.
 type MessageType string
 
 const (
-	TypeReady           MessageType = "ready"
-	TypePing            MessageType = "ping"
-	TypeShutdown        MessageType = "shutdown"
-	TypeInstanceCreate  MessageType = "instance.create"
-	TypeInstanceDestroy MessageType = "instance.destroy"
-	TypeStreamOpen      MessageType = "stream.open"
-	TypeStreamStart     MessageType = "stream.start"
-	TypeStreamClose     MessageType = "stream.close"
-	TypeError           MessageType = "error"
+	TypeReady             MessageType = "ready"
+	TypePing              MessageType = "ping"
+	TypeShutdown          MessageType = "shutdown"
+	TypeInstanceCreate    MessageType = "instance.create"
+	TypeInstanceDestroy   MessageType = "instance.destroy"
+	TypeStreamOpen        MessageType = "stream.open"
+	TypeStreamStart       MessageType = "stream.start"
+	TypeStreamClose       MessageType = "stream.close"
+	TypeParamList         MessageType = "param.list"
+	TypeParamGet          MessageType = "param.get"
+	TypeParamSet          MessageType = "param.set"
+	TypeEventParamChanged MessageType = "event.param_changed"
+	TypeError             MessageType = "error"
 )
 
 var knownMessageTypes = map[MessageType]struct{}{
-	TypeReady:           {},
-	TypePing:            {},
-	TypeShutdown:        {},
-	TypeInstanceCreate:  {},
-	TypeInstanceDestroy: {},
-	TypeStreamOpen:      {},
-	TypeStreamStart:     {},
-	TypeStreamClose:     {},
-	TypeError:           {},
+	TypeReady:             {},
+	TypePing:              {},
+	TypeShutdown:          {},
+	TypeInstanceCreate:    {},
+	TypeInstanceDestroy:   {},
+	TypeStreamOpen:        {},
+	TypeStreamStart:       {},
+	TypeStreamClose:       {},
+	TypeParamList:         {},
+	TypeParamGet:          {},
+	TypeParamSet:          {},
+	TypeEventParamChanged: {},
+	TypeError:             {},
 }
 
 // Valid reports whether t is a known local pluginHost IPC message type.
 func (t MessageType) Valid() bool {
 	_, ok := knownMessageTypes[t]
 	return ok
+}
+
+// IsEvent reports whether t is a pluginHost-originated asynchronous event.
+func (t MessageType) IsEvent() bool {
+	return t == TypeReady || t == TypeEventParamChanged
 }
 
 // Message is one local pluginHost IPC envelope.
@@ -91,6 +117,19 @@ type UDPEndpoint struct {
 	Port uint16 `json:"port"`
 }
 
+func (e *UDPEndpoint) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "host", "port"); perr != nil {
+		return perr
+	}
+	type alias UDPEndpoint
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*e = UDPEndpoint(decoded)
+	return nil
+}
+
 func (e *UDPEndpoint) validate() *proto.Error {
 	if e == nil {
 		return invalid("udp endpoint is required")
@@ -108,6 +147,19 @@ func (e *UDPEndpoint) validate() *proto.Error {
 type Ready struct {
 	PID         int          `json:"pid"`
 	UDPEndpoint *UDPEndpoint `json:"udpEndpoint"`
+}
+
+func (r *Ready) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "pid", "udpEndpoint"); perr != nil {
+		return perr
+	}
+	type alias Ready
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*r = Ready(decoded)
+	return nil
 }
 
 func (r *Ready) validate() *proto.Error {
@@ -138,6 +190,19 @@ type PingResult struct {
 	PID int `json:"pid"`
 }
 
+func (r *PingResult) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "pid"); perr != nil {
+		return perr
+	}
+	type alias PingResult
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*r = PingResult(decoded)
+	return nil
+}
+
 func (r *PingResult) validate() *proto.Error {
 	if r == nil {
 		return invalid("ping result is required")
@@ -153,6 +218,19 @@ type Shutdown struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+func (s *Shutdown) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "reason"); perr != nil {
+		return perr
+	}
+	type alias Shutdown
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = Shutdown(decoded)
+	return nil
+}
+
 func (s *Shutdown) validate() *proto.Error {
 	if s == nil {
 		return invalid("shutdown payload is required")
@@ -165,6 +243,19 @@ type ShutdownResult struct {
 	State string `json:"state"`
 }
 
+func (r *ShutdownResult) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "state"); perr != nil {
+		return perr
+	}
+	type alias ShutdownResult
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*r = ShutdownResult(decoded)
+	return nil
+}
+
 func (r *ShutdownResult) validate() *proto.Error {
 	if r == nil {
 		return invalid("shutdown result is required")
@@ -175,16 +266,104 @@ func (r *ShutdownResult) validate() *proto.Error {
 	return nil
 }
 
-// InstanceCreate is the request payload that loads the configured plugin.
+// PluginSelection identifies the plugin loaded by instance.create.
+//
+// Unlike the control-plane PluginSelection, a local IPC selection is optional
+// as a whole. When any field is present, format and path are both required and
+// vst2 must not carry an ID. An omitted or all-empty selection falls back to
+// the pluginHost startup configuration for backward compatibility.
+type PluginSelection struct {
+	Format string `json:"format,omitempty"`
+	Path   string `json:"path,omitempty"`
+	ID     string `json:"id,omitempty"`
+}
+
+func (p *PluginSelection) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "format", "path", "id"); perr != nil {
+		return perr
+	}
+	type alias PluginSelection
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*p = PluginSelection(decoded)
+	return nil
+}
+
+func (p *PluginSelection) empty() bool {
+	return p == nil || (p.Format == "" && p.Path == "" && p.ID == "")
+}
+
+func (p *PluginSelection) validate() *proto.Error {
+	if p == nil || p.empty() {
+		return nil
+	}
+	if !validPluginFormat(p.Format) {
+		return invalid("plugin.format must be vst2, vst3, or clap")
+	}
+	if p.Path == "" || strings.TrimSpace(p.Path) == "" {
+		return invalid("plugin.path is required")
+	}
+	if strings.ContainsRune(p.Path, '\x00') {
+		return invalid("plugin.path must not contain NUL")
+	}
+	if p.ID != "" {
+		if strings.TrimSpace(p.ID) == "" {
+			return invalid("plugin.id must not be empty")
+		}
+		if strings.ContainsAny(p.ID, "\x00\r\n") {
+			return invalid("plugin.id must not contain NUL or line breaks")
+		}
+	}
+	if p.Format == PluginFormatVST2 && p.ID != "" {
+		return invalid("plugin.id is not allowed for vst2")
+	}
+	return nil
+}
+
+func validPluginFormat(format string) bool {
+	switch format {
+	case PluginFormatVST2, PluginFormatVST3, PluginFormatCLAP:
+		return true
+	default:
+		return false
+	}
+}
+
+// InstanceCreate is the request payload that loads a plugin.
 //
 // PWN-001 extends it with optional plugin {format,path,id}, sampleRate, and
-// framesPerPacket. Omitting plugin falls back to the configured -plugin path for
-// backward compatibility; partial plugin fields are invalid_message.
-type InstanceCreate struct{}
+// framesPerPacket. Omitting plugin falls back to the configured -plugin path
+// (and format/ID settings) for backward compatibility; partial plugin fields
+// are invalid_message.
+type InstanceCreate struct {
+	Plugin          *PluginSelection `json:"plugin,omitempty"`
+	SampleRate      uint32           `json:"sampleRate,omitempty"`
+	FramesPerPacket uint16           `json:"framesPerPacket,omitempty"`
+}
+
+func (c *InstanceCreate) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "plugin", "sampleRate", "framesPerPacket"); perr != nil {
+		return perr
+	}
+	type alias InstanceCreate
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*c = InstanceCreate(decoded)
+	return nil
+}
 
 func (c *InstanceCreate) validate() *proto.Error {
 	if c == nil {
 		return invalid("instance.create payload is required")
+	}
+	if c.Plugin != nil && !c.Plugin.empty() {
+		if perr := c.Plugin.validate(); perr != nil {
+			return invalid("instance.create.plugin: %s", perr.Message)
+		}
 	}
 	return nil
 }
@@ -198,10 +377,34 @@ type InstanceInfo struct {
 	Name            string       `json:"name"`
 	Inputs          int          `json:"inputs"`
 	Outputs         int          `json:"outputs"`
+	Format          string       `json:"format,omitempty"`
+	PluginID        string       `json:"pluginId,omitempty"`
+	Vendor          string       `json:"vendor,omitempty"`
+	MidiIn          int          `json:"midiIn"`
+	MidiOut         int          `json:"midiOut"`
+	LatencySamples  *int         `json:"latencySamples,omitempty"`
+	TailSamples     *int         `json:"tailSamples,omitempty"`
+	SampleFormats   []string     `json:"sampleFormats,omitempty"`
 	SampleRate      uint32       `json:"sampleRate"`
 	FramesPerPacket uint16       `json:"framesPerPacket"`
 	State           string       `json:"state"`
 	UDPEndpoint     *UDPEndpoint `json:"udpEndpoint,omitempty"`
+}
+
+func (i *InstanceInfo) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data,
+		"name", "inputs", "outputs", "format", "pluginId", "vendor",
+		"midiIn", "midiOut", "sampleFormats", "sampleRate", "framesPerPacket",
+		"state", "udpEndpoint"); perr != nil {
+		return perr
+	}
+	type alias InstanceInfo
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*i = InstanceInfo(decoded)
+	return nil
 }
 
 func (i *InstanceInfo) validate() *proto.Error {
@@ -210,6 +413,41 @@ func (i *InstanceInfo) validate() *proto.Error {
 	}
 	if i.Inputs < 0 || i.Outputs < 0 {
 		return invalid("instance.create result channel counts must not be negative")
+	}
+	if i.MidiIn < 0 || i.MidiOut < 0 {
+		return invalid("instance.create result MIDI port counts must not be negative")
+	}
+	if i.Format != "" && !validPluginFormat(i.Format) {
+		return invalid("instance.create result format must be vst2, vst3, or clap")
+	}
+	if i.Format == PluginFormatVST2 && i.PluginID != "" {
+		return invalid("instance.create result pluginId must be empty for vst2")
+	}
+	if i.LatencySamples != nil && *i.LatencySamples < 0 {
+		return invalid("instance.create result latencySamples must not be negative")
+	}
+	if i.TailSamples != nil && *i.TailSamples < -1 {
+		return invalid("instance.create result tailSamples must be -1 or greater")
+	}
+	if len(i.SampleFormats) > 0 {
+		seen := make(map[string]struct{}, len(i.SampleFormats))
+		hasFloat32 := false
+		for _, sampleFormat := range i.SampleFormats {
+			switch sampleFormat {
+			case "float32":
+				hasFloat32 = true
+			case "float64":
+			default:
+				return invalid("instance.create result has unknown sample format %q", sampleFormat)
+			}
+			if _, exists := seen[sampleFormat]; exists {
+				return invalid("instance.create result sampleFormats contains duplicate %q", sampleFormat)
+			}
+			seen[sampleFormat] = struct{}{}
+		}
+		if !hasFloat32 {
+			return invalid("instance.create result sampleFormats must include float32")
+		}
 	}
 	if i.SampleRate == 0 {
 		return invalid("instance.create result sampleRate must be positive")
@@ -228,6 +466,85 @@ func (i *InstanceInfo) validate() *proto.Error {
 	return nil
 }
 
+func rejectNullFields(data []byte, fields ...string) *proto.Error {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return nil
+	}
+	for _, field := range fields {
+		raw, ok := obj[field]
+		if !ok {
+			continue
+		}
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return invalid("%s must not be null", field)
+		}
+	}
+	return nil
+}
+
+func decodeOptionalObject(raw json.RawMessage, field string) (json.RawMessage, *proto.Error) {
+	if !rawPresent(raw) {
+		return nil, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, invalid("%s must not be null", field)
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, invalid("%s must be an object", field)
+	}
+	return trimmed, nil
+}
+
+func decodeOptionalInt(raw json.RawMessage, field string) (*int, *proto.Error) {
+	if !rawPresent(raw) {
+		return nil, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, invalid("%s must not be null", field)
+	}
+	var value int
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return nil, invalid("%s must be an integer", field)
+	}
+	return &value, nil
+}
+
+func decodeOptionalUint16(raw json.RawMessage, field string) (*uint16, *proto.Error) {
+	if !rawPresent(raw) {
+		return nil, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, invalid("%s must not be null", field)
+	}
+	var value uint16
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return nil, invalid("%s must be an integer between 0 and 65535", field)
+	}
+	return &value, nil
+}
+
+func decodeOptionalEndpoint(raw json.RawMessage, field string) (*UDPEndpoint, *proto.Error) {
+	if !rawPresent(raw) {
+		return nil, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, invalid("%s must not be null", field)
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, invalid("%s must be an object", field)
+	}
+	var endpoint UDPEndpoint
+	if err := json.Unmarshal(trimmed, &endpoint); err != nil {
+		return nil, invalid("invalid %s: %v", field, err)
+	}
+	return &endpoint, nil
+}
+
 // InstanceDestroy is the request payload that destroys the active instance.
 type InstanceDestroy struct{}
 
@@ -243,6 +560,19 @@ type InstanceDestroyed struct {
 	State string `json:"state"`
 }
 
+func (d *InstanceDestroyed) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "state"); perr != nil {
+		return perr
+	}
+	type alias InstanceDestroyed
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*d = InstanceDestroyed(decoded)
+	return nil
+}
+
 func (d *InstanceDestroyed) validate() *proto.Error {
 	if d == nil {
 		return invalid("instance.destroy result is required")
@@ -253,18 +583,38 @@ func (d *InstanceDestroyed) validate() *proto.Error {
 	return nil
 }
 
-// StreamOpen is the request payload that prepares the audio stream buffer.
+// StreamOpen is the request payload that prepares a stream buffer.
 //
 // PWN-001 extends it with media=audio|midi (omitted/empty means audio) and
 // independent audioIn/audioOut fields that distinguish omission from zero.
-// Legacy symmetric channels remains the fallback; MIDI requires positive
-// sampleRate/framesPerPacket and zero audio channels.
+// Legacy symmetric channels remains the fallback. Local IPC audio fields may
+// be omitted (0) to use the active instance/pluginHost defaults; MIDI requires
+// explicit positive sampleRate/framesPerPacket and zero audio channels.
 type StreamOpen struct {
-	StreamID        uint64 `json:"streamId"`
-	Media           string `json:"media,omitempty"`
-	Channels        uint16 `json:"channels,omitempty"`
-	SampleRate      uint32 `json:"sampleRate,omitempty"`
-	FramesPerPacket uint16 `json:"framesPerPacket,omitempty"`
+	StreamID        uint64       `json:"streamId"`
+	Media           string       `json:"media,omitempty"`
+	Channels        uint16       `json:"channels,omitempty"`
+	AudioIn         *uint16      `json:"audioIn,omitempty"`
+	AudioOut        *uint16      `json:"audioOut,omitempty"`
+	SampleRate      uint32       `json:"sampleRate,omitempty"`
+	FramesPerPacket uint16       `json:"framesPerPacket,omitempty"`
+	SendEndpoint    *UDPEndpoint `json:"sendEndpoint,omitempty"`
+	ReceiveEndpoint *UDPEndpoint `json:"receiveEndpoint,omitempty"`
+}
+
+func (s *StreamOpen) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data,
+		"streamId", "media", "channels", "audioIn", "audioOut",
+		"sampleRate", "framesPerPacket", "sendEndpoint", "receiveEndpoint"); perr != nil {
+		return perr
+	}
+	type alias StreamOpen
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = StreamOpen(decoded)
+	return nil
 }
 
 func (s *StreamOpen) validate() *proto.Error {
@@ -274,8 +624,74 @@ func (s *StreamOpen) validate() *proto.Error {
 	if s.StreamID == 0 {
 		return invalid("stream.open.streamId must be non-zero")
 	}
-	if s.Media != "" && s.Media != "audio" {
-		return invalid("stream.open.media must be audio")
+	media := s.Media
+	if media == "" {
+		media = MediaAudio
+	}
+	if media != MediaAudio && media != MediaMIDI {
+		return invalid("stream.open.media must be audio or midi")
+	}
+	if media == MediaMIDI {
+		if s.Channels != 0 ||
+			(s.AudioIn != nil && *s.AudioIn != 0) ||
+			(s.AudioOut != nil && *s.AudioOut != 0) {
+			return invalid("stream.open MIDI stream requires zero audio channels")
+		}
+		if s.SampleRate == 0 {
+			return invalid("stream.open.sampleRate must be positive for midi")
+		}
+		if s.FramesPerPacket == 0 {
+			return invalid("stream.open.framesPerPacket must be positive for midi")
+		}
+	} else {
+		var in, out uint16
+		resolved := false
+		if s.AudioIn != nil || s.AudioOut != nil {
+			if s.AudioIn == nil || s.AudioOut == nil {
+				return invalid("stream.open.audioIn and audioOut must be specified together")
+			}
+			in, out = *s.AudioIn, *s.AudioOut
+			if in == 0 && out == 0 {
+				return invalid("stream.open audio stream requires at least one channel")
+			}
+			if s.Channels != 0 && (s.Channels != in || s.Channels != out) {
+				return invalid("stream.open.channels %d does not match audioIn %d / audioOut %d",
+					s.Channels, in, out)
+			}
+			resolved = true
+		} else if s.Channels != 0 {
+			in, out = s.Channels, s.Channels
+			resolved = true
+		}
+		if resolved && s.FramesPerPacket != 0 {
+			if err := validateAudioChannelLimits(s.FramesPerPacket, in, out); err != nil {
+				return err
+			}
+		}
+	}
+	if s.SendEndpoint != nil {
+		if perr := s.SendEndpoint.validate(); perr != nil {
+			return invalid("stream.open.sendEndpoint: %s", perr.Message)
+		}
+	}
+	if s.ReceiveEndpoint != nil {
+		if perr := s.ReceiveEndpoint.validate(); perr != nil {
+			return invalid("stream.open.receiveEndpoint: %s", perr.Message)
+		}
+	}
+	return nil
+}
+
+func validateAudioChannelLimits(frames, in, out uint16) *proto.Error {
+	for _, channels := range []uint16{in, out} {
+		if channels == 0 {
+			continue
+		}
+		size := uint64(audio.HeaderSize) + uint64(frames)*uint64(channels)*uint64(audio.SampleBytes)
+		if size > uint64(audio.MaxPacketSize) {
+			return invalid("framesPerPacket %d with %d channels exceeds maximum packet size %d",
+				frames, channels, audio.MaxPacketSize)
+		}
 	}
 	return nil
 }
@@ -285,6 +701,19 @@ type StreamOpenResult struct {
 	StreamID    uint64       `json:"streamId"`
 	State       string       `json:"state"`
 	UDPEndpoint *UDPEndpoint `json:"udpEndpoint"`
+}
+
+func (s *StreamOpenResult) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "streamId", "state", "udpEndpoint"); perr != nil {
+		return perr
+	}
+	type alias StreamOpenResult
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = StreamOpenResult(decoded)
+	return nil
 }
 
 func (s *StreamOpenResult) validate() *proto.Error {
@@ -308,6 +737,19 @@ type StreamStart struct {
 	StreamID uint64 `json:"streamId"`
 }
 
+func (s *StreamStart) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "streamId"); perr != nil {
+		return perr
+	}
+	type alias StreamStart
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = StreamStart(decoded)
+	return nil
+}
+
 func (s *StreamStart) validate() *proto.Error {
 	if s == nil {
 		return invalid("stream.start payload is required")
@@ -320,8 +762,22 @@ func (s *StreamStart) validate() *proto.Error {
 
 // StreamStartResult is the successful stream.start result.
 type StreamStartResult struct {
-	StreamID uint64 `json:"streamId"`
-	State    string `json:"state"`
+	StreamID       uint64 `json:"streamId"`
+	State          string `json:"state"`
+	StartSamplePos uint64 `json:"startSamplePos,omitempty"`
+}
+
+func (s *StreamStartResult) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "streamId", "state", "startSamplePos"); perr != nil {
+		return perr
+	}
+	type alias StreamStartResult
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = StreamStartResult(decoded)
+	return nil
 }
 
 func (s *StreamStartResult) validate() *proto.Error {
@@ -344,6 +800,19 @@ type StreamClose struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
+func (s *StreamClose) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "streamId", "reason"); perr != nil {
+		return perr
+	}
+	type alias StreamClose
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = StreamClose(decoded)
+	return nil
+}
+
 func (s *StreamClose) validate() *proto.Error {
 	if s == nil {
 		return invalid("stream.close payload is required")
@@ -360,6 +829,19 @@ type StreamCloseResult struct {
 	State    string `json:"state"`
 }
 
+func (s *StreamCloseResult) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "streamId", "state"); perr != nil {
+		return perr
+	}
+	type alias StreamCloseResult
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = StreamCloseResult(decoded)
+	return nil
+}
+
 func (s *StreamCloseResult) validate() *proto.Error {
 	if s == nil {
 		return invalid("stream.close result is required")
@@ -369,6 +851,381 @@ func (s *StreamCloseResult) validate() *proto.Error {
 	}
 	if s.State != StreamStateStopped {
 		return invalid("stream.close result state must be %q", StreamStateStopped)
+	}
+	return nil
+}
+
+// ParamList is the local IPC param.list request payload.
+type ParamList struct{}
+
+func (p *ParamList) validate() *proto.Error {
+	if p == nil {
+		return invalid("param.list payload is required")
+	}
+	return nil
+}
+
+// ParamInfo describes one local parameter in a param.list result.
+type ParamInfo struct {
+	Index        int     `json:"index"`
+	ParameterID  string  `json:"parameterId"`
+	Name         string  `json:"name"`
+	ShortName    string  `json:"shortName"`
+	Module       string  `json:"module"`
+	Unit         string  `json:"unit"`
+	Value        float64 `json:"value"`
+	Display      string  `json:"display"`
+	DefaultValue float64 `json:"defaultValue"`
+	StepCount    int     `json:"stepCount"`
+	Automatable  bool    `json:"automatable"`
+	ReadOnly     bool    `json:"readOnly"`
+}
+
+func (p *ParamInfo) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data,
+		"index", "parameterId", "name", "shortName", "module", "unit",
+		"value", "display", "defaultValue", "stepCount", "automatable", "readOnly"); perr != nil {
+		return perr
+	}
+	type rawParamInfo struct {
+		Index        *int     `json:"index"`
+		ParameterID  string   `json:"parameterId"`
+		Name         string   `json:"name"`
+		ShortName    string   `json:"shortName"`
+		Module       string   `json:"module"`
+		Unit         string   `json:"unit"`
+		Value        *float64 `json:"value"`
+		Display      string   `json:"display"`
+		DefaultValue *float64 `json:"defaultValue"`
+		StepCount    int      `json:"stepCount"`
+		Automatable  bool     `json:"automatable"`
+		ReadOnly     bool     `json:"readOnly"`
+	}
+	var raw rawParamInfo
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Index == nil {
+		return invalid("param info index is required")
+	}
+	if raw.Value == nil {
+		return invalid("param info value is required")
+	}
+	if raw.DefaultValue == nil {
+		return invalid("param info defaultValue is required")
+	}
+	*p = ParamInfo{
+		Index:        *raw.Index,
+		ParameterID:  raw.ParameterID,
+		Name:         raw.Name,
+		ShortName:    raw.ShortName,
+		Module:       raw.Module,
+		Unit:         raw.Unit,
+		Value:        *raw.Value,
+		Display:      raw.Display,
+		DefaultValue: *raw.DefaultValue,
+		StepCount:    raw.StepCount,
+		Automatable:  raw.Automatable,
+		ReadOnly:     raw.ReadOnly,
+	}
+	return nil
+}
+
+func (p *ParamInfo) validate() *proto.Error {
+	if p == nil {
+		return invalid("param.list parameter info is required")
+	}
+	if p.Index < 0 {
+		return invalid("param.list parameter index must not be negative")
+	}
+	if strings.TrimSpace(p.ParameterID) == "" {
+		return invalid("param.list parameterId is required")
+	}
+	if !validParameterID(p.ParameterID) {
+		return invalid("param.list parameterId %q has invalid syntax", p.ParameterID)
+	}
+	if perr := validateNormalizedValue(p.Value, "param.list parameter value"); perr != nil {
+		return perr
+	}
+	if perr := validateNormalizedValue(p.DefaultValue, "param.list parameter defaultValue"); perr != nil {
+		return perr
+	}
+	if p.StepCount < 0 {
+		return invalid("param.list parameter stepCount must not be negative")
+	}
+	return nil
+}
+
+// ParamListResult is the successful param.list result.
+type ParamListResult struct {
+	Parameters []ParamInfo `json:"parameters"`
+}
+
+func (p *ParamListResult) validate() *proto.Error {
+	if p == nil {
+		return invalid("param.list result is required")
+	}
+	if p.Parameters == nil {
+		return invalid("param.list result parameters is required")
+	}
+	prevIndex := -1
+	for i := range p.Parameters {
+		if perr := p.Parameters[i].validate(); perr != nil {
+			return invalid("param.list result parameters[%d]: %s", i, perr.Message)
+		}
+		if i > 0 && p.Parameters[i].Index <= prevIndex {
+			return invalid("param.list result parameters must be sorted by ascending index")
+		}
+		prevIndex = p.Parameters[i].Index
+	}
+	return nil
+}
+
+// ParamGet is the local IPC param.get request payload.
+type ParamGet struct {
+	Index       *int   `json:"index,omitempty"`
+	ParameterID string `json:"parameterId,omitempty"`
+}
+
+func (p *ParamGet) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "index", "parameterId"); perr != nil {
+		return perr
+	}
+	type rawParamGet struct {
+		Index       json.RawMessage `json:"index"`
+		ParameterID string          `json:"parameterId"`
+	}
+	var raw rawParamGet
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	index, perr := decodeOptionalInt(raw.Index, "param.get.index")
+	if perr != nil {
+		return perr
+	}
+	*p = ParamGet{Index: index, ParameterID: raw.ParameterID}
+	return nil
+}
+
+func (p *ParamGet) validate() *proto.Error {
+	if p == nil {
+		return invalid("param.get payload is required")
+	}
+	return validateParamSelector(p.Index, p.ParameterID, "param.get")
+}
+
+// ParamSet is the local IPC param.set request payload.
+type ParamSet struct {
+	Index       *int    `json:"index,omitempty"`
+	ParameterID string  `json:"parameterId,omitempty"`
+	Value       float64 `json:"value"`
+}
+
+func (p *ParamSet) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "index", "parameterId"); perr != nil {
+		return perr
+	}
+	type rawParamSet struct {
+		Index       json.RawMessage `json:"index"`
+		ParameterID string          `json:"parameterId"`
+		Value       json.RawMessage `json:"value"`
+	}
+	var raw rawParamSet
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	index, perr := decodeOptionalInt(raw.Index, "param.set.index")
+	if perr != nil {
+		return perr
+	}
+	valueRaw := bytes.TrimSpace(raw.Value)
+	if len(valueRaw) == 0 || bytes.Equal(valueRaw, []byte("null")) {
+		return invalid("param.set.value is required")
+	}
+	var value float64
+	if err := json.Unmarshal(valueRaw, &value); err != nil {
+		if len(valueRaw) > 0 && (valueRaw[0] == '-' || (valueRaw[0] >= '0' && valueRaw[0] <= '9')) {
+			return &proto.Error{
+				Code:    proto.ErrorCodeInvalidParameterValue,
+				Message: "param.set.value must be finite and between 0 and 1",
+			}
+		}
+		return err
+	}
+	*p = ParamSet{Index: index, ParameterID: raw.ParameterID, Value: value}
+	return nil
+}
+
+func (p *ParamSet) validate() *proto.Error {
+	if p == nil {
+		return invalid("param.set payload is required")
+	}
+	if perr := validateParamSelector(p.Index, p.ParameterID, "param.set"); perr != nil {
+		return perr
+	}
+	return validateParameterSetValue(p.Value)
+}
+
+func validateParameterSetValue(value float64) *proto.Error {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 1 {
+		return &proto.Error{
+			Code:    proto.ErrorCodeInvalidParameterValue,
+			Message: "param.set.value must be finite and between 0 and 1",
+		}
+	}
+	return nil
+}
+
+func validateParamSelector(index *int, parameterID string, msgType string) *proto.Error {
+	if index == nil && parameterID == "" {
+		return invalid("%s requires index or parameterId", msgType)
+	}
+	if index != nil && *index < 0 {
+		return invalid("%s.index must not be negative", msgType)
+	}
+	if parameterID != "" && !validParameterID(parameterID) {
+		return invalid("%s.parameterId %q has invalid syntax", msgType, parameterID)
+	}
+	return nil
+}
+
+// ParamValue is the local param.get and param.set success result.
+type ParamValue struct {
+	Index       int     `json:"index"`
+	ParameterID string  `json:"parameterId"`
+	Value       float64 `json:"value"`
+	Display     string  `json:"display"`
+}
+
+func (p *ParamValue) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "index", "parameterId", "value", "display"); perr != nil {
+		return perr
+	}
+	type rawParamValue struct {
+		Index       *int     `json:"index"`
+		ParameterID string   `json:"parameterId"`
+		Value       *float64 `json:"value"`
+		Display     string   `json:"display"`
+	}
+	var raw rawParamValue
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Index == nil {
+		return invalid("parameter value index is required")
+	}
+	if raw.Value == nil {
+		return invalid("parameter value is required")
+	}
+	*p = ParamValue{
+		Index:       *raw.Index,
+		ParameterID: raw.ParameterID,
+		Value:       *raw.Value,
+		Display:     raw.Display,
+	}
+	return nil
+}
+
+func (p *ParamValue) validate() *proto.Error {
+	if p == nil {
+		return invalid("parameter value result is required")
+	}
+	if p.Index < 0 {
+		return invalid("parameter value index must not be negative")
+	}
+	if strings.TrimSpace(p.ParameterID) == "" {
+		return invalid("parameter value parameterId is required")
+	}
+	if !validParameterID(p.ParameterID) {
+		return invalid("parameter value parameterId %q has invalid syntax", p.ParameterID)
+	}
+	return validateNormalizedValue(p.Value, "parameter value")
+}
+
+// EventParamChanged is the local pluginHost-originated parameter change event.
+type EventParamChanged struct {
+	ParameterID string  `json:"parameterId"`
+	Value       float64 `json:"value"`
+	Index       *int    `json:"index,omitempty"`
+	Display     string  `json:"display,omitempty"`
+}
+
+func (e *EventParamChanged) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "parameterId", "value", "index", "display"); perr != nil {
+		return perr
+	}
+	type rawEventParamChanged struct {
+		ParameterID string          `json:"parameterId"`
+		Value       json.RawMessage `json:"value"`
+		Index       json.RawMessage `json:"index"`
+		Display     string          `json:"display"`
+	}
+	var raw rawEventParamChanged
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	valueRaw := bytes.TrimSpace(raw.Value)
+	if len(valueRaw) == 0 || bytes.Equal(valueRaw, []byte("null")) {
+		return invalid("event.param_changed.value is required")
+	}
+	var value float64
+	if err := json.Unmarshal(valueRaw, &value); err != nil {
+		return invalid("event.param_changed.value must be a finite number")
+	}
+	index, perr := decodeOptionalInt(raw.Index, "event.param_changed.index")
+	if perr != nil {
+		return perr
+	}
+	*e = EventParamChanged{
+		ParameterID: raw.ParameterID,
+		Value:       value,
+		Index:       index,
+		Display:     raw.Display,
+	}
+	return nil
+}
+
+func (e *EventParamChanged) validate() *proto.Error {
+	if e == nil {
+		return invalid("event.param_changed payload is required")
+	}
+	if strings.TrimSpace(e.ParameterID) == "" {
+		return invalid("event.param_changed.parameterId is required")
+	}
+	if !validParameterID(e.ParameterID) {
+		return invalid("event.param_changed.parameterId %q has invalid syntax", e.ParameterID)
+	}
+	if math.IsNaN(e.Value) || math.IsInf(e.Value, 0) || e.Value < 0 || e.Value > 1 {
+		return invalid("event.param_changed.value must be finite and between 0 and 1")
+	}
+	if e.Index != nil && *e.Index < 0 {
+		return invalid("event.param_changed.index must not be negative")
+	}
+	return nil
+}
+
+func validParameterID(id string) bool {
+	prefix, value, ok := strings.Cut(id, ":")
+	if !ok || (prefix != "index" && prefix != "id") || value == "" {
+		return false
+	}
+	if len(value) > 1 && value[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	if _, err := strconv.ParseUint(value, 10, 32); err != nil {
+		return false
+	}
+	return true
+}
+
+func validateNormalizedValue(v float64, field string) *proto.Error {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+		return invalid("%s must be finite and between 0 and 1", field)
 	}
 	return nil
 }
@@ -610,6 +1467,14 @@ func decodePayload(typ MessageType, raw json.RawMessage) (any, *proto.Error) {
 		dst = &StreamStart{}
 	case TypeStreamClose:
 		dst = &StreamClose{}
+	case TypeParamList:
+		dst = &ParamList{}
+	case TypeParamGet:
+		dst = &ParamGet{}
+	case TypeParamSet:
+		dst = &ParamSet{}
+	case TypeEventParamChanged:
+		dst = &EventParamChanged{}
 	default:
 		return nil, invalid("message type %q does not accept a payload", typ)
 	}
@@ -639,6 +1504,10 @@ func decodeResult(typ MessageType, raw json.RawMessage) (any, *proto.Error) {
 		dst = &StreamStartResult{}
 	case TypeStreamClose:
 		dst = &StreamCloseResult{}
+	case TypeParamList:
+		dst = &ParamListResult{}
+	case TypeParamGet, TypeParamSet:
+		dst = &ParamValue{}
 	default:
 		return nil, invalid("message type %q does not support a success result", typ)
 	}
@@ -657,6 +1526,10 @@ func decodeObject(raw json.RawMessage, dst any, field string, typ MessageType) *
 		return invalid("%s for %s must be a JSON object", field, typ)
 	}
 	if err := json.Unmarshal(trimmed, dst); err != nil {
+		var perr *proto.Error
+		if errors.As(err, &perr) && perr.Code != proto.ErrorCodeInvalidMessage {
+			return perr
+		}
 		return invalid("invalid %s for %s: %v", field, typ, err)
 	}
 	return nil
@@ -850,6 +1723,42 @@ func validatePayload(typ MessageType, payload any) *proto.Error {
 		default:
 			return invalid("stream.close payload has unexpected type %T", payload)
 		}
+	case TypeParamList:
+		switch p := payload.(type) {
+		case *ParamList:
+			return p.validate()
+		case ParamList:
+			return p.validate()
+		default:
+			return invalid("param.list payload has unexpected type %T", payload)
+		}
+	case TypeParamGet:
+		switch p := payload.(type) {
+		case *ParamGet:
+			return p.validate()
+		case ParamGet:
+			return p.validate()
+		default:
+			return invalid("param.get payload has unexpected type %T", payload)
+		}
+	case TypeParamSet:
+		switch p := payload.(type) {
+		case *ParamSet:
+			return p.validate()
+		case ParamSet:
+			return p.validate()
+		default:
+			return invalid("param.set payload has unexpected type %T", payload)
+		}
+	case TypeEventParamChanged:
+		switch p := payload.(type) {
+		case *EventParamChanged:
+			return p.validate()
+		case EventParamChanged:
+			return p.validate()
+		default:
+			return invalid("event.param_changed payload has unexpected type %T", payload)
+		}
 	default:
 		return invalid("message type %q does not accept a payload", typ)
 	}
@@ -919,6 +1828,33 @@ func validateResult(typ MessageType, result any) *proto.Error {
 			return r.validate()
 		default:
 			return invalid("stream.close result has unexpected type %T", result)
+		}
+	case TypeParamList:
+		switch r := result.(type) {
+		case *ParamListResult:
+			return r.validate()
+		case ParamListResult:
+			return r.validate()
+		default:
+			return invalid("param.list result has unexpected type %T", result)
+		}
+	case TypeParamGet:
+		switch r := result.(type) {
+		case *ParamValue:
+			return r.validate()
+		case ParamValue:
+			return r.validate()
+		default:
+			return invalid("param.get result has unexpected type %T", result)
+		}
+	case TypeParamSet:
+		switch r := result.(type) {
+		case *ParamValue:
+			return r.validate()
+		case ParamValue:
+			return r.validate()
+		default:
+			return invalid("param.set result has unexpected type %T", result)
 		}
 	default:
 		return invalid("message type %q does not support a success result", typ)

@@ -103,11 +103,10 @@ func (r *runtimeState) closeSocket() error {
 	return nil
 }
 
-// openStream implements the NET-008 PoC single-stream open path. PWN-001
-// fixes the generalized contract implemented by PWN-301..308: independent
-// audioIn/audioOut channels, per-stream framesPerPacket, continuous processing
-// with bounded reorder/silence handling, one audio + one MIDI stream per
-// instance, and plugin-originated parameter change events.
+// openStream implements the NET-008 PoC stream open path with the PWN-003
+// local IPC contract. Full asymmetric, per-stream framing, and MIDI stream
+// processing is implemented by PWN-301..308; until then this path validates
+// the real instance layout and keeps the existing audio stream behavior.
 func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.StreamOpenResult, *proto.Error) {
 	if r.stream != nil {
 		r.logWarnf("stream.open rejected: pluginHost already has an open stream")
@@ -117,35 +116,91 @@ func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.S
 		r.logWarnf("stream.open rejected: pluginHost has no active plugin instance")
 		return nil, pluginError(proto.ErrorCodeUnknownInstance, "pluginHost has no active plugin instance")
 	}
-	if payload.SampleRate != 0 && payload.SampleRate != r.cfg.Audio.SampleRate {
-		r.logWarnf("stream.open rejected: sample rate %d does not match configured %d",
-			payload.SampleRate, r.cfg.Audio.SampleRate)
+	info := r.instance.Info()
+	if info == nil {
+		r.logWarnf("stream.open rejected: pluginHost has no active plugin instance")
+		return nil, pluginError(proto.ErrorCodeUnknownInstance, "pluginHost has no active plugin instance")
+	}
+	media := payload.Media
+	if media == "" {
+		media = pluginhost.MediaAudio
+	}
+	if media == pluginhost.MediaMIDI {
+		if info.MidiIn == 0 && info.MidiOut == 0 {
+			r.logWarnf("stream.open rejected: plugin has no MIDI ports")
+			return nil, pluginError(proto.ErrorCodePortNotFound, "plugin has no MIDI ports")
+		}
+		r.logWarnf("stream.open rejected: MIDI streams are not yet implemented")
+		return nil, invalid("MIDI streams are not yet supported")
+	}
+	var reqIn, reqOut uint16
+	if payload.AudioIn != nil || payload.AudioOut != nil {
+		if payload.AudioIn == nil || payload.AudioOut == nil {
+			return nil, invalid("stream.open.audioIn and audioOut must be specified together")
+		}
+		reqIn, reqOut = *payload.AudioIn, *payload.AudioOut
+		if reqIn == 0 && reqOut == 0 {
+			return nil, invalid("stream.open audio stream requires at least one channel")
+		}
+		if payload.Channels != 0 && (payload.Channels != reqIn || payload.Channels != reqOut) {
+			return nil, invalid("stream.open.channels %d does not match audioIn %d / audioOut %d",
+				payload.Channels, reqIn, reqOut)
+		}
+	} else if payload.Channels != 0 {
+		reqIn, reqOut = payload.Channels, payload.Channels
+	} else {
+		fallback := r.cfg.Audio.Channels
+		reqIn, reqOut = fallback, fallback
+	}
+	if int(reqIn) != info.Inputs || int(reqOut) != info.Outputs {
+		r.logWarnf("stream.open rejected: channels %d/%d do not match plugin %d/%d",
+			reqIn, reqOut, info.Inputs, info.Outputs)
+		return nil, invalid("stream.open channels %d/%d do not match plugin %d/%d",
+			reqIn, reqOut, info.Inputs, info.Outputs)
+	}
+	sampleRate := payload.SampleRate
+	if sampleRate == 0 {
+		sampleRate = info.SampleRate
+	}
+	if sampleRate != info.SampleRate {
+		r.logWarnf("stream.open rejected: sample rate %d does not match instance %d",
+			sampleRate, info.SampleRate)
 		return nil, pluginError(proto.ErrorCodeSampleRateMismatch,
-			"stream.open sample rate %d does not match configured %d",
-			payload.SampleRate, r.cfg.Audio.SampleRate)
+			"stream.open sample rate %d does not match instance %d",
+			sampleRate, info.SampleRate)
 	}
-	if payload.Channels != 0 && payload.Channels != r.cfg.Audio.Channels {
-		r.logWarnf("stream.open rejected: channels %d does not match configured %d",
-			payload.Channels, r.cfg.Audio.Channels)
-		return nil, invalid("stream.open channels %d does not match configured %d",
-			payload.Channels, r.cfg.Audio.Channels)
+	frames := payload.FramesPerPacket
+	if frames == 0 {
+		frames = info.FramesPerPacket
 	}
-	if payload.FramesPerPacket != 0 && payload.FramesPerPacket != r.cfg.Audio.FramesPerPacket {
-		r.logWarnf("stream.open rejected: framesPerPacket %d does not match configured %d",
-			payload.FramesPerPacket, r.cfg.Audio.FramesPerPacket)
-		return nil, invalid("stream.open framesPerPacket %d does not match configured %d",
-			payload.FramesPerPacket, r.cfg.Audio.FramesPerPacket)
+	if frames != info.FramesPerPacket {
+		r.logWarnf("stream.open rejected: framesPerPacket %d does not match instance %d",
+			frames, info.FramesPerPacket)
+		return nil, invalid("stream.open framesPerPacket %d does not match instance %d",
+			frames, info.FramesPerPacket)
+	}
+	streamCfg := r.audioCfg
+	streamCfg.SampleRate = info.SampleRate
+	streamCfg.Channels = reqIn
+	streamCfg.FramesPerPacket = frames
+	if err := streamCfg.Validate(); err != nil {
+		r.logWarnf("stream.open rejected: invalid stream audio configuration: %v", err)
+		return nil, invalid("stream.open audio configuration: %v", err)
+	}
+	codec, err := audio.NewCodec(streamCfg)
+	if err != nil {
+		r.logWarnf("stream.open rejected: create stream codec: %v", err)
+		return nil, invalid("stream.open audio configuration: %v", err)
 	}
 	r.logDebugf("opening stream: id=%d media=%q channels=%d sample-rate=%d frames=%d",
-		payload.StreamID, payload.Media, payload.Channels, payload.SampleRate, payload.FramesPerPacket)
+		payload.StreamID, payload.Media, reqIn, sampleRate, frames)
 	if err := r.bindSocket(); err != nil {
 		r.logWarnf("stream.open failed: bind pluginHost UDP socket: %v", err)
 		return nil, pluginError(proto.ErrorCodeUDPUnreachable, "bind pluginHost UDP socket: %v", err)
 	}
-	r.stream = newPluginHostStream(payload.StreamID, r.codec, r.audioCfg, r.socket, r.instance, r.logger)
+	r.stream = newPluginHostStream(payload.StreamID, codec, streamCfg, r.socket, r.instance, r.logger)
 	r.logInfof("stream opened: id=%d media=%q channels=%d sample-rate=%d frames=%d endpoint=%s:%d",
-		payload.StreamID, payload.Media, r.cfg.Audio.Channels, r.cfg.Audio.SampleRate,
-		r.cfg.Audio.FramesPerPacket, r.endpoint.Host, r.endpoint.Port)
+		payload.StreamID, media, reqIn, sampleRate, frames, r.endpoint.Host, r.endpoint.Port)
 	return &pluginhost.StreamOpenResult{
 		StreamID:    payload.StreamID,
 		State:       pluginhost.StreamStateCreated,

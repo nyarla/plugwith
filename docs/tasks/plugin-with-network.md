@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002 完了、PWN-003 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003 完了、PWN-101 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -140,16 +140,17 @@
 
 - **優先度**: High
 - **依存**: PWN-001
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/config.PluginHostConfig` にプラグイン形式/ID 相当の設定を追加し、`ParsePluginHost` / `pluginHostArgs` に反映する。既存の `-plugin` 必須バリデーションを、インスタンス生成要求でプラグインを渡す方式にする場合は後方互換な既定値として扱う。
-  - [ ] `network/pluginhost.InstanceCreate` を拡張し、プラグイン選択（形式・パス・ID）と音声設定（サンプルレート、希望フレームサイズ）をローカル IPC で渡せるようにする。`InstanceInfo` に PWN-103 で返すメタデータを追加する。
-  - [ ] `network/pluginhost.StreamOpen` に非対称チャネルとストリームごとの `framesPerPacket`、MIDI メディアを追加する。`StreamOpenResult` と検証規則を更新し、音声ストリームと MIDI ストリームを同時に保持できるようにする。
-  - [ ] ローカル IPC にパラメータ要求（一覧・取得・設定）と、プラグインホストからエージェントへの非同期イベント（パラメータ変更）を追加する。イベントは要求/応答の ID 体系と衝突しない形式にし、`Process` の読み取りループで配送できるようにする。
-  - [ ] `network/pluginhost.Process` にイベント受信コールバック/チャネルを追加し、タイムアウト・終了・プロトコル違反時の挙動を既存と統一する。
-  - [ ] `runtime/pwnet-plugin-host/pluginhost.go` のローカル IPC ハンドラを新メッセージに対応させる（実処理は PWN-102 / PWN-201 で行う）。
+  - [x] `network/config.PluginHostConfig` にプラグイン形式/ID 相当の設定を追加し、`ParsePluginHost` / `pluginHostArgs` に反映する。既存の `-plugin` 必須バリデーションを、インスタンス生成要求でプラグインを渡す方式にする場合は後方互換な既定値として扱う。
+  - [x] `network/pluginhost.InstanceCreate` を拡張し、プラグイン選択（形式・パス・ID）と音声設定（サンプルレート、希望フレームサイズ）をローカル IPC で渡せるようにする。`InstanceInfo` に PWN-103 で返すメタデータを追加する。
+  - [x] `network/pluginhost.StreamOpen` に非対称チャネルとストリームごとの `framesPerPacket`、MIDI メディアを追加する。`StreamOpenResult` と検証規則を更新し、音声ストリームと MIDI ストリームを同時に保持できるようにする。
+  - [x] ローカル IPC にパラメータ要求（一覧・取得・設定）と、プラグインホストからエージェントへの非同期イベント（パラメータ変更）を追加する。イベントは要求/応答の ID 体系と衝突しない形式にし、`Process` の読み取りループで配送できるようにする。
+  - [x] `network/pluginhost.Process` にイベント受信コールバック/チャネルを追加し、タイムアウト・終了・プロトコル違反時の挙動を既存と統一する。
+  - [x] `runtime/pwnet-plugin-host/pluginhost.go` のローカル IPC ハンドラを新メッセージに対応させる（実処理は PWN-102 / PWN-201 で行う）。
 - **完了条件 / テスト**:
-  - [ ] `network/pluginhost` のプロトコルテストとプロセステストで新メッセージの検証・エラー応答・イベント配送・終了処理を確認する。
-  - [ ] 既存の起動・ready・ping・shutdown・異常終了テストが壊れない。
+  - [x] `network/pluginhost` のプロトコルテストとプロセステストで新メッセージの検証・エラー応答・イベント配送・終了処理を確認する。
+  - [x] 既存の起動・ready・ping・shutdown・異常終了テストが壊れない。
 
 ---
 

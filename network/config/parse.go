@@ -228,6 +228,8 @@ func ParsePluginHost(args []string, output io.Writer) (PluginHostConfig, error) 
 	cfg.Logging = logCfg
 	fs := newFlagSet("pwnet-plugin-host", output)
 	fs.StringVar(&cfg.PluginPath, "plugin", cfg.PluginPath, "plugin path to load")
+	fs.StringVar(&cfg.PluginFormat, "plugin-format", cfg.PluginFormat, "default plugin format (vst2, vst3, or clap)")
+	fs.StringVar(&cfg.PluginID, "plugin-id", cfg.PluginID, "default plugin ID for vst3 or clap")
 	var maxFrameBytes uint64
 	fs.Uint64Var(&maxFrameBytes, "max-frame-bytes", 0, "maximum local IPC frame bytes (0 uses the default)")
 	logging.RegisterFlags(fs, &cfg.Logging)

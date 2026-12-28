@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 
+	plugformat "github.com/nyarla/plugwith/format"
 	"github.com/nyarla/plugwith/network/config"
 	netpluginhost "github.com/nyarla/plugwith/network/pluginhost"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
@@ -47,7 +48,17 @@ type PluginInstance struct {
 
 	host            pluginhost.Hosted
 	name            string
+	format          string
+	pluginID        string
+	vendor          string
 	channels        int
+	inputs          int
+	outputs         int
+	midiIn          int
+	midiOut         int
+	latencySamples  *int
+	tailSamples     *int
+	sampleFormats   []string
 	sampleRate      uint32
 	framesPerPacket uint16
 }
@@ -58,6 +69,10 @@ type PluginInstance struct {
 // partially opened plugin before returning the error.
 func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	formatName, err := resolvePluginFormat(cfg.PluginPath, cfg.PluginFormat, cfg.PluginID)
+	if err != nil {
 		return nil, err
 	}
 	host, err := pluginhost.Open(pluginhost.Config{Plugin: cfg.PluginPath}, pluginhost.OpenOptions{
@@ -104,13 +119,75 @@ func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 	// output buffer unwritten.
 	host.EditorIdle()
 
+	var latencySamples *int
+	if latency, ok := host.Latency(); ok {
+		latencySamples = &latency
+	}
+	var tailSamples *int
+	if tail, ok := host.Tail(); ok {
+		tailSamples = &tail
+	}
+	sampleFormats := []string{"float32"}
+	if host.SupportsDouble() {
+		sampleFormats = append(sampleFormats, "float64")
+	}
+	midiIn := 0
+	if host.CanReceiveMIDI() {
+		midiIn = 1
+	}
+	midiOut := 0
+	if host.CanSendMIDI() {
+		midiOut = 1
+	}
+
 	return &PluginInstance{
 		host:            host,
 		name:            desc.Name,
+		format:          formatName,
+		pluginID:        cfg.PluginID,
+		vendor:          desc.Vendor,
 		channels:        channels,
+		inputs:          desc.Inputs,
+		outputs:         desc.Outputs,
+		midiIn:          midiIn,
+		midiOut:         midiOut,
+		latencySamples:  latencySamples,
+		tailSamples:     tailSamples,
+		sampleFormats:   sampleFormats,
 		sampleRate:      cfg.Audio.SampleRate,
 		framesPerPacket: cfg.Audio.FramesPerPacket,
 	}, nil
+}
+
+func pluginFormatName(format plugformat.Format) string {
+	switch format {
+	case plugformat.VST2:
+		return netpluginhost.PluginFormatVST2
+	case plugformat.VST3:
+		return netpluginhost.PluginFormatVST3
+	case plugformat.CLAP:
+		return netpluginhost.PluginFormatCLAP
+	default:
+		return ""
+	}
+}
+
+func resolvePluginFormat(path, configuredFormat, pluginID string) (string, error) {
+	formatName := configuredFormat
+	if detected, err := plugformat.Detect(path); err == nil {
+		detectedName := pluginFormatName(detected.Format)
+		if detectedName != "" {
+			if formatName != "" && formatName != detectedName {
+				return "", fmt.Errorf("plugin format %q does not match detected format %q for %q",
+					formatName, detectedName, path)
+			}
+			formatName = detectedName
+		}
+	}
+	if formatName == netpluginhost.PluginFormatVST2 && pluginID != "" {
+		return "", errors.New("plugin id is not allowed for vst2")
+	}
+	return formatName, nil
 }
 
 // Info returns the instance metadata reported by a local IPC instance.create
@@ -124,14 +201,31 @@ func (p *PluginInstance) Info() *netpluginhost.InstanceInfo {
 	if p.host == nil {
 		return nil
 	}
-	return &netpluginhost.InstanceInfo{
+	info := &netpluginhost.InstanceInfo{
 		Name:            p.name,
-		Inputs:          p.channels,
-		Outputs:         p.channels,
+		Inputs:          p.inputs,
+		Outputs:         p.outputs,
+		Format:          p.format,
+		PluginID:        p.pluginID,
+		Vendor:          p.vendor,
+		MidiIn:          p.midiIn,
+		MidiOut:         p.midiOut,
 		SampleRate:      p.sampleRate,
 		FramesPerPacket: p.framesPerPacket,
 		State:           netpluginhost.InstanceStateCreated,
 	}
+	if p.latencySamples != nil {
+		v := *p.latencySamples
+		info.LatencySamples = &v
+	}
+	if p.tailSamples != nil {
+		v := *p.tailSamples
+		info.TailSamples = &v
+	}
+	if len(p.sampleFormats) > 0 {
+		info.SampleFormats = append([]string(nil), p.sampleFormats...)
+	}
+	return info
 }
 
 // ProcessFloat processes one float32 planar block with inputs and outputs in

@@ -35,6 +35,10 @@ const (
 
 	// DefaultRequestIDPrefix is the default prefix for supervisor request IDs.
 	DefaultRequestIDPrefix = "req-"
+
+	// DefaultEventBuffer is the default queue size for asynchronous local IPC
+	// events delivered to Process.Events or ProcessOptions.EventHandler.
+	DefaultEventBuffer = 64
 )
 
 var (
@@ -81,6 +85,12 @@ type ProcessOptions struct {
 	// RequestIDPrefix is prepended to generated supervisor request IDs. Empty
 	// uses DefaultRequestIDPrefix.
 	RequestIDPrefix string
+	// EventHandler receives pluginHost-originated events asynchronously. It is
+	// never called on the IPC read loop. Nil leaves events for Events().
+	EventHandler func(*EventParamChanged)
+	// EventBuffer bounds the queued events. Zero uses DefaultEventBuffer. When
+	// full, new events are dropped without blocking requests.
+	EventBuffer int
 }
 
 type readyResult struct {
@@ -129,6 +139,10 @@ type Process struct {
 	done     chan struct{}
 
 	closeStdinOnce sync.Once
+
+	eventCh      chan *EventParamChanged
+	eventHandler func(*EventParamChanged)
+	droppedEvent atomic.Uint64
 }
 
 // StartProcess starts a pluginHost process with the configured pluginHost CLI flags,
@@ -171,6 +185,9 @@ func StartProcess(ctx context.Context, opts ProcessOptions) (*Process, error) {
 	if opts.RequestIDPrefix == "" {
 		opts.RequestIDPrefix = DefaultRequestIDPrefix
 	}
+	if opts.EventBuffer <= 0 {
+		opts.EventBuffer = DefaultEventBuffer
+	}
 
 	stdinChild, stdinParent, err := os.Pipe()
 	if err != nil {
@@ -194,19 +211,21 @@ func StartProcess(ctx context.Context, opts ProcessOptions) (*Process, error) {
 	}
 
 	p := &Process{
-		opts:     opts,
-		cmd:      cmd,
-		stdin:    stdinParent,
-		stdout:   stdoutParent,
-		writer:   NewFrameWriter(stdinParent, opts.MaxFrameBytes),
-		reader:   NewFrameReader(stdoutParent, opts.MaxFrameBytes),
-		stderr:   capture,
-		maxFrame: opts.MaxFrameBytes,
-		pending:  make(map[string]pendingCall),
-		readyCh:  make(chan readyResult, 1),
-		waitDone: make(chan struct{}),
-		readDone: make(chan struct{}),
-		done:     make(chan struct{}),
+		opts:         opts,
+		cmd:          cmd,
+		stdin:        stdinParent,
+		stdout:       stdoutParent,
+		writer:       NewFrameWriter(stdinParent, opts.MaxFrameBytes),
+		reader:       NewFrameReader(stdoutParent, opts.MaxFrameBytes),
+		stderr:       capture,
+		maxFrame:     opts.MaxFrameBytes,
+		pending:      make(map[string]pendingCall),
+		readyCh:      make(chan readyResult, 1),
+		waitDone:     make(chan struct{}),
+		readDone:     make(chan struct{}),
+		done:         make(chan struct{}),
+		eventCh:      make(chan *EventParamChanged, opts.EventBuffer),
+		eventHandler: opts.EventHandler,
 	}
 
 	if err := cmd.Start(); err != nil {
@@ -220,6 +239,9 @@ func StartProcess(ctx context.Context, opts ProcessOptions) (*Process, error) {
 	_ = stdoutChild.Close()
 
 	go p.readLoop()
+	if p.eventHandler != nil {
+		go p.dispatchEvents()
+	}
 	go func() {
 		err := cmd.Wait()
 		p.mu.Lock()
@@ -245,6 +267,12 @@ func pluginHostArgs(cfg config.PluginHostConfig) []string {
 		"-sample-rate", strconv.FormatUint(uint64(cfg.Audio.SampleRate), 10),
 		"-channels", strconv.FormatUint(uint64(cfg.Audio.Channels), 10),
 		"-frames-per-packet", strconv.FormatUint(uint64(cfg.Audio.FramesPerPacket), 10),
+	}
+	if cfg.PluginFormat != "" {
+		args = append(args, "-plugin-format", cfg.PluginFormat)
+	}
+	if cfg.PluginID != "" {
+		args = append(args, "-plugin-id", cfg.PluginID)
 	}
 	if cfg.MaxFrameBytes > 0 {
 		args = append(args, "-max-frame-bytes", strconv.FormatUint(uint64(cfg.MaxFrameBytes), 10))
@@ -369,6 +397,20 @@ func (p *Process) handleMessage(msg *Message) {
 		p.deliverReady(payload)
 		return
 	}
+	if msg.Type == TypeEventParamChanged {
+		payload, ok := msg.Payload.(*EventParamChanged)
+		if !ok || payload == nil {
+			p.recordProtocolError(errors.New("event.param_changed has invalid payload"))
+			return
+		}
+		copied := *payload
+		if payload.Index != nil {
+			index := *payload.Index
+			copied.Index = &index
+		}
+		p.deliverEvent(&copied)
+		return
+	}
 	p.recordProtocolError(fmt.Errorf("unexpected pluginHost event type %s", msg.Type))
 }
 
@@ -438,6 +480,10 @@ func (p *Process) finish() {
 	<-p.waitDone
 	<-p.readDone
 
+	if p.eventCh != nil {
+		close(p.eventCh)
+	}
+
 	p.mu.Lock()
 	waitErr := p.waitErr
 	readErr := p.readErr
@@ -476,6 +522,44 @@ func (p *Process) exitErrorLocked(waitErr error) error {
 		return fmt.Errorf("%w: %v", ErrProcessExited, waitErr)
 	}
 	return fmt.Errorf("%w: %v: %s", ErrProcessExited, waitErr, message)
+}
+
+func (p *Process) deliverEvent(event *EventParamChanged) {
+	if p.eventCh == nil {
+		p.droppedEvent.Add(1)
+		return
+	}
+	select {
+	case p.eventCh <- event:
+	default:
+		p.droppedEvent.Add(1)
+	}
+}
+
+func (p *Process) dispatchEvents() {
+	for event := range p.eventCh {
+		p.eventHandler(event)
+	}
+}
+
+// Events returns the channel carrying pluginHost-originated events. Events are
+// dropped instead of blocking requests when the channel is full. When an
+// EventHandler is configured, this channel is consumed by the internal
+// dispatcher and should not be read directly.
+func (p *Process) Events() <-chan *EventParamChanged {
+	if p == nil {
+		return nil
+	}
+	return p.eventCh
+}
+
+// DroppedEvents reports how many asynchronous events were dropped because the
+// event queue was full or unavailable.
+func (p *Process) DroppedEvents() uint64 {
+	if p == nil {
+		return 0
+	}
+	return p.droppedEvent.Load()
 }
 
 // Done is closed after the pluginHost process has exited and its output drained.
@@ -622,12 +706,19 @@ func (p *Process) Ping(ctx context.Context) (*PingResult, error) {
 	return result, nil
 }
 
-// CreateInstance asks the pluginHost to load its configured plugin and returns
-// the created instance information. Initial plugin loading can exceed the
-// default RequestTimeout, so callers with slow plugins may pass a longer
-// context deadline.
-func (p *Process) CreateInstance(ctx context.Context) (*InstanceInfo, error) {
-	msg, err := p.Request(ctx, TypeInstanceCreate, &InstanceCreate{})
+// CreateInstance asks the pluginHost to load a plugin and returns the created
+// instance information. With no payload it falls back to the pluginHost startup
+// configuration. Initial plugin loading can exceed the default RequestTimeout,
+// so callers with slow plugins may pass a longer context deadline.
+func (p *Process) CreateInstance(ctx context.Context, payloads ...*InstanceCreate) (*InstanceInfo, error) {
+	if len(payloads) > 1 {
+		return nil, fmt.Errorf("%w: instance.create accepts at most one payload", ErrInvalidOptions)
+	}
+	payload := &InstanceCreate{}
+	if len(payloads) == 1 && payloads[0] != nil {
+		payload = payloads[0]
+	}
+	msg, err := p.Request(ctx, TypeInstanceCreate, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -691,6 +782,51 @@ func (p *Process) StreamClose(ctx context.Context, streamID uint64) (*StreamClos
 	result, ok := msg.Result.(*StreamCloseResult)
 	if !ok || result == nil {
 		return nil, fmt.Errorf("%w: unexpected stream.close result %T", ErrProtocol, msg.Result)
+	}
+	return result, nil
+}
+
+// ListParams asks the pluginHost for its active instance parameters.
+func (p *Process) ListParams(ctx context.Context) (*ParamListResult, error) {
+	msg, err := p.Request(ctx, TypeParamList, &ParamList{})
+	if err != nil {
+		return nil, err
+	}
+	result, ok := msg.Result.(*ParamListResult)
+	if !ok || result == nil {
+		return nil, fmt.Errorf("%w: unexpected param.list result %T", ErrProtocol, msg.Result)
+	}
+	return result, nil
+}
+
+// GetParam asks the pluginHost for one active instance parameter.
+func (p *Process) GetParam(ctx context.Context, payload *ParamGet) (*ParamValue, error) {
+	if payload == nil {
+		payload = &ParamGet{}
+	}
+	msg, err := p.Request(ctx, TypeParamGet, payload)
+	if err != nil {
+		return nil, err
+	}
+	result, ok := msg.Result.(*ParamValue)
+	if !ok || result == nil {
+		return nil, fmt.Errorf("%w: unexpected param.get result %T", ErrProtocol, msg.Result)
+	}
+	return result, nil
+}
+
+// SetParam asks the pluginHost to set one active instance parameter.
+func (p *Process) SetParam(ctx context.Context, payload *ParamSet) (*ParamValue, error) {
+	if payload == nil {
+		payload = &ParamSet{}
+	}
+	msg, err := p.Request(ctx, TypeParamSet, payload)
+	if err != nil {
+		return nil, err
+	}
+	result, ok := msg.Result.(*ParamValue)
+	if !ok || result == nil {
+		return nil, fmt.Errorf("%w: unexpected param.set result %T", ErrProtocol, msg.Result)
 	}
 	return result, nil
 }
