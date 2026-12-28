@@ -58,6 +58,9 @@ type runtimeState struct {
 	endpoint *pluginhost.UDPEndpoint
 	instance *PluginInstance
 	stream   *pluginHostStream
+
+	paramStop chan struct{}
+	paramDone chan struct{}
 }
 
 func (r *runtimeState) newID() string {
@@ -153,6 +156,7 @@ func (r *runtimeState) createInstance(payloads ...*pluginhost.InstanceCreate) (*
 		return nil, pluginError(proto.ErrorCodePluginLoadFailed, "load plugin: %v", err)
 	}
 	r.instance = instance
+	r.startParamChangeDispatcher(instance)
 	info := instance.Info()
 	if info != nil && r.endpoint != nil {
 		info.UDPEndpoint = clonePluginHostEndpoint(r.endpoint)
@@ -179,6 +183,7 @@ func (r *runtimeState) destroyInstance() *proto.Error {
 		r.logWarnf("instance.destroy failed: close pluginHost UDP socket: %v", err)
 		return pluginError(proto.ErrorCodeUDPUnreachable, "close pluginHost UDP socket: %v", err)
 	}
+	r.stopParamChangeDispatcher()
 	instance := r.instance
 	r.instance = nil
 	if err := instance.Close(); err != nil {
@@ -191,8 +196,10 @@ func (r *runtimeState) destroyInstance() *proto.Error {
 
 func (r *runtimeState) closeInstance() error {
 	if r.instance == nil {
+		r.stopParamChangeDispatcher()
 		return nil
 	}
+	r.stopParamChangeDispatcher()
 	instance := r.instance
 	r.instance = nil
 	r.logDebugf("closing plugin instance: name=%q", instance.name)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	plugformat "github.com/nyarla/plugwith/format"
 	"github.com/nyarla/plugwith/network/config"
@@ -44,6 +45,9 @@ type PluginInstance struct {
 	outputs         int
 	sampleRate      uint32
 	framesPerPacket uint16
+
+	changes    *paramChangeQueue
+	paramState atomic.Pointer[paramSnapshot]
 }
 
 // NewPluginInstance loads the plugin selected by cfg and activates it with
@@ -100,7 +104,7 @@ func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 		pluginID = desc.SourceID
 	}
 
-	return &PluginInstance{
+	instance := &PluginInstance{
 		host:            host,
 		name:            desc.Name,
 		format:          formatName,
@@ -110,7 +114,10 @@ func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 		outputs:         desc.Outputs,
 		sampleRate:      cfg.Audio.SampleRate,
 		framesPerPacket: cfg.Audio.FramesPerPacket,
-	}, nil
+		changes:         newParamChangeQueue(DefaultParamChangeQueueSize),
+	}
+	instance.rebuildParamSnapshotLocked()
+	return instance, nil
 }
 
 func pluginFormatName(format plugformat.Format) string {
@@ -252,6 +259,7 @@ func (p *PluginInstance) ProcessFloat(frames int, inputs, outputs [][]float32) e
 	if _, err := p.host.ProcessFloat(frames, inputs, outputs, nil); err != nil {
 		return fmt.Errorf("process plugin: %w", err)
 	}
+	p.collectOutputParameterChanges()
 	return nil
 }
 

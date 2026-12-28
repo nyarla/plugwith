@@ -1294,6 +1294,51 @@ func (s *Server) handleNodeEvent(nodeID string, msg *proto.Message) {
 				s.bestEffortStreamClose(notice.destinationNodeID, notice.sessionID, notice.streamID, "instance lost")
 			}
 		}
+	case proto.TypeEventParamChanged:
+		payload, ok := msg.Payload.(*proto.EventParamChanged)
+		if !ok || payload == nil {
+			return
+		}
+		var ownerNodeID string
+		var sessionID string
+		var mappedInstanceID string
+		s.sessionMu.Lock()
+		sess := s.sessions[msg.SessionID]
+		if sess != nil {
+			ownerNodeID = sess.ownerNodeID
+			sessionID = sess.id
+			if sess.state != proto.SessionStopped && sess.state != proto.SessionFailed {
+				for _, inst := range sess.instances {
+					if inst.nodeID != nodeID || inst.nodeInstanceID != payload.InstanceID {
+						continue
+					}
+					if inst.state == proto.InstanceStopped || inst.state == proto.InstanceFailed {
+						continue
+					}
+					mappedInstanceID = inst.id
+					break
+				}
+			}
+		}
+		s.sessionMu.Unlock()
+		if mappedInstanceID == "" || strings.TrimSpace(ownerNodeID) == "" {
+			s.logDebugf("ignoring parameter change for unknown instance: session=%s instance=%s node=%s",
+				msg.SessionID, payload.InstanceID, nodeID)
+			return
+		}
+		forward := &proto.EventParamChanged{
+			InstanceID:  mappedInstanceID,
+			ParameterID: payload.ParameterID,
+			Value:       payload.Value,
+			Display:     payload.Display,
+		}
+		if payload.Index != nil {
+			index := *payload.Index
+			forward.Index = &index
+		}
+		s.logDebugf("parameter changed event: session=%s instance=%s parameter=%s value=%v",
+			sessionID, mappedInstanceID, forward.ParameterID, forward.Value)
+		s.forwardEventToNode(ownerNodeID, msg.Type, sessionID, forward)
 	case proto.TypeEventStreamState:
 		payload, ok := msg.Payload.(*proto.EventStreamState)
 		if !ok || payload == nil {

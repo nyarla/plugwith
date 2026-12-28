@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/pluginhost"
@@ -905,7 +906,8 @@ func (s *Supervisor) startPluginHostLocked(ctx context.Context, entry proto.Cata
 		UDP:          s.cfg.UDP,
 		Audio:        audioCfg,
 	}
-	return pluginhost.StartProcess(startCtx, pluginhost.ProcessOptions{
+	var sourceProc atomic.Pointer[pluginhost.Process]
+	proc, err := pluginhost.StartProcess(startCtx, pluginhost.ProcessOptions{
 		Executable:      s.cfg.PluginHostPath,
 		Config:          cfg,
 		Stderr:          s.opts.PluginHostStderr,
@@ -913,7 +915,62 @@ func (s *Supervisor) startPluginHostLocked(ctx context.Context, entry proto.Cata
 		RequestTimeout:  s.opts.PluginHostRequestTimeout,
 		ShutdownTimeout: s.opts.PluginHostShutdownTimeout,
 		AbortTimeout:    s.opts.PluginHostShutdownTimeout,
+		EventHandler: func(event *pluginhost.EventParamChanged) {
+			if proc := sourceProc.Load(); proc != nil {
+				s.forwardParamChangedEvent(proc, event)
+			}
+		},
 	})
+	if err != nil {
+		return nil, err
+	}
+	sourceProc.Store(proc)
+	return proc, nil
+}
+
+// forwardParamChangedEvent relays a plugin-originated parameter change from
+// the active pluginHost to the daemon with the agent-local instance ID. It
+// runs on the Process event dispatcher goroutine, outside the control request
+// loop and audio processing path. Send failures are logged and never tear down
+// the instance.
+func (s *Supervisor) forwardParamChangedEvent(proc *pluginhost.Process, event *pluginhost.EventParamChanged) {
+	if event == nil {
+		return
+	}
+	s.stateMu.Lock()
+	inst := s.instance
+	if inst == nil || inst.proc != proc || inst.stopping || s.closing {
+		s.stateMu.Unlock()
+		s.logDebugf("dropping parameter change without active instance: parameter=%s", event.ParameterID)
+		return
+	}
+	instanceID := inst.id
+	sessionID := inst.sessionID
+	conn := s.conn
+	s.stateMu.Unlock()
+	if conn == nil || s.ctx.Err() != nil {
+		return
+	}
+	payload := &proto.EventParamChanged{
+		InstanceID:  instanceID,
+		ParameterID: event.ParameterID,
+		Value:       event.Value,
+		Display:     event.Display,
+	}
+	if event.Index != nil {
+		index := *event.Index
+		payload.Index = &index
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, s.opts.PluginHostRequestTimeout)
+	err := conn.SendEvent(ctx, proto.TypeEventParamChanged, sessionID, payload)
+	cancel()
+	if err != nil {
+		s.logWarnf("failed to send parameter change event: session=%s instance=%s parameter=%s: %v",
+			sessionID, instanceID, event.ParameterID, err)
+		return
+	}
+	s.logDebugf("parameter change event forwarded: session=%s instance=%s parameter=%s value=%v",
+		sessionID, instanceID, event.ParameterID, event.Value)
 }
 
 func pluginHostChannels(base config.AudioConfig, requested proto.AudioPorts) uint16 {

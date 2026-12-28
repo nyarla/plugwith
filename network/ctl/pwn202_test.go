@@ -327,12 +327,14 @@ func TestPWN202CtlParamChangedEvents(t *testing.T) {
 			t.Fatalf("SendEvent: %v", err)
 		}
 	}
+	// The agent sends its node-local instance ID; the daemon maps it to the
+	// daemon-assigned instance ID before forwarding to the session owner.
 	send(&proto.EventParamChanged{
-		InstanceID: info.InstanceID, ParameterID: "id:1", Value: 0.25,
+		InstanceID: agent.instanceID, ParameterID: "id:1", Value: 0.25,
 		Index: &index, Display: "-6 dB",
 	})
-	// Events for another instance must not reach the parameter callback or
-	// channel, but the raw Events option still observes every daemon event.
+	// Events for an unknown node-local instance must be dropped by the daemon
+	// and must not reach the callback, channel, or raw Events option.
 	send(&proto.EventParamChanged{
 		InstanceID: "other-instance", ParameterID: "id:1", Value: 0.5,
 	})
@@ -375,15 +377,26 @@ func TestPWN202CtlParamChangedEvents(t *testing.T) {
 
 	sawRaw := 0
 	deadline := time.After(2 * time.Second)
-	for sawRaw < 2 {
+	for sawRaw < 1 {
 		select {
 		case msg := <-rawEvents:
 			if msg.Type == proto.TypeEventParamChanged {
+				if payload, ok := msg.Payload.(*proto.EventParamChanged); !ok || payload == nil ||
+					payload.InstanceID != info.InstanceID || payload.ParameterID != "id:1" {
+					t.Fatalf("raw param_changed event = %#v", msg)
+				}
 				sawRaw++
 			}
 		case <-deadline:
-			t.Fatalf("raw Events saw %d param_changed messages, want 2", sawRaw)
+			t.Fatalf("raw Events saw %d param_changed messages, want 1", sawRaw)
 		}
+	}
+	select {
+	case msg := <-rawEvents:
+		if msg.Type == proto.TypeEventParamChanged {
+			t.Fatalf("unexpected raw param_changed event for unknown instance: %#v", msg)
+		}
+	case <-time.After(80 * time.Millisecond):
 	}
 	_ = srv
 }
@@ -401,10 +414,9 @@ func TestPWN202CtlParamChangesDoNotBlockControl(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	info, err := c.CreateInstance(context.Background(), proto.PluginSelection{
+	if _, err := c.CreateInstance(context.Background(), proto.PluginSelection{
 		Format: proto.FormatCLAP, Path: testPluginPath,
-	}, nil)
-	if err != nil {
+	}, nil); err != nil {
 		t.Fatalf("CreateInstance: %v", err)
 	}
 	// Do not read ParamChanges: more events than its buffer must be dropped
@@ -412,7 +424,7 @@ func TestPWN202CtlParamChangesDoNotBlockControl(t *testing.T) {
 	for i := 0; i < ctl.DefaultParamChangeBuffer+16; i++ {
 		if err := agent.conn.SendEvent(context.Background(), proto.TypeEventParamChanged,
 			created.SessionID, &proto.EventParamChanged{
-				InstanceID: info.InstanceID, ParameterID: "id:1",
+				InstanceID: agent.instanceID, ParameterID: "id:1",
 				Value: float64(i%2) * 0.5,
 			}); err != nil {
 			t.Fatalf("SendEvent %d: %v", i, err)

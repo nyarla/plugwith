@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202 完了、PWN-203 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203 完了、PWN-204 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -277,16 +277,17 @@
 
 - **優先度**: High
 - **依存**: PWN-202
+- **状態**: 完了
 - **作業**:
-  - [ ] `runtime/pwnet-plugin-host` の処理ループで `Hosted.TakeOutputParameterChanges()` を回収し、インスタンスの安定 `parameterId` と値へ変換する。
-  - [ ] オーディオ処理スレッドからローカル IPC へ直接書き込まないよう、固定容量のリング/キューに変更を積み、専用の非オーディオ goroutine が `event.param_changed` としてエージェントへ送る。溢れた場合の方針（古い変更を捨てる、同一 ID を最新値にまとめる等）を PWN-001 に従って実装する。
-  - [ ] エージェントの `Process` イベント受信からデーモンへイベントを転送し、デーモンがセッション所有者とインスタンス ID を照合して `event.param_changed` をクライアントへ配信する。
-  - [ ] `param.set` 応答とイベント通知の順序・重複についてテスト可能な挙動を定める。必要なら設定直後の同一値通知を抑止する。
-  - [ ] プラグイン変更イベントの配送で制御プレーンの読み取りループやオーディオ処理をブロックしない。イベント送信失敗時はログに留め、音声処理を継続する。
+  - [x] `runtime/pwnet-plugin-host` の処理ループで `Hosted.TakeOutputParameterChanges()` を回収し、インスタンスの安定 `parameterId` と値へ変換する。
+  - [x] オーディオ処理スレッドからローカル IPC へ直接書き込まないよう、固定容量のリング/キューに変更を積み、専用の非オーディオ goroutine が `event.param_changed` としてエージェントへ送る。溢れた場合の方針（古い変更を捨てる、同一 ID を最新値にまとめる等）を PWN-001 に従って実装する。
+  - [x] エージェントの `Process` イベント受信からデーモンへイベントを転送し、デーモンがセッション所有者とインスタンス ID を照合して `event.param_changed` をクライアントへ配信する。
+  - [x] `param.set` 応答とイベント通知の順序・重複についてテスト可能な挙動を定める。必要なら設定直後の同一値通知を抑止する。
+  - [x] プラグイン変更イベントの配送で制御プレーンの読み取りループやオーディオ処理をブロックしない。イベント送信失敗時はログに留め、音声処理を継続する。
 - **完了条件 / テスト**:
-  - [ ] フィクスチャから発生させた output parameter change がプラグインホスト → エージェント → デーモン → ctl まで届く。
-  - [ ] キュー満杯時、接続切断時、プラグイン破棄時にオーディオ処理がブロック・クラッシュしない。
-  - [ ] イベント配送を含む経路で `event.param_changed` の型検証とセッション範囲チェックが効く。
+  - [x] フィクスチャから発生させた output parameter change がプラグインホスト → エージェント → デーモン → ctl まで届く。
+  - [x] キュー満杯時、接続切断時、プラグイン破棄時にオーディオ処理がブロック・クラッシュしない。
+  - [x] イベント配送を含む経路で `event.param_changed` の型検証とセッション範囲チェックが効く。
 
 ### PWN-204: パラメータ操作の異常系・3 形式検証
 

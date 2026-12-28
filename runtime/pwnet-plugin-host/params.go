@@ -188,6 +188,7 @@ func (p *PluginInstance) ListParams() ([]netpluginhost.ParamInfo, *proto.Error) 
 		return nil, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
 	p.refreshParamsLocked()
+	p.rebuildParamSnapshotLocked()
 	count := p.host.NumParams()
 	if count < 0 {
 		count = 0
@@ -229,6 +230,7 @@ func (p *PluginInstance) GetParam(index *int, parameterID string) (netpluginhost
 		return netpluginhost.ParamValue{}, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
 	p.refreshParamsLocked()
+	p.rebuildParamSnapshotLocked()
 	resolved, perr := p.resolveParamLocked(index, parameterID)
 	if perr != nil {
 		return netpluginhost.ParamValue{}, perr
@@ -255,6 +257,7 @@ func (p *PluginInstance) SetParam(index *int, parameterID string, value float64)
 		return netpluginhost.ParamValue{}, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
 	p.refreshParamsLocked()
+	p.rebuildParamSnapshotLocked()
 	resolved, perr := p.resolveParamLocked(index, parameterID)
 	if perr != nil {
 		return netpluginhost.ParamValue{}, perr
@@ -267,11 +270,17 @@ func (p *PluginInstance) SetParam(index *int, parameterID string, value float64)
 	// Flush deferred main-thread parameter writes and refresh quantized or
 	// plugin-updated values before building the response.
 	p.refreshParamsLocked()
+	snapshot := p.rebuildParamSnapshotLocked()
 	if resolved >= p.host.NumParams() {
 		return netpluginhost.ParamValue{}, paramNotFound("parameter %d no longer exists after update", resolved)
 	}
 	info = p.host.ParamInfo(resolved)
 	actual := p.host.ParamValue(resolved)
+	if snapshot != nil && resolved < len(snapshot.last) && snapshot.last[resolved] != nil {
+		known := snapshot.last[resolved]
+		known.bits.Store(math.Float32bits(actual))
+		known.known.Store(true)
+	}
 	display := p.host.ParamDisplayAt(resolved, actual)
 	return p.paramValueAtLocked(resolved, info, actual, display), nil
 }

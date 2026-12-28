@@ -192,7 +192,7 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 音声ストリームでは正の `channels` を必須とする。`stream.start` と
 `stream.close` は正の `streamId` を必須とする。イベントは対象の
 `instanceId` / `streamId` と、必要に応じて状態・エラー・パラメータ情報を持つ。
-`event.param_changed` は型と検証のみ定義しており、現行実装では送出しない。
+`event.param_changed` はプラグイン処理中に発生したパラメータ変更をプラグインホスト → エージェント → デーモン → セッション所有者の順で配送する（PWN-203）。
 `event.stream_state` の `packetsReceived` / `packetsLost` は任意の統計フィールド
 として定義する。
 PWN-001 で追加する `param.list` / `param.get` / `param.set`、非対称チャネル・
