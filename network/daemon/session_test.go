@@ -18,6 +18,9 @@ type agentHooks struct {
 	create       func(ctx context.Context, req *proto.Message) (any, *proto.Error, bool)
 	destroy      func(ctx context.Context, req *proto.Message) (any, *proto.Error, bool)
 	sessionClose func(ctx context.Context, req *proto.Message) (any, *proto.Error, bool)
+	paramList    func(ctx context.Context, req *proto.Message) (any, *proto.Error, bool)
+	paramGet     func(ctx context.Context, req *proto.Message) (any, *proto.Error, bool)
+	paramSet     func(ctx context.Context, req *proto.Message) (any, *proto.Error, bool)
 }
 
 type agentStub struct {
@@ -25,10 +28,13 @@ type agentStub struct {
 	nodeID atomic.Value
 	name   string
 
-	mu       sync.Mutex
-	creates  []proto.InstanceCreate
-	destroys []proto.InstanceDestroy
-	closes   []proto.SessionClose
+	mu         sync.Mutex
+	creates    []proto.InstanceCreate
+	destroys   []proto.InstanceDestroy
+	closes     []proto.SessionClose
+	paramLists []proto.ParamList
+	paramGets  []proto.ParamGet
+	paramSets  []proto.ParamSet
 
 	hooks agentHooks
 }
@@ -96,6 +102,60 @@ func (e *agentStub) handle(ctx context.Context, req *proto.Message) (any, *proto
 			}
 		}
 		return &proto.SessionClosed{SessionID: req.SessionID, State: proto.SessionStopped}, nil
+	case proto.TypeParamList:
+		payload := req.Payload.(*proto.ParamList)
+		e.mu.Lock()
+		e.paramLists = append(e.paramLists, *payload)
+		e.mu.Unlock()
+		if e.hooks.paramList != nil {
+			if result, perr, handled := e.hooks.paramList(ctx, req); handled {
+				return result, perr
+			}
+		}
+		return &proto.ParamListResult{
+			InstanceID: payload.InstanceID,
+			Parameters: []proto.ParamInfo{{
+				Index: 0, ParameterID: "id:1", Name: "Gain",
+				Value: 0.5, DefaultValue: 0.5, Display: "0.00 dB",
+				Automatable: true,
+			}},
+		}, nil
+	case proto.TypeParamGet:
+		payload := req.Payload.(*proto.ParamGet)
+		e.mu.Lock()
+		e.paramGets = append(e.paramGets, cloneParamGet(payload))
+		e.mu.Unlock()
+		if e.hooks.paramGet != nil {
+			if result, perr, handled := e.hooks.paramGet(ctx, req); handled {
+				return result, perr
+			}
+		}
+		return &proto.ParamValue{
+			InstanceID: payload.InstanceID, Index: 0, ParameterID: "id:1",
+			Value: 0.5, Display: "0.00 dB",
+		}, nil
+	case proto.TypeParamSet:
+		payload := req.Payload.(*proto.ParamSet)
+		e.mu.Lock()
+		e.paramSets = append(e.paramSets, cloneParamSet(payload))
+		e.mu.Unlock()
+		if e.hooks.paramSet != nil {
+			if result, perr, handled := e.hooks.paramSet(ctx, req); handled {
+				return result, perr
+			}
+		}
+		index := 0
+		if payload.Index != nil {
+			index = *payload.Index
+		}
+		parameterID := payload.ParameterID
+		if parameterID == "" {
+			parameterID = "id:1"
+		}
+		return &proto.ParamValue{
+			InstanceID: payload.InstanceID, Index: index, ParameterID: parameterID,
+			Value: payload.Value, Display: "set",
+		}, nil
 	default:
 		return nil, &proto.Error{Code: proto.ErrorCodeUnsupportedMessage, Message: "unsupported"}
 	}
@@ -115,6 +175,58 @@ func (e *agentStub) createRecords() []proto.InstanceCreate {
 	out := make([]proto.InstanceCreate, len(e.creates))
 	copy(out, e.creates)
 	return out
+}
+
+func (e *agentStub) paramListRecords() []proto.ParamList {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]proto.ParamList, len(e.paramLists))
+	copy(out, e.paramLists)
+	return out
+}
+
+func (e *agentStub) paramGetRecords() []proto.ParamGet {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]proto.ParamGet, len(e.paramGets))
+	for i := range e.paramGets {
+		out[i] = cloneParamGet(&e.paramGets[i])
+	}
+	return out
+}
+
+func (e *agentStub) paramSetRecords() []proto.ParamSet {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]proto.ParamSet, len(e.paramSets))
+	for i := range e.paramSets {
+		out[i] = cloneParamSet(&e.paramSets[i])
+	}
+	return out
+}
+
+func cloneParamGet(payload *proto.ParamGet) proto.ParamGet {
+	if payload == nil {
+		return proto.ParamGet{}
+	}
+	copied := *payload
+	if payload.Index != nil {
+		index := *payload.Index
+		copied.Index = &index
+	}
+	return copied
+}
+
+func cloneParamSet(payload *proto.ParamSet) proto.ParamSet {
+	if payload == nil {
+		return proto.ParamSet{}
+	}
+	copied := *payload
+	if payload.Index != nil {
+		index := *payload.Index
+		copied.Index = &index
+	}
+	return copied
 }
 
 func (e *agentStub) destroyRecords() []proto.InstanceDestroy {

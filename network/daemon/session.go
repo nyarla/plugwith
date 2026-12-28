@@ -537,6 +537,132 @@ func (s *Server) handleInstanceDestroy(ctx context.Context, node Node, req *prot
 	return &proto.InstanceDestroyed{InstanceID: payload.InstanceID, State: proto.InstanceStopped}, nil
 }
 
+func (s *Server) paramInstanceTargetLocked(sess *sessionState, node Node, sessionID, instanceID string) (string, string, *proto.Error) {
+	if sess.ownerNodeID != node.ID {
+		return "", "", sessionProtoError(proto.ErrorCodePermissionDenied,
+			"session %q belongs to another control client", sessionID)
+	}
+	if sess.state == proto.SessionStopped || sess.state == proto.SessionFailed {
+		return "", "", sessionProtoError(proto.ErrorCodeUnknownSession,
+			"session %q is %s", sessionID, sess.state)
+	}
+	inst := sess.instances[instanceID]
+	if inst == nil || inst.state == proto.InstanceStopped || inst.state == proto.InstanceFailed {
+		return "", "", sessionProtoError(proto.ErrorCodeUnknownInstance, "unknown instance %q", instanceID)
+	}
+	return inst.nodeID, inst.nodeInstanceID, nil
+}
+
+func validateParamValueResult(action string, value *proto.ParamValue, nodeInstanceID string, reqIndex *int, reqParameterID string) *proto.Error {
+	if value == nil {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "%s returned an unexpected result", action)
+	}
+	if value.InstanceID != nodeInstanceID {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"%s returned instanceId %q for %q", action, value.InstanceID, nodeInstanceID)
+	}
+	if reqIndex != nil && value.Index != *reqIndex {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"%s returned index %d for requested index %d", action, value.Index, *reqIndex)
+	}
+	if reqParameterID != "" && value.ParameterID != reqParameterID {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"%s returned parameterId %q for requested %q", action, value.ParameterID, reqParameterID)
+	}
+	return nil
+}
+
+func (s *Server) handleParamList(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.ParamList)
+	if !ok || payload == nil {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "param.list payload is required")
+	}
+	sess, perr := s.lookupOwnedSession(node, req.SessionID)
+	if perr != nil {
+		return nil, perr
+	}
+	sess.opMu.Lock()
+	defer sess.opMu.Unlock()
+
+	s.sessionMu.Lock()
+	nodeID, nodeInstanceID, perr := s.paramInstanceTargetLocked(sess, node, req.SessionID, payload.InstanceID)
+	s.sessionMu.Unlock()
+	if perr != nil {
+		return nil, perr
+	}
+
+	reqCtx, cancel := s.nodeContext(s.opts.RequestTimeout)
+	msg, err := s.Request(reqCtx, nodeID, proto.TypeParamList, req.SessionID, &proto.ParamList{InstanceID: nodeInstanceID})
+	cancel()
+	if err != nil {
+		return nil, s.mapNodeError(err, "param.list")
+	}
+	result, ok := msg.Result.(*proto.ParamListResult)
+	if !ok || result == nil {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "param.list returned an unexpected result")
+	}
+	if result.InstanceID != nodeInstanceID {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"param.list returned instanceId %q for %q", result.InstanceID, nodeInstanceID)
+	}
+	parameters := make([]proto.ParamInfo, len(result.Parameters))
+	copy(parameters, result.Parameters)
+	s.logDebugf("parameter list: session=%s instance=%s node=%s count=%d",
+		sess.id, payload.InstanceID, nodeID, len(parameters))
+	return &proto.ParamListResult{
+		InstanceID: payload.InstanceID,
+		Parameters: parameters,
+	}, nil
+}
+
+func (s *Server) handleParamGet(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.ParamGet)
+	if !ok || payload == nil {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "param.get payload is required")
+	}
+	sess, perr := s.lookupOwnedSession(node, req.SessionID)
+	if perr != nil {
+		return nil, perr
+	}
+	sess.opMu.Lock()
+	defer sess.opMu.Unlock()
+
+	s.sessionMu.Lock()
+	nodeID, nodeInstanceID, perr := s.paramInstanceTargetLocked(sess, node, req.SessionID, payload.InstanceID)
+	s.sessionMu.Unlock()
+	if perr != nil {
+		return nil, perr
+	}
+
+	forward := &proto.ParamGet{InstanceID: nodeInstanceID, ParameterID: payload.ParameterID}
+	if payload.Index != nil {
+		index := *payload.Index
+		forward.Index = &index
+	}
+	reqCtx, cancel := s.nodeContext(s.opts.RequestTimeout)
+	msg, err := s.Request(reqCtx, nodeID, proto.TypeParamGet, req.SessionID, forward)
+	cancel()
+	if err != nil {
+		return nil, s.mapNodeError(err, "param.get")
+	}
+	value, ok := msg.Result.(*proto.ParamValue)
+	if !ok {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "param.get returned an unexpected result")
+	}
+	if perr := validateParamValueResult("param.get", value, nodeInstanceID, payload.Index, payload.ParameterID); perr != nil {
+		return nil, perr
+	}
+	s.logDebugf("parameter get: session=%s instance=%s node=%s parameter=%s index=%d value=%v",
+		sess.id, payload.InstanceID, nodeID, value.ParameterID, value.Index, value.Value)
+	return &proto.ParamValue{
+		InstanceID:  payload.InstanceID,
+		Index:       value.Index,
+		ParameterID: value.ParameterID,
+		Value:       value.Value,
+		Display:     value.Display,
+	}, nil
+}
+
 func (s *Server) handleParamSet(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {
 	payload, ok := req.Payload.(*proto.ParamSet)
 	if !ok || payload == nil {
@@ -550,39 +676,33 @@ func (s *Server) handleParamSet(ctx context.Context, node Node, req *proto.Messa
 	defer sess.opMu.Unlock()
 
 	s.sessionMu.Lock()
-	if sess.ownerNodeID != node.ID {
-		s.sessionMu.Unlock()
-		return nil, sessionProtoError(proto.ErrorCodePermissionDenied, "session %q belongs to another control client", req.SessionID)
-	}
-	if sess.state == proto.SessionStopped || sess.state == proto.SessionFailed {
-		state := sess.state
-		s.sessionMu.Unlock()
-		return nil, sessionProtoError(proto.ErrorCodeUnknownSession, "session %q is %s", req.SessionID, state)
-	}
-	inst := sess.instances[payload.InstanceID]
-	if inst == nil || inst.state == proto.InstanceStopped || inst.state == proto.InstanceFailed {
-		s.sessionMu.Unlock()
-		return nil, sessionProtoError(proto.ErrorCodeUnknownInstance, "unknown instance %q", payload.InstanceID)
-	}
-	nodeID := inst.nodeID
-	nodeInstanceID := inst.nodeInstanceID
+	nodeID, nodeInstanceID, perr := s.paramInstanceTargetLocked(sess, node, req.SessionID, payload.InstanceID)
 	s.sessionMu.Unlock()
+	if perr != nil {
+		return nil, perr
+	}
 
-	forward := *payload
-	forward.InstanceID = nodeInstanceID
+	forward := &proto.ParamSet{
+		InstanceID:  nodeInstanceID,
+		ParameterID: payload.ParameterID,
+		Value:       payload.Value,
+	}
+	if payload.Index != nil {
+		index := *payload.Index
+		forward.Index = &index
+	}
 	reqCtx, cancel := s.nodeContext(s.opts.RequestTimeout)
-	msg, err := s.Request(reqCtx, nodeID, proto.TypeParamSet, req.SessionID, &forward)
+	msg, err := s.Request(reqCtx, nodeID, proto.TypeParamSet, req.SessionID, forward)
 	cancel()
 	if err != nil {
 		return nil, s.mapNodeError(err, "param.set")
 	}
 	value, ok := msg.Result.(*proto.ParamValue)
-	if !ok || value == nil {
+	if !ok {
 		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "param.set returned an unexpected result")
 	}
-	if value.InstanceID != "" && value.InstanceID != nodeInstanceID {
-		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
-			"param.set returned instanceId %q for %q", value.InstanceID, nodeInstanceID)
+	if perr := validateParamValueResult("param.set", value, nodeInstanceID, payload.Index, payload.ParameterID); perr != nil {
+		return nil, perr
 	}
 	s.logDebugf("parameter set: session=%s instance=%s node=%s parameter=%s value=%v",
 		sess.id, payload.InstanceID, nodeID, value.ParameterID, value.Value)

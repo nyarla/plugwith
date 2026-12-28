@@ -89,6 +89,7 @@ type fakeAgent struct {
 	openPayload *proto.StreamOpen
 	instanceErr *proto.Error
 	openErr     *proto.Error
+	paramHook   func(*proto.Message) (any, *proto.Error, bool)
 	sessionSeen chan struct{}
 	sessionOnce sync.Once
 }
@@ -134,6 +135,7 @@ func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.E
 	f.calls = append(f.calls, req.Type)
 	instanceErr := f.instanceErr
 	openErr := f.openErr
+	paramHook := f.paramHook
 	nodeID := f.nodeID
 	endpoint := cloneEndpoint(f.endpoint)
 	f.mu.Unlock()
@@ -183,6 +185,51 @@ func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.E
 	case proto.TypeSessionClose:
 		f.sessionOnce.Do(func() { close(f.sessionSeen) })
 		return &proto.SessionClosed{SessionID: req.SessionID, State: proto.SessionStopped}, nil
+	case proto.TypeParamList:
+		if paramHook != nil {
+			if result, perr, handled := paramHook(req); handled {
+				return result, perr
+			}
+		}
+		payload := req.Payload.(*proto.ParamList)
+		return &proto.ParamListResult{
+			InstanceID: payload.InstanceID,
+			Parameters: []proto.ParamInfo{{
+				Index: 0, ParameterID: "id:1", Name: "Gain",
+				Value: 0.5, DefaultValue: 0.5, Display: "0.00 dB",
+				Automatable: true,
+			}},
+		}, nil
+	case proto.TypeParamGet:
+		if paramHook != nil {
+			if result, perr, handled := paramHook(req); handled {
+				return result, perr
+			}
+		}
+		payload := req.Payload.(*proto.ParamGet)
+		return &proto.ParamValue{
+			InstanceID: payload.InstanceID, Index: 0, ParameterID: "id:1",
+			Value: 0.5, Display: "0.00 dB",
+		}, nil
+	case proto.TypeParamSet:
+		if paramHook != nil {
+			if result, perr, handled := paramHook(req); handled {
+				return result, perr
+			}
+		}
+		payload := req.Payload.(*proto.ParamSet)
+		index := 0
+		if payload.Index != nil {
+			index = *payload.Index
+		}
+		parameterID := payload.ParameterID
+		if parameterID == "" {
+			parameterID = "id:1"
+		}
+		return &proto.ParamValue{
+			InstanceID: payload.InstanceID, Index: index, ParameterID: parameterID,
+			Value: payload.Value, Display: "-6.00 dB",
+		}, nil
 	default:
 		return nil, &proto.Error{Code: proto.ErrorCodeUnsupportedMessage, Message: "unsupported"}
 	}
@@ -199,6 +246,12 @@ func (f *fakeAgent) setErrors(instanceErr, openErr *proto.Error) {
 	defer f.mu.Unlock()
 	f.instanceErr = instanceErr
 	f.openErr = openErr
+}
+
+func (f *fakeAgent) setParamHook(hook func(*proto.Message) (any, *proto.Error, bool)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.paramHook = hook
 }
 
 func (f *fakeAgent) setEndpoint(endpoint *proto.UDPEndpoint) {

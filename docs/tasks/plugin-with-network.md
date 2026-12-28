@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201 完了、PWN-202 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202 完了、PWN-203 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -261,16 +261,17 @@
 
 - **優先度**: High
 - **依存**: PWN-002, PWN-201
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/agent/instance.go` の要求ハンドラに `param.list` / `param.get` / `param.set` を追加し、ローカル IPC のパラメータ API へ中継する。
-  - [ ] `network/daemon` にパラメータ要求のハンドリングを追加する。セッション所有者検査、デーモンインスタンス ID からエージェント側インスタンス ID への変換、エージェントへの転送、エラー/タイムアウト処理を実装する。
-  - [ ] `network/ctl` にパラメータ API（コンテキスト付き `ListParams` / `GetParam` / `SetParam`）を追加し、応答の型検証と結果のコピーを実装する。
-  - [ ] `event.param_changed` を `ctl.Client` のイベント処理に追加し、利用者向けのコールバックまたはチャネルで通知を取得できるようにする（既存の `Events` オプションとの整合性を保つ）。
-  - [ ] 要求の並行実行・連続実行・クライアント切断時のクリーンアップを既存の制御シーケンスと矛盾なく扱う。
+  - [x] `network/agent/instance.go` の要求ハンドラに `param.list` / `param.get` / `param.set` を追加し、ローカル IPC のパラメータ API へ中継する。
+  - [x] `network/daemon` にパラメータ要求のハンドリングを追加する。セッション所有者検査、デーモンインスタンス ID からエージェント側インスタンス ID への変換、エージェントへの転送、エラー/タイムアウト処理を実装する。
+  - [x] `network/ctl` にパラメータ API（コンテキスト付き `ListParams` / `GetParam` / `SetParam`）を追加し、応答の型検証と結果のコピーを実装する。
+  - [x] `event.param_changed` を `ctl.Client` のイベント処理に追加し、利用者向けのコールバックまたはチャネルで通知を取得できるようにする（既存の `Events` オプションとの整合性を保つ）。
+  - [x] 要求の並行実行・連続実行・クライアント切断時のクリーンアップを既存の制御シーケンスと矛盾なく扱う。
 - **完了条件 / テスト**:
-  - [ ] デーモン/エージェント/ctl の単体・結合テストで、3 形式のインスタンスに対する一覧取得・値設定・再取得が成功する。
-  - [ ] 他セッションのインスタンス、別ノード、未知インスタンス、タイムアウト、プラグインホスト異常終了で適切なエラーになる。
-  - [ ] 既存の `session.create` / `connection.create` / 疑似入出力のテストが壊れない。
+  - [x] デーモン/エージェント/ctl の単体・結合テストで、3 形式のインスタンスに対する一覧取得・値設定・再取得が成功する。
+  - [x] 他セッションのインスタンス、別ノード、未知インスタンス、タイムアウト、プラグインホスト異常終了で適切なエラーになる。
+  - [x] 既存の `session.create` / `connection.create` / 疑似入出力のテストが壊れない。
 
 ### PWN-203: プラグイン起点パラメータ変更イベントの伝搬
 

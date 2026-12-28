@@ -41,6 +41,10 @@ const (
 
 	// DefaultIDPrefix is the default prefix for client-originated message IDs.
 	DefaultIDPrefix = "ctl-"
+
+	// DefaultParamChangeBuffer is the capacity of the event.param_changed
+	// notification channel delivered to callers.
+	DefaultParamChangeBuffer = 64
 )
 
 var (
@@ -85,6 +89,10 @@ type Options struct {
 	// Events receives unsolicited events from the daemon node in order. Nil
 	// drains and discards them so the transport read loop cannot block.
 	Events func(*proto.Message)
+	// ParamChanged receives validated event.param_changed notifications in
+	// order after Events filtering. It runs on the event drain goroutine; it
+	// must not block the control connection. Nil disables the callback.
+	ParamChanged func(*proto.EventParamChanged)
 	// EventBuffer is the capacity of the transport event queue.
 	EventBuffer int
 	// MaxMessageBytes is the maximum received control message size.
@@ -169,9 +177,10 @@ type Client struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	hbErrCh  chan error
-	failures chan error
-	done     chan struct{}
+	hbErrCh      chan error
+	failures     chan error
+	paramChanges chan *proto.EventParamChanged
+	done         chan struct{}
 
 	mu          sync.Mutex
 	cleanupMu   sync.Mutex
@@ -220,17 +229,18 @@ func Start(ctx context.Context, cfg config.CtlConfig, opts Options) (*Client, er
 
 	lifeCtx, cancel := context.WithCancel(ctx)
 	c := &Client{
-		cfg:         cloneConfig(cfg),
-		opts:        resolved,
-		udpConn:     udpConn,
-		endpoint:    endpoint,
-		audioConfig: audioCfg,
-		codec:       codec,
-		ctx:         lifeCtx,
-		cancel:      cancel,
-		hbErrCh:     make(chan error, 1),
-		failures:    make(chan error, 4),
-		done:        make(chan struct{}),
+		cfg:          cloneConfig(cfg),
+		opts:         resolved,
+		udpConn:      udpConn,
+		endpoint:     endpoint,
+		audioConfig:  audioCfg,
+		codec:        codec,
+		ctx:          lifeCtx,
+		cancel:       cancel,
+		hbErrCh:      make(chan error, 1),
+		failures:     make(chan error, 4),
+		paramChanges: make(chan *proto.EventParamChanged, DefaultParamChangeBuffer),
+		done:         make(chan struct{}),
 	}
 
 	dialCtx, dialCancel := context.WithTimeout(lifeCtx, resolved.ConnectTimeout)
@@ -372,6 +382,17 @@ func (c *Client) Failures() <-chan error {
 		return ch
 	}
 	return c.failures
+}
+
+// ParamChanges returns a channel receiving validated event.param_changed
+// notifications for this client. Events are delivered without blocking the
+// control connection and are dropped when the buffer is full. The channel is
+// not closed; select it together with Done.
+func (c *Client) ParamChanges() <-chan *proto.EventParamChanged {
+	if c == nil {
+		return nil
+	}
+	return c.paramChanges
 }
 
 // SessionID returns the active session ID, or an empty string.
@@ -981,6 +1002,9 @@ func (c *Client) observeEvent(msg *proto.Message) {
 		}
 		c.reportFailure(fmt.Errorf("ctl: event.instance_lost %q: %w", payload.InstanceID,
 			&proto.Error{Code: code, Message: message}))
+	case proto.TypeEventParamChanged:
+		c.observeParamChanged(msg)
+		return
 	case proto.TypeEventStreamState:
 		payload, ok := msg.Payload.(*proto.EventStreamState)
 		if !ok || payload == nil || payload.State != proto.StreamFailed {
@@ -1002,6 +1026,39 @@ func (c *Client) observeEvent(msg *proto.Message) {
 			cause = protoError(proto.ErrorCodeNodeUnavailable, "stream %d failed", payload.StreamID)
 		}
 		c.reportFailure(fmt.Errorf("ctl: event.stream_state stream %d failed: %w", payload.StreamID, cause))
+	}
+}
+
+func (c *Client) observeParamChanged(msg *proto.Message) {
+	if msg == nil {
+		return
+	}
+	payload, ok := msg.Payload.(*proto.EventParamChanged)
+	if !ok || payload == nil {
+		return
+	}
+	c.mu.Lock()
+	sessionID := c.sessionID
+	instance := c.instance
+	var instanceID string
+	if instance != nil {
+		instanceID = instance.InstanceID
+	}
+	c.mu.Unlock()
+	if msg.SessionID != "" && sessionID != "" && msg.SessionID != sessionID {
+		return
+	}
+	if instanceID != "" && payload.InstanceID != "" && payload.InstanceID != instanceID {
+		return
+	}
+	if c.opts.ParamChanged != nil {
+		c.opts.ParamChanged(cloneEventParamChanged(payload))
+	}
+	if c.paramChanges != nil {
+		select {
+		case c.paramChanges <- cloneEventParamChanged(payload):
+		default:
+		}
 	}
 }
 
@@ -1052,6 +1109,18 @@ func cloneInstance(info *proto.InstanceInfo) *proto.InstanceInfo {
 	if info.Environment != nil {
 		env := *info.Environment
 		copied.Environment = &env
+	}
+	return &copied
+}
+
+func cloneEventParamChanged(event *proto.EventParamChanged) *proto.EventParamChanged {
+	if event == nil {
+		return nil
+	}
+	copied := *event
+	if event.Index != nil {
+		index := *event.Index
+		copied.Index = &index
 	}
 	return &copied
 }

@@ -59,6 +59,10 @@ func (s *Supervisor) handleRequest(ctx context.Context, req *proto.Message) (any
 		result, perr = s.handleStreamStart(ctx, req)
 	case proto.TypeStreamClose:
 		result, perr = s.handleStreamClose(ctx, req)
+	case proto.TypeParamList:
+		result, perr = s.handleParamList(ctx, req)
+	case proto.TypeParamGet:
+		result, perr = s.handleParamGet(ctx, req)
 	case proto.TypeParamSet:
 		result, perr = s.handleParamSet(ctx, req)
 	case proto.TypeSessionClose:
@@ -243,23 +247,111 @@ func (s *Supervisor) handleInstanceDestroy(req *proto.Message) (any, *proto.Erro
 	}, nil
 }
 
+func (s *Supervisor) activeInstanceForParamLocked(sessionID, instanceID string) (*managedInstance, *proto.Error) {
+	inst, perr := s.activeInstanceForSessionLocked(sessionID)
+	if perr != nil {
+		return nil, perr
+	}
+	if inst.id != instanceID {
+		return nil, &proto.Error{
+			Code:    proto.ErrorCodeUnknownInstance,
+			Message: fmt.Sprintf("unknown instance %q", instanceID),
+		}
+	}
+	return inst, nil
+}
+
+func (s *Supervisor) handleParamList(ctx context.Context, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.ParamList)
+	if !ok || payload == nil {
+		return nil, invalidError("param.list payload is required")
+	}
+	s.stateMu.Lock()
+	inst, perr := s.activeInstanceForParamLocked(req.SessionID, payload.InstanceID)
+	if perr != nil {
+		s.stateMu.Unlock()
+		return nil, perr
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
+	result, err := inst.proc.ListParams(reqCtx)
+	cancel()
+	if err != nil {
+		perr, notice := s.handlePluginHostFailureLocked(inst, "param.list", err)
+		s.stateMu.Unlock()
+		s.sendLostNotice(notice)
+		return nil, perr
+	}
+	s.stateMu.Unlock()
+	parameters := make([]proto.ParamInfo, 0, len(result.Parameters))
+	for _, param := range result.Parameters {
+		parameters = append(parameters, proto.ParamInfo{
+			Index:        param.Index,
+			ParameterID:  param.ParameterID,
+			Name:         param.Name,
+			ShortName:    param.ShortName,
+			Module:       param.Module,
+			Unit:         param.Unit,
+			Value:        param.Value,
+			Display:      param.Display,
+			DefaultValue: param.DefaultValue,
+			StepCount:    param.StepCount,
+			Automatable:  param.Automatable,
+			ReadOnly:     param.ReadOnly,
+		})
+	}
+	s.logDebugf("parameter list: session=%s instance=%s count=%d",
+		req.SessionID, payload.InstanceID, len(parameters))
+	return &proto.ParamListResult{
+		InstanceID: payload.InstanceID,
+		Parameters: parameters,
+	}, nil
+}
+
+func (s *Supervisor) handleParamGet(ctx context.Context, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.ParamGet)
+	if !ok || payload == nil {
+		return nil, invalidError("param.get payload is required")
+	}
+	s.stateMu.Lock()
+	inst, perr := s.activeInstanceForParamLocked(req.SessionID, payload.InstanceID)
+	if perr != nil {
+		s.stateMu.Unlock()
+		return nil, perr
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
+	result, err := inst.proc.GetParam(reqCtx, &pluginhost.ParamGet{
+		Index:       payload.Index,
+		ParameterID: payload.ParameterID,
+	})
+	cancel()
+	if err != nil {
+		perr, notice := s.handlePluginHostFailureLocked(inst, "param.get", err)
+		s.stateMu.Unlock()
+		s.sendLostNotice(notice)
+		return nil, perr
+	}
+	s.stateMu.Unlock()
+	s.logDebugf("parameter get: session=%s instance=%s parameter=%s index=%d value=%v",
+		req.SessionID, payload.InstanceID, result.ParameterID, result.Index, result.Value)
+	return &proto.ParamValue{
+		InstanceID:  payload.InstanceID,
+		Index:       result.Index,
+		ParameterID: result.ParameterID,
+		Value:       result.Value,
+		Display:     result.Display,
+	}, nil
+}
+
 func (s *Supervisor) handleParamSet(ctx context.Context, req *proto.Message) (any, *proto.Error) {
 	payload, ok := req.Payload.(*proto.ParamSet)
 	if !ok || payload == nil {
 		return nil, invalidError("param.set payload is required")
 	}
 	s.stateMu.Lock()
-	inst, perr := s.activeInstanceForSessionLocked(req.SessionID)
+	inst, perr := s.activeInstanceForParamLocked(req.SessionID, payload.InstanceID)
 	if perr != nil {
 		s.stateMu.Unlock()
 		return nil, perr
-	}
-	if inst.id != payload.InstanceID {
-		s.stateMu.Unlock()
-		return nil, &proto.Error{
-			Code:    proto.ErrorCodeUnknownInstance,
-			Message: fmt.Sprintf("unknown instance %q", payload.InstanceID),
-		}
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
 	result, err := inst.proc.SetParam(reqCtx, &pluginhost.ParamSet{
