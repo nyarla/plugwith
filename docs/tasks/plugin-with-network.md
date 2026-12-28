@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105 完了、PWN-201 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201 完了、PWN-202 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -245,16 +245,17 @@
 
 - **優先度**: High
 - **依存**: PWN-003, PWN-102
+- **状態**: 完了
 - **作業**:
-  - [ ] `runtime/pwnet-plugin-host.PluginInstance` にパラメータ一覧・取得・設定のメソッドを追加し、`Hosted.NumParams` / `ParamInfo` / `ParamValue` / `SetParamValue` / `ParamDisplay` / `ParamDisplayAt` / `CanAutomate` を使う。ロックとストリーム処理の関係を既存の `ProcessFloat` / `Close` と整合させる。
-  - [ ] 安定 `parameterId` と `index` の対応を実装する。要求が `parameterId` と `index` の両方を持つ場合の優先順位・不一致の扱いを PWN-001 の決定に従う。
-  - [ ] 正規化値の範囲検証、NaN/Inf 拒否、読み取り専用パラメータの設定拒否、未知パラメータのエラーを実装する。
-  - [ ] `param.list` / `param.get` / `param.set` のローカル IPC ハンドラを実装し、プラグインホストのエラーを構造化エラーへ変換する。
-  - [ ] プラグインのパラメータ一覧が activate 後や rescan 後に変化する場合の再取得規則を決め、古い ID の要求を安全に拒否する。
+  - [x] `runtime/pwnet-plugin-host.PluginInstance` にパラメータ一覧・取得・設定のメソッドを追加し、`Hosted.NumParams` / `ParamInfo` / `ParamValue` / `SetParamValue` / `ParamDisplay` / `ParamDisplayAt` / `CanAutomate` を使う。ロックとストリーム処理の関係を既存の `ProcessFloat` / `Close` と整合させる。
+  - [x] 安定 `parameterId` と `index` の対応を実装する。要求が `parameterId` と `index` の両方を持つ場合の優先順位・不一致の扱いを PWN-001 の決定に従う。
+  - [x] 正規化値の範囲検証、NaN/Inf 拒否、読み取り専用パラメータの設定拒否、未知パラメータのエラーを実装する。
+  - [x] `param.list` / `param.get` / `param.set` のローカル IPC ハンドラを実装し、プラグインホストのエラーを構造化エラーへ変換する。
+  - [x] プラグインのパラメータ一覧が activate 後や rescan 後に変化する場合の再取得規則を決め、古い ID の要求を安全に拒否する。
 - **完了条件 / テスト**:
-  - [ ] 3 形式のフィクスチャで一覧・取得・設定・表示値取得ができる。
-  - [ ] 読み取り専用、範囲外、NaN/Inf、未知 ID、インスタンス未作成で適切なエラーになる。
-  - [ ] パラメータ操作中・オーディオ処理中にデータ競合がない（`-race` を含む単体テスト）。
+  - [x] 3 形式のフィクスチャで一覧・取得・設定・表示値取得ができる。
+  - [x] 読み取り専用、範囲外、NaN/Inf、未知 ID、インスタンス未作成で適切なエラーになる。
+  - [x] パラメータ操作中・オーディオ処理中にデータ競合がない（`-race` を含む単体テスト）。
 
 ### PWN-202: 制御プレーンのパラメータ API と ctl クライアント
 

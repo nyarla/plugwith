@@ -2,6 +2,7 @@ package pwnetpluginhost
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -31,6 +32,64 @@ func invalidParamRequest(format string, args ...any) *proto.Error {
 	}
 }
 
+func invalidParamValue(format string, args ...any) *proto.Error {
+	return &proto.Error{
+		Code:    proto.ErrorCodeInvalidParameterValue,
+		Message: fmt.Sprintf(format, args...),
+	}
+}
+
+// parseParameterID parses the stable parameterId syntax fixed by PWN-001:
+// "index:<decimal>" or "id:<decimal>" with a uint32 value and no leading zero.
+func parseParameterID(id string) (prefix string, number uint32, ok bool) {
+	prefix, value, found := strings.Cut(id, ":")
+	if !found || (prefix != "id" && prefix != "index") || value == "" {
+		return "", 0, false
+	}
+	if len(value) > 1 && value[0] == '0' {
+		return "", 0, false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return "", 0, false
+		}
+	}
+	parsed, err := strconv.ParseUint(value, 10, 32)
+	if err != nil {
+		return "", 0, false
+	}
+	return prefix, uint32(parsed), true
+}
+
+func validateParamSelector(index *int, parameterID string) *proto.Error {
+	if index == nil && parameterID == "" {
+		return invalidParamRequest("parameter index or parameterId is required")
+	}
+	if index != nil && *index < 0 {
+		return invalidParamRequest("parameter index must not be negative")
+	}
+	if parameterID != "" {
+		if _, _, ok := parseParameterID(parameterID); !ok {
+			return invalidParamRequest("parameterId %q has invalid syntax", parameterID)
+		}
+	}
+	return nil
+}
+
+func validateParamValue(value float64) *proto.Error {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 1 {
+		return invalidParamValue("parameter value must be finite and between 0 and 1")
+	}
+	return nil
+}
+
+// refreshParamsLocked updates the Hosted parameter table and values on the
+// plugin main thread. PWN-001 requires param.* requests to resolve against the
+// latest table after activate, restart, or rescan requests.
+func (p *PluginInstance) refreshParamsLocked() {
+	p.host.EditorIdle()
+}
+
 func (p *PluginInstance) parameterIDLocked(index int, info pluginhost.ParamInfo) string {
 	if p.format == netpluginhost.PluginFormatVST2 {
 		return "index:" + strconv.Itoa(index)
@@ -43,31 +102,25 @@ func (p *PluginInstance) resolveParamLocked(index *int, parameterID string) (int
 		return 0, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "plugin instance is not active"}
 	}
 	count := p.host.NumParams()
+	if count < 0 {
+		count = 0
+	}
 	resolveID := func(id string) (int, bool) {
-		prefix, value, ok := strings.Cut(id, ":")
+		prefix, number, ok := parseParameterID(id)
 		if !ok {
 			return 0, false
 		}
-		number, err := strconv.ParseUint(value, 10, 32)
-		if err != nil {
-			return 0, false
-		}
 		if p.format == netpluginhost.PluginFormatVST2 {
-			if prefix != "index" {
+			if prefix != "index" || uint64(number) >= uint64(count) {
 				return 0, false
 			}
-			idx := int(number)
-			if idx < 0 || idx >= count {
-				return 0, false
-			}
-			return idx, true
+			return int(number), true
 		}
 		if prefix != "id" {
 			return 0, false
 		}
-		want := uint32(number)
 		for i := 0; i < count; i++ {
-			if p.host.ParamInfo(i).ID == want {
+			if p.host.ParamInfo(i).ID == number {
 				return i, true
 			}
 		}
@@ -76,7 +129,10 @@ func (p *PluginInstance) resolveParamLocked(index *int, parameterID string) (int
 
 	indexResolved := -1
 	if index != nil {
-		if *index < 0 || *index >= count {
+		if *index < 0 {
+			return 0, invalidParamRequest("parameter index must not be negative")
+		}
+		if *index >= count {
 			return 0, paramNotFound("parameter index %d does not exist", *index)
 		}
 		indexResolved = *index
@@ -107,10 +163,14 @@ func (p *PluginInstance) resolveParamLocked(index *int, parameterID string) (int
 
 func (p *PluginInstance) paramValueLocked(index int, display string) netpluginhost.ParamValue {
 	info := p.host.ParamInfo(index)
+	return p.paramValueAtLocked(index, info, p.host.ParamValue(index), display)
+}
+
+func (p *PluginInstance) paramValueAtLocked(index int, info pluginhost.ParamInfo, value float32, display string) netpluginhost.ParamValue {
 	return netpluginhost.ParamValue{
 		Index:       index,
 		ParameterID: p.parameterIDLocked(index, info),
-		Value:       float64(p.host.ParamValue(index)),
+		Value:       float64(value),
 		Display:     display,
 	}
 }
@@ -120,12 +180,18 @@ func (p *PluginInstance) ListParams() ([]netpluginhost.ParamInfo, *proto.Error) 
 	if p == nil {
 		return nil, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
+	p.paramMu.Lock()
+	defer p.paramMu.Unlock()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.host == nil {
 		return nil, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
+	p.refreshParamsLocked()
 	count := p.host.NumParams()
+	if count < 0 {
+		count = 0
+	}
 	params := make([]netpluginhost.ParamInfo, 0, count)
 	for index := 0; index < count; index++ {
 		info := p.host.ParamInfo(index)
@@ -152,11 +218,17 @@ func (p *PluginInstance) GetParam(index *int, parameterID string) (netpluginhost
 	if p == nil {
 		return netpluginhost.ParamValue{}, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
+	if perr := validateParamSelector(index, parameterID); perr != nil {
+		return netpluginhost.ParamValue{}, perr
+	}
+	p.paramMu.Lock()
+	defer p.paramMu.Unlock()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.host == nil {
 		return netpluginhost.ParamValue{}, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
+	p.refreshParamsLocked()
 	resolved, perr := p.resolveParamLocked(index, parameterID)
 	if perr != nil {
 		return netpluginhost.ParamValue{}, perr
@@ -169,11 +241,20 @@ func (p *PluginInstance) SetParam(index *int, parameterID string, value float64)
 	if p == nil {
 		return netpluginhost.ParamValue{}, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
+	if perr := validateParamSelector(index, parameterID); perr != nil {
+		return netpluginhost.ParamValue{}, perr
+	}
+	if perr := validateParamValue(value); perr != nil {
+		return netpluginhost.ParamValue{}, perr
+	}
+	p.paramMu.Lock()
+	defer p.paramMu.Unlock()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.host == nil {
 		return netpluginhost.ParamValue{}, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
+	p.refreshParamsLocked()
 	resolved, perr := p.resolveParamLocked(index, parameterID)
 	if perr != nil {
 		return netpluginhost.ParamValue{}, perr
@@ -183,8 +264,16 @@ func (p *PluginInstance) SetParam(index *int, parameterID string, value float64)
 		return netpluginhost.ParamValue{}, paramReadOnly("parameter %d is read-only", resolved)
 	}
 	p.host.SetParamValue(resolved, float32(value))
-	display := p.host.ParamDisplayAt(resolved, float32(value))
-	return p.paramValueLocked(resolved, display), nil
+	// Flush deferred main-thread parameter writes and refresh quantized or
+	// plugin-updated values before building the response.
+	p.refreshParamsLocked()
+	if resolved >= p.host.NumParams() {
+		return netpluginhost.ParamValue{}, paramNotFound("parameter %d no longer exists after update", resolved)
+	}
+	info = p.host.ParamInfo(resolved)
+	actual := p.host.ParamValue(resolved)
+	display := p.host.ParamDisplayAt(resolved, actual)
+	return p.paramValueAtLocked(resolved, info, actual, display), nil
 }
 
 func (r *runtimeState) listParams() (*netpluginhost.ParamListResult, *proto.Error) {
@@ -199,6 +288,9 @@ func (r *runtimeState) listParams() (*netpluginhost.ParamListResult, *proto.Erro
 }
 
 func (r *runtimeState) getParam(payload *netpluginhost.ParamGet) (*netpluginhost.ParamValue, *proto.Error) {
+	if payload == nil {
+		return nil, invalid("param.get payload is required")
+	}
 	if r.instance == nil {
 		return nil, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}
@@ -210,6 +302,9 @@ func (r *runtimeState) getParam(payload *netpluginhost.ParamGet) (*netpluginhost
 }
 
 func (r *runtimeState) setParam(payload *netpluginhost.ParamSet) (*netpluginhost.ParamValue, *proto.Error) {
+	if payload == nil {
+		return nil, invalid("param.set payload is required")
+	}
 	if r.instance == nil {
 		return nil, &proto.Error{Code: proto.ErrorCodeUnknownInstance, Message: "pluginHost has no active plugin instance"}
 	}

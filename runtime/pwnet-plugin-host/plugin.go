@@ -32,7 +32,8 @@ var (
 // is loaded with its real audio port layout, including asymmetric and
 // zero-channel directions.
 type PluginInstance struct {
-	mu sync.RWMutex
+	mu      sync.RWMutex
+	paramMu sync.Mutex
 
 	host            pluginhost.Hosted
 	name            string
