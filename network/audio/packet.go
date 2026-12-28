@@ -3,8 +3,9 @@
 //
 // PWN-001 fixes the media=midi payload format and validation limits in
 // docs/network/spec.md (section "任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様
-// （PWN-001 で確定）"). This package currently implements the NET-003 audio
-// codec only; PWN-306 adds the MIDI codec without changing the audio format.
+// （PWN-001 で確定）"). This package implements both the audio codec fixed by
+// NET-003/PWN-301 and the MIDI codec fixed by PWN-306 without changing the
+// 32-byte header or audio packet format.
 package audio
 
 import (
@@ -48,6 +49,10 @@ const (
 
 	// MaxPayloadSize is the default maximum payload carried by one data packet.
 	MaxPayloadSize = MaxPacketSize - HeaderSize
+
+	// MIDIEventHeaderSize is the fixed per-event header size in a MIDI
+	// payload: u16 frameOffset plus u16 length.
+	MIDIEventHeaderSize = 4
 )
 
 var (
@@ -67,9 +72,9 @@ type Media uint8
 const (
 	// MediaAudio is float32 planar audio.
 	MediaAudio Media = 1
-	// MediaMIDI is the MIDI media value. PWN-001 fixes the MIDI 1.0 event
-	// payload format (u16 frameOffset, u16 length, data[length]); the current
-	// audio codec still rejects MIDI until PWN-306 implements its codec.
+	// MediaMIDI is the MIDI media value. The payload is a sequence of
+	// u16 frameOffset, u16 length, and raw MIDI 1.0 message bytes as fixed by
+	// PWN-001 and implemented by the PWN-306 codec methods.
 	MediaMIDI Media = 2
 )
 
@@ -90,16 +95,21 @@ const (
 )
 
 // Config configures a Codec. The zero value is invalid; start from
-// DefaultConfig and replace the parameters that differ. The 32-byte header
-// layout and float32 planar sample encoding remain fixed wire format.
+// DefaultConfig for audio or DefaultMIDIConfig for MIDI and replace the
+// parameters that differ. The 32-byte header layout remains fixed wire format.
 //
+// Media selects audio or MIDI packets. The zero value is treated as
+// MediaAudio for backward compatibility with existing audio Config literals.
 // Channels is the legacy symmetric channel count. For asymmetric audio
 // streams, SendChannels and ReceiveChannels specify the encoded (send) and
 // decoded (receive) channel counts independently. When either directional
 // field is non-zero it takes precedence over Channels, and one direction may
 // be zero (for example a generator with 0 inputs and 2 outputs). When both
-// directional fields are zero, Channels is used for both directions.
+// directional fields are zero, Channels is used for both directions. For
+// MediaMIDI the channel fields are ignored and EncodeMIDI/DecodeMIDI use the
+// variable-length event payload format instead of the fixed audio payload.
 type Config struct {
+	Media           Media
 	SampleRate      uint32
 	Channels        uint16
 	SendChannels    uint16
@@ -110,9 +120,10 @@ type Config struct {
 	Magic           string
 }
 
-// DefaultConfig returns the default PoC configuration.
+// DefaultConfig returns the default PoC audio configuration.
 func DefaultConfig() Config {
 	return Config{
+		Media:           MediaAudio,
 		SampleRate:      SampleRate,
 		Channels:        Channels,
 		FramesPerPacket: FramesPerPacket,
@@ -120,6 +131,25 @@ func DefaultConfig() Config {
 		Version:         PacketVersion,
 		Magic:           Magic,
 	}
+}
+
+// DefaultMIDIConfig returns the default MIDI codec configuration. It shares
+// the 32-byte header, 48 kHz sample rate, 128 frames per packet and 1200-byte
+// MTU limit with the audio default, with no audio channels.
+func DefaultMIDIConfig() Config {
+	cfg := DefaultConfig()
+	cfg.Media = MediaMIDI
+	cfg.Channels = 0
+	cfg.SendChannels = 0
+	cfg.ReceiveChannels = 0
+	return cfg
+}
+
+func (c Config) resolvedMedia() Media {
+	if c.Media == 0 {
+		return MediaAudio
+	}
+	return c.Media
 }
 
 func (c Config) directionalChannels() bool {
@@ -195,13 +225,12 @@ func (c Config) MaxPayloadSize() int {
 
 // Validate checks that the configured parameters describe a valid codec.
 func (c Config) Validate() error {
+	media := c.resolvedMedia()
+	if !media.valid() {
+		return fmt.Errorf("%w: media %d is not audio or midi", ErrInvalidConfig, c.Media)
+	}
 	if c.SampleRate == 0 {
 		return fmt.Errorf("%w: sample rate must be positive", ErrInvalidConfig)
-	}
-	sendChannels := c.sendChannels()
-	receiveChannels := c.receiveChannels()
-	if sendChannels == 0 && receiveChannels == 0 {
-		return fmt.Errorf("%w: channels must be positive", ErrInvalidConfig)
 	}
 	if c.FramesPerPacket == 0 {
 		return fmt.Errorf("%w: frames per packet must be positive", ErrInvalidConfig)
@@ -217,6 +246,14 @@ func (c Config) Validate() error {
 	}
 	if uint64(c.MaxPacketSize) > uint64(HeaderSize)+math.MaxUint16 {
 		return fmt.Errorf("%w: max packet size %d exceeds payload length field capacity", ErrInvalidConfig, c.MaxPacketSize)
+	}
+	if media == MediaMIDI {
+		return nil
+	}
+	sendChannels := c.sendChannels()
+	receiveChannels := c.receiveChannels()
+	if sendChannels == 0 && receiveChannels == 0 {
+		return fmt.Errorf("%w: channels must be positive", ErrInvalidConfig)
 	}
 	maxPayload := uint64(c.MaxPacketSize - HeaderSize)
 	for _, channels := range []uint16{sendChannels, receiveChannels} {
@@ -251,6 +288,28 @@ type AudioPacket struct {
 	SamplePos uint64
 	Frames    uint16
 	Samples   []float32
+}
+
+// MIDIEvent is one raw MIDI 1.0 message at a frame offset within a MIDI
+// packet block. FrameOffset must be less than the packet's Frames. Data is a
+// complete MIDI message: a channel or system message of its standard length,
+// or a SysEx message starting with 0xF0 and ending with 0xF7.
+type MIDIEvent struct {
+	FrameOffset uint16
+	Data        []byte
+}
+
+// MIDIPacket is one decoded or to-be-encoded MIDI packet. Events are kept in
+// wire order; at least one event is required and empty packets are not
+// encoded. Frames covers the stream block, and each event's absolute sample
+// position is SamplePos + FrameOffset.
+type MIDIPacket struct {
+	Flags     Flags
+	StreamID  uint64
+	Sequence  uint32
+	SamplePos uint64
+	Frames    uint16
+	Events    []MIDIEvent
 }
 
 func invalidf(format string, args ...any) error {

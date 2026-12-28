@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305 完了、PWN-306 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306 完了、PWN-307 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -396,16 +396,17 @@
 
 - **優先度**: High
 - **依存**: PWN-001
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/audio/packet.go` / `codec.go` に `media = midi` のパケット型とエンコード・デコード API を追加する。`docs/network/draft.md` のペイロード形式（`u16 frameOffset`、`u16 length`、`u8 data[length]` の繰り返し）を実装する。
-  - [ ] 32 バイトの既存ヘッダを共有し、`media = midi`、`frames`、`payloadLen`、`sequence`、`samplePos`、`flags` の検証を行う。`frameOffset < frames`、`length > 0`、イベント列の境界、`payloadLen` の一致、MTU 上限を検証し、切り詰め・過大長でパニックや過大割り当てを起こさない。
-  - [ ] `Data` は MIDI 1.0 の生メッセージ列（1〜3 バイトの通常メッセージおよび SysEx）を扱う。1 パケットのペイロード上限を超える SysEx は v1 では送信不可としてエラーにし、フラグメント化は行わない。
-  - [ ] 受信側でイベントを呼び出し元バッファへデコードできるようにし、通常のリアルタイム経路で不要な割り当てを増やさない。
-  - [ ] 既存の音声パケット API とゴールデン形式を変更しない。`MediaMIDI` を「予約値」として拒否する既存テストを新しい仕様に合わせて更新する。
+  - [x] `network/audio/packet.go` / `codec.go` に `media = midi` のパケット型とエンコード・デコード API を追加する。`docs/network/draft.md` のペイロード形式（`u16 frameOffset`、`u16 length`、`u8 data[length]` の繰り返し）を実装する。
+  - [x] 32 バイトの既存ヘッダを共有し、`media = midi`、`frames`、`payloadLen`、`sequence`、`samplePos`、`flags` の検証を行う。`frameOffset < frames`、`length > 0`、イベント列の境界、`payloadLen` の一致、MTU 上限を検証し、切り詰め・過大長でパニックや過大割り当てを起こさない。
+  - [x] `Data` は MIDI 1.0 の生メッセージ列（1〜3 バイトの通常メッセージおよび SysEx）を扱う。1 パケットのペイロード上限を超える SysEx は v1 では送信不可としてエラーにし、フラグメント化は行わない。
+  - [x] 受信側でイベントを呼び出し元バッファへデコードできるようにし、通常のリアルタイム経路で不要な割り当てを増やさない。
+  - [x] 既存の音声パケット API とゴールデン形式を変更しない。`MediaMIDI` を「予約値」として拒否する既存テストを新しい仕様に合わせて更新する。
 - **完了条件 / テスト**:
-  - [ ] 音声パケットの既存テストがすべて成功する。
-  - [ ] MIDI パケットの正常系（複数イベント、frameOffset、SysEx、空でない最小ペイロード）、不正ヘッダ、不正 length、境界外 frameOffset、上限超過 SysEx、切り詰め、未知ストリーム、MTU 超過の単体テストがある。
-  - [ ] エンコード→デコードのラウンドトリップでイベント順序・フレームオフセット・データが保存される。
+  - [x] 音声パケットの既存テストがすべて成功する。
+  - [x] MIDI パケットの正常系（複数イベント、frameOffset、SysEx、空でない最小ペイロード）、不正ヘッダ、不正 length、境界外 frameOffset、上限超過 SysEx、切り詰め、未知ストリーム、MTU 超過の単体テストがある。
+  - [x] エンコード→デコードのラウンドトリップでイベント順序・フレームオフセット・データが保存される。
 
 ### PWN-307: 制御プレーン・エージェント・デーモンの MIDI ストリーム対応
 

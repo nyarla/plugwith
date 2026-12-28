@@ -351,7 +351,7 @@ PoC のデータプレーンでコントロールクライアントとプラグ�
 | --- | --- | --- | --- |
 | 0 | 4 | `magic` | `Config.Magic`（デフォルトは `"PWDP"`） |
 | 4 | 1 | `version` | `Config.Version`（デフォルトは `1`、0 は設定不正） |
-| 5 | 1 | `media` | `1` = audio、`2` = midi（PoC では予約。音声コーデックは `1` のみ受理） |
+| 5 | 1 | `media` | `1` = audio、`2` = midi（音声デコーダは `1`、MIDI デコーダは `2` のみ受理） |
 | 6 | 2 | `flags` | bit0 = discontinuity、bit1 = silence。他のビットは 0 のみ受理 |
 | 8 | 8 | `streamId` | 制御プレーンが割り当てたストリーム ID（0 は不正） |
 | 16 | 4 | `sequence` | ストリームごとのパケット連番。uint32 でラップする |
@@ -378,6 +378,10 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
   `EncodeAudio` / `AppendAudio` / `DecodeAudio` / `DecodeAudioInto` を
   提供する。パッケージ関数（`EncodeHeader` など）は `DefaultCodec()` を
   使う。`DecodeAudio` は受信側が扱う期待 `streamID` を受け取る。
+  PWN-306 で `DefaultMIDIConfig` / `DefaultMIDICodec` / `Codec.EncodeMIDI` /
+  `Codec.AppendMIDI` / `Codec.DecodeMIDI` / `Codec.DecodeMIDIInto` と対応する
+  パッケージ関数を追加した。`Config.Media` は `audio` / `midi` を選び、ゼロ値は
+  既存の音声設定リテラルとの互換のため `MediaAudio` として扱う。
 - 切り詰めヘッダ、マジック不一致、未知の `media`、未知の `flags`、
   0 の `streamId` / `frames`、`frames` の設定不一致、`payloadLen` の不一致、
   ペイロードの切り詰め、余分な末尾バイト、`MaxPacketSize` / payload 上限超の
@@ -398,8 +402,9 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
   呼び出し側スライスを再利用する。
 - 不正パケットではパニックせず、未初期化の `AudioPacket` とエラーを返す。
   エンコード失敗時は `AppendAudio` の出力先を変更しない。
-- `media = 2`（MIDI）のヘッダは形式として予約するが、PoC の音声デコードは
-  受理しない。
+- 音声デコーダは `media = 1`（audio）のみ受理し、MIDI パケットは拒否する。
+  MIDI コーデックのペイロード・MIDI メッセージ検証とバッファ再利用は
+  「MIDI ストリーム」節および PWN-306 の実装に従う。
 
 ## PoC 設定と CLI 引数（NET-004 で確定）
 
@@ -2167,6 +2172,13 @@ repeat:
     エンコード時はエラー、送信側では送信不可として統計に記録する。
   - 不正な `media` / `streamId` / 送信元 / `frames` / `payloadLen` / `frameOffset` /
     未知ストリーム / MTU 超過は破棄し、パニックや過大割り当てを起こさない。
+- PWN-306 の `network/audio` 実装は `MIDIPacket` / `MIDIEvent` と
+  `EncodeMIDI` / `AppendMIDI` / `DecodeMIDI` / `DecodeMIDIInto` を提供する。
+  エンコードはイベントを入力順のままワイヤ形式へ書き出し、空パケット・
+  イベントなし・上限超過イベントを `ErrInvalidPacket` で拒否する。
+  `DecodeMIDIInto` は全ヘッダ・ペイロード・MIDI メッセージを検証してから
+  呼び出し側のイベントスライスと Data バッファを再利用してコピーし、エラー時は
+  出力先を変更しない。
 - イベントは音声と同じ `samplePos` 軸を持ち、絶対サンプル位置は
   `samplePos + frameOffset` とする。MIDI パケットの `sequence` は送信した MIDI
   パケットごとに 1 ずつ進み、`samplePos` はそのパケットが覆うブロックの先頭を

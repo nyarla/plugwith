@@ -342,7 +342,8 @@ README の「今後の予定」と現行コードの残課題から、最終ゴ�
 | WebSocket トランスポート | 接続・要求応答・イベント | `/v1/control`、JSON text frame のみ、既定 8 MiB 上限、要求 ID 対応付け、タイムアウト、順序付きイベントとバックプレッシャー、切断・ポリシー違反時の接続終了、ハンドラ panic のエラー応答化 |
 | WebSocket トランスポート | サーバ保護 | 同一ホストからの Origin を既定で受理し、クロスオリジンは明示設定時のみ許可する。平文 `ws://` の信頼できる LAN 前提 |
 | UDP 音声コーデック | 音声パケットのエンコード・デコード | 32 バイト固定ヘッダ、float32 planar LE、`PWDP` マジック、version / media / flags / streamId / sequence / frames / payloadLen / samplePos。サンプルレート・送受信方向別チャネル数（`SendChannels` / `ReceiveChannels`、従来の対称 `Channels` も互換）・パケット長・MTU 上限を設定可能（PWN-301） |
-| UDP 音声コーデック | 入力検証 | 切り詰め・マジック不一致・未知 media / flags・不正 frames / payloadLen・version 不一致・未知ストリーム・上限超過をエラーにし、パニックや過大割り当てを起こさない。現状は音声 media のみ受理し、MIDI は予約値 |
+| UDP 音声コーデック | 入力検証 | 切り詰め・マジック不一致・未知 media / flags・不正 frames / payloadLen・version 不一致・未知ストリーム・上限超過をエラーにし、パニックや過大割り当てを起こさない。音声デコーダは audio media のみ受理し、MIDI media は音声として拒否する |
+| UDP MIDI コーデック | MIDI パケットのエンコード・デコード | PWN-306 で `media = midi` のイベント列（`u16 frameOffset`、`u16 length`、`u8 data[length]`）と `DefaultMIDIConfig` / `DefaultMIDICodec` / `EncodeMIDI` / `AppendMIDI` / `DecodeMIDI` / `DecodeMIDIInto` を実装した。32 バイトヘッダと MTU 上限を共有し、`payloadLen` の完全一致、`frameOffset < frames`、`length > 0`、イベント境界、MIDI 1.0 の通常メッセージ長・7 ビットデータ・SysEx の `0xF0`〜`0xF7` を検証する。上限超過 SysEx は分割せずエラーとし、`DecodeMIDIInto` はイベント配列とデータバッファを再利用する |
 | 設定・CLI | 4 プロセスの設定とフラグ | デーモン・エージェント・プラグインホスト・コントロールクライアントの既定値、CLI フラグ、音声パラメータ上書き、UDP ポート範囲、URL・アドレス検証、位置引数・数値上限の検証 |
 | 設定・CLI | ログ設定 | `pwnet-daemon` / `pwnet-agent` / `pwnet-plugin-host` が `logging` を使い、コマンド別環境変数 → `PWNET_LOG_*` → `PLUGWITH_LOG_*`、CLI フラグ優先で設定する。プラグインホストは標準出力を IPC 専用にし標準エラー出力へログを出す |
 | フィクスチャ | CLAP `gain` 検証基盤 | 共通ビルダー、固定入力波形 `ramp-pair-v1`、ゴールデン JSON と比較関数。loopback テストの期待値に使う |
@@ -369,7 +370,7 @@ README の「今後の予定」と現行コードの残課題から、最終ゴ�
 | 実行環境 | Wine prefix 上の Windows プラグイン | Windows 版プラグインホストを Wine prefix 内で起動し、Windows 版 VST2 / VST3（必要なら CLAP）を読み込む経路は未実装。prefix・アーキテクチャ選択、wineserver の扱い、ヘッドレス実行、環境ごとのカタログが必要 |
 | 実行環境 | ネイティブ Windows / macOS プラグインホスト | OS 別ローダ、PE / Mach-O / バンドル解決、VST3 の OS 別境界、OS 別 IPC 共有ドメイン、対象 OS ごとのビルドと CI は未実装。現行 `lib/*` は Linux 前提部分がある |
 | state | `state.save` / `state.load` | プラグイン state の保存・復元、サイズ上限（既定 8 MiB、`state_too_large`）、JSON base64 転送、復元失敗時のロールバック、環境間互換性の扱いは未実装 |
-| MIDI | MIDI ストリーム | UDP の `media = midi` ペイロード仕様（イベント列、フレームオフセット、長さ制限）、プラグインへの MIDI 入出力、JACK MIDI とのブリッジは未実装。現行コーデックは音声のみ受理する。パケット形式・同期・ストリーム仕様は `spec.md` の PWN-001 節で確定済み（実装は PWN-306〜310） |
+| MIDI | MIDI ストリーム | PWN-306 で UDP の `media = midi` パケットコーデック（イベント列、フレームオフセット、長さ制限、MIDI 1.0 メッセージ検証、MTU 上限）は実装済み。制御プレーン・エージェント・デーモン・プラグインホストの MIDI ストリーム処理、プラグインへの MIDI 入出力、JACK MIDI とのブリッジは未実装。パケット形式・同期・ストリーム仕様は `spec.md` の PWN-001 節で確定済み（実装は PWN-307〜310） |
 | 音声処理 | リアルタイム音声ループとパケット化 | PWN-301 で非対称チャネル・片方向 0 チャネル・ストリーム別 `framesPerPacket` の交渉と方向別コーデック、PWN-302 で受信ループと処理ポンプの分離・入力順序バッファ、PWN-303 で単調時計に基づく `framesPerPacket` 周期の連続処理ポンプ・欠落ブロックの無音補完・連続出力パケット化・プラグインブロックとの分割/結合・共通 `startSamplePos` フレームクロックを実装した。送信エラーは統計に記録して継続し、プラグイン処理エラーはストリームを停止してエージェントへ `event.stream_state`（failed）を通知する。ジッタバッファの動的調整・クロックドリフト補正は未実装 |
 | 音声処理 | ジッタバッファと順序・損失処理 | PWN-302 で固定容量の入力順序バッファを実装した。`streamId` / `sequence` / `samplePos` / `frames` と送信元を検証し、重複・古いパケット・未来すぎるパケットの破棄、順序入れ替えの並べ替え、上限超過時の最古要素の破棄、欠落ブロックの無音補完と `FlagSilence` / `FlagDiscontinuity` 付与、受信統計（received / accepted / dropped / stale / duplicate / reordered / lost / overflow / processed / output / send-errors など）の保持とストリーム終了時ログ出力を行う。ジッタバッファ目標値の動的設定やクロックドリフト補正は未実装 |
 | 音声処理 | クロックドリフトとレイテンシ表示 | バッファ量監視、フレーム挿入・間引き、latency / tail を含むレイテンシ目安の報告、統計・品質表示は未実装 |

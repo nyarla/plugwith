@@ -85,6 +85,7 @@ func TestFixedParameters(t *testing.T) {
 		t.Fatalf("MaxPayloadSize = %d, want 1168", MaxPayloadSize)
 	}
 	if got, want := DefaultConfig(), (Config{
+		Media:           MediaAudio,
 		SampleRate:      48000,
 		Channels:        2,
 		FramesPerPacket: 128,
@@ -783,7 +784,7 @@ func TestDecodeAudioInvalidPackets(t *testing.T) {
 		{name: "bad magic", data: mutate(func(b []byte) { b[0] = 'X' }), want: ErrInvalidPacket},
 		{name: "version zero", data: mutate(func(b []byte) { b[4] = 0 }), want: ErrUnsupportedVersion},
 		{name: "version two", data: mutate(func(b []byte) { b[4] = 2 }), want: ErrUnsupportedVersion},
-		{name: "midi media", data: mutate(func(b []byte) { b[5] = byte(MediaMIDI) }), want: ErrInvalidPacket},
+		{name: "midi media rejected by audio decoder", data: mutate(func(b []byte) { b[5] = byte(MediaMIDI) }), want: ErrInvalidPacket},
 		{name: "unknown media", data: mutate(func(b []byte) { b[5] = 3 }), want: ErrInvalidPacket},
 		{name: "unknown flags", data: mutate(func(b []byte) { b[6] = 0x04 }), want: ErrInvalidPacket},
 		{name: "zero stream", data: mutate(func(b []byte) {
