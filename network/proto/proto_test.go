@@ -1075,3 +1075,739 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+func intPtr(v int) *int          { return &v }
+func uint16Ptr(v uint16) *uint16 { return &v }
+
+func TestPWN002RoundTripNewMessages(t *testing.T) {
+	sessionID := "s-1"
+	paramList := mustRequest(t, "req-param-list", TypeParamList, sessionID, &ParamList{InstanceID: "inst-1"})
+	paramGet := mustRequest(t, "req-param-get", TypeParamGet, sessionID, &ParamGet{
+		InstanceID:  "inst-1",
+		ParameterID: "id:1",
+	})
+	paramGetIndexZero := mustRequest(t, "req-param-get-zero", TypeParamGet, sessionID, &ParamGet{
+		InstanceID: "inst-1",
+		Index:      intPtr(0),
+	})
+	paramSet := mustRequest(t, "req-param-set", TypeParamSet, sessionID, &ParamSet{
+		InstanceID:  "inst-1",
+		Index:       intPtr(0),
+		ParameterID: "id:1",
+		Value:       0.35,
+	})
+	paramInfo := ParamInfo{
+		Index:        0,
+		ParameterID:  "id:1",
+		Name:         "Gain",
+		ShortName:    "Gain",
+		Module:       "main",
+		Unit:         "dB",
+		Value:        0.35,
+		Display:      "-6.0 dB",
+		DefaultValue: 0.5,
+		StepCount:    0,
+		Automatable:  true,
+		ReadOnly:     false,
+	}
+	paramListResult := &ParamListResult{
+		InstanceID: "inst-1",
+		Parameters: []ParamInfo{paramInfo, {
+			Index:        1,
+			ParameterID:  "id:2",
+			Name:         "Bypass",
+			Value:        0,
+			DefaultValue: 0,
+			StepCount:    1,
+			ReadOnly:     true,
+		}},
+	}
+	paramValue := &ParamValue{
+		InstanceID:  "inst-1",
+		Index:       0,
+		ParameterID: "id:1",
+		Value:       0.35,
+		Display:     "-6.0 dB",
+	}
+	instanceInfo := &InstanceInfo{
+		InstanceID:      "inst-1",
+		NodeID:          "node-1",
+		UDPEndpoint:     &UDPEndpoint{Host: "127.0.0.1", Port: 19003},
+		Ports:           AudioPorts{AudioIn: 2, AudioOut: 1, MidiIn: 1, MidiOut: 1},
+		Format:          FormatVST3,
+		Name:            "Plugin",
+		Vendor:          "Vendor",
+		PluginID:        "com.example.plugin",
+		LatencySamples:  intPtr(0),
+		TailSamples:     intPtr(-1),
+		SampleFormats:   []string{"float32", "float64"},
+		SampleRate:      48000,
+		FramesPerPacket: 128,
+		State:           InstanceCreated,
+	}
+	asymConnection := &ConnectionCreate{
+		Source:          EndpointRef{NodeID: "ctl-1"},
+		Destination:     EndpointRef{InstanceID: "inst-1"},
+		Media:           MediaAudio,
+		AudioIn:         uint16Ptr(1),
+		AudioOut:        uint16Ptr(2),
+		SampleRate:      48000,
+		FramesPerPacket: 128,
+	}
+	asymStream := &StreamOpen{
+		StreamID:        7,
+		Media:           MediaAudio,
+		AudioIn:         uint16Ptr(0),
+		AudioOut:        uint16Ptr(2),
+		SampleRate:      48000,
+		FramesPerPacket: 128,
+	}
+	midiConnection := &ConnectionCreate{
+		Source:          EndpointRef{NodeID: "ctl-1"},
+		Destination:     EndpointRef{InstanceID: "inst-1"},
+		Media:           MediaMIDI,
+		AudioIn:         uint16Ptr(0),
+		AudioOut:        uint16Ptr(0),
+		SampleRate:      48000,
+		FramesPerPacket: 128,
+	}
+	midiStream := &StreamOpen{
+		StreamID:        8,
+		Media:           MediaMIDI,
+		SampleRate:      48000,
+		FramesPerPacket: 64,
+	}
+	paramChanged := &EventParamChanged{
+		InstanceID:  "inst-1",
+		ParameterID: "id:1",
+		Value:       0.25,
+		Index:       intPtr(0),
+		Display:     "-12.0 dB",
+	}
+
+	cases := []struct {
+		name string
+		msg  *Message
+	}{
+		{name: "param.list", msg: paramList},
+		{name: "param.list result", msg: mustSuccess(t, paramList, "res-param-list", paramListResult)},
+		{name: "param.get", msg: paramGet},
+		{name: "param.get index zero", msg: paramGetIndexZero},
+		{name: "param.get result", msg: mustSuccess(t, paramGet, "res-param-get", paramValue)},
+		{name: "param.set", msg: paramSet},
+		{name: "param.set result", msg: mustSuccess(t, paramSet, "res-param-set", paramValue)},
+		{name: "instance.info metadata", msg: mustSuccess(t, mustRequest(t, "req-instance", TypeInstanceCreate, sessionID, &InstanceCreate{
+			Plugin: PluginSelection{Path: "/plugins/p.vst3", ID: "com.example.plugin"},
+		}), "res-instance", instanceInfo)},
+		{name: "connection.create asymmetric", msg: mustRequest(t, "req-conn-asym", TypeConnectionCreate, sessionID, asymConnection)},
+		{name: "stream.open asymmetric", msg: mustRequest(t, "req-stream-asym", TypeStreamOpen, sessionID, asymStream)},
+		{name: "connection.create midi", msg: mustRequest(t, "req-conn-midi", TypeConnectionCreate, sessionID, midiConnection)},
+		{name: "stream.open midi", msg: mustRequest(t, "req-stream-midi", TypeStreamOpen, sessionID, midiStream)},
+		{name: "stream.started startSamplePos", msg: mustSuccess(t, mustRequest(t, "req-start", TypeStreamStart, sessionID, &StreamStart{StreamID: 8}), "res-start", &StreamStartResult{
+			StreamID:       8,
+			State:          StreamStarted,
+			StartSamplePos: ^uint64(0),
+		})},
+		{name: "event.param_changed extended", msg: mustEvent(t, "evt-param-2", TypeEventParamChanged, sessionID, paramChanged)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := Encode(tc.msg)
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			decoded, err := Decode(data)
+			if err != nil {
+				t.Fatalf("Decode: %v\njson: %s", err, data)
+			}
+			if !reflect.DeepEqual(decoded, tc.msg) {
+				t.Fatalf("round-trip mismatch:\n got: %#v\nwant: %#v\njson: %s", decoded, tc.msg, data)
+			}
+		})
+	}
+}
+
+func TestPWN002ParameterValidation(t *testing.T) {
+	reqCases := []struct {
+		name  string
+		input string
+		want  ErrorCode
+	}{
+		{
+			name:  "param.list missing instanceId",
+			input: `{"v":1,"type":"param.list","id":"1","sessionId":"s-1","payload":{}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list missing sessionId",
+			input: `{"v":1,"type":"param.list","id":"1","payload":{"instanceId":"inst-1"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get missing selector",
+			input: `{"v":1,"type":"param.get","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get negative index",
+			input: `{"v":1,"type":"param.get","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","index":-1}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get invalid parameterId syntax",
+			input: `{"v":1,"type":"param.get","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"gain"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get empty parameterId is treated as missing",
+			input: `{"v":1,"type":"param.get","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":""}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.set missing value",
+			input: `{"v":1,"type":"param.set","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.set null value",
+			input: `{"v":1,"type":"param.set","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1","value":null}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.set value out of range low",
+			input: `{"v":1,"type":"param.set","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1","value":-0.001}}`,
+			want:  ErrorCodeInvalidParameterValue,
+		},
+		{
+			name:  "param.set value out of range high",
+			input: `{"v":1,"type":"param.set","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1","value":1.001}}`,
+			want:  ErrorCodeInvalidParameterValue,
+		},
+		{
+			name:  "param.set value wrong type",
+			input: `{"v":1,"type":"param.set","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1","value":"0.5"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.set value numeric overflow",
+			input: `{"v":1,"type":"param.set","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1","value":1e309}}`,
+			want:  ErrorCodeInvalidParameterValue,
+		},
+		{
+			name:  "param.get leading zero index id",
+			input: `{"v":1,"type":"param.get","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"index:01"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get parameterId overflow",
+			input: `{"v":1,"type":"param.get","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:4294967296"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.set missing instanceId",
+			input: `{"v":1,"type":"param.set","id":"1","sessionId":"s-1","payload":{"parameterId":"id:1","value":0.5}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.set negative index",
+			input: `{"v":1,"type":"param.set","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","index":-1,"value":0.5}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result missing parameters",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result null parameters",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":null}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result missing instanceId",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"parameters":[]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result empty parameterId",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":[{"index":0,"parameterId":"","name":"G","value":0.5,"defaultValue":0.5,"stepCount":0,"automatable":true,"readOnly":false}]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result bad parameterId syntax",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":[{"index":0,"parameterId":"gain","value":0.5,"defaultValue":0.5}]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result missing value",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":[{"index":0,"parameterId":"id:1","defaultValue":0.5}]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result missing defaultValue",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":[{"index":0,"parameterId":"id:1","value":0.5}]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result value out of range",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":[{"index":0,"parameterId":"id:1","value":1.5,"defaultValue":0.5}]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result negative index",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":[{"index":-1,"parameterId":"id:1","value":0.5,"defaultValue":0.5}]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result unsorted indexes",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":[{"index":1,"parameterId":"id:2","value":0.5,"defaultValue":0.5},{"index":0,"parameterId":"id:1","value":0.5,"defaultValue":0.5}]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result duplicate indexes",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":[{"index":0,"parameterId":"id:1","value":0.5,"defaultValue":0.5},{"index":0,"parameterId":"id:2","value":0.5,"defaultValue":0.5}]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.list result negative stepCount",
+			input: `{"v":1,"type":"param.list","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameters":[{"index":0,"parameterId":"id:1","value":0.5,"defaultValue":0.5,"stepCount":-1}]}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get result missing value",
+			input: `{"v":1,"type":"param.get","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","index":0,"parameterId":"id:1"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get result missing index",
+			input: `{"v":1,"type":"param.get","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","parameterId":"id:1","value":0.5}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get result negative index",
+			input: `{"v":1,"type":"param.get","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","index":-1,"parameterId":"id:1","value":0.5}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get result missing instanceId",
+			input: `{"v":1,"type":"param.get","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"index":0,"parameterId":"id:1","value":0.5}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.get result value out of range",
+			input: `{"v":1,"type":"param.get","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","index":0,"parameterId":"id:1","value":-0.1}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+		{
+			name:  "param.set result missing value",
+			input: `{"v":1,"type":"param.set","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","index":0,"parameterId":"id:1"}}`,
+			want:  ErrorCodeInvalidMessage,
+		},
+	}
+	for _, tc := range reqCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Decode([]byte(tc.input))
+			assertProtoError(t, err, tc.want)
+		})
+	}
+
+	// Normalized value boundaries and NaN/Inf checks for programmatic requests.
+	for _, value := range []float64{0, 0.5, 1} {
+		if _, err := NewRequest("req-ok", TypeParamSet, "s-1", &ParamSet{
+			InstanceID:  "inst-1",
+			ParameterID: "index:0",
+			Value:       value,
+		}); err != nil {
+			t.Fatalf("NewRequest param.set value %v: %v", value, err)
+		}
+	}
+	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.1, 1.1} {
+		_, err := NewRequest("req-bad", TypeParamSet, "s-1", &ParamSet{
+			InstanceID:  "inst-1",
+			ParameterID: "id:1",
+			Value:       value,
+		})
+		assertProtoError(t, err, ErrorCodeInvalidParameterValue)
+	}
+	// NaN/Inf in response payloads is invalid_message.
+	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		_, err := NewRequest("req-bad", TypeParamGet, "s-1", &ParamGet{
+			InstanceID: "inst-1",
+			Index:      intPtr(0),
+		})
+		if err != nil {
+			t.Fatalf("NewRequest param.get: %v", err)
+		}
+		paramInfo := &ParamInfo{Index: 0, ParameterID: "id:1", Value: value, DefaultValue: 0}
+		if err := paramInfo.validate(); err == nil {
+			t.Fatal("ParamInfo accepted non-finite value")
+		} else {
+			assertProtoError(t, err, ErrorCodeInvalidMessage)
+		}
+		paramValue := &ParamValue{InstanceID: "inst-1", Index: 0, ParameterID: "id:1", Value: value}
+		if err := paramValue.validate(); err == nil {
+			t.Fatal("ParamValue accepted non-finite value")
+		} else {
+			assertProtoError(t, err, ErrorCodeInvalidMessage)
+		}
+	}
+
+	// Empty parameter lists, zero index, and parameterId-only selections are valid.
+	emptyList := mustRequest(t, "req-list", TypeParamList, "s-1", &ParamList{InstanceID: "inst-1"})
+	if _, err := NewSuccessResponse(emptyList, "res-list", &ParamListResult{
+		InstanceID: "inst-1",
+		Parameters: []ParamInfo{},
+	}); err != nil {
+		t.Fatalf("empty param.list result: %v", err)
+	}
+	if _, err := NewRequest("req-get", TypeParamGet, "s-1", &ParamGet{InstanceID: "inst-1", Index: intPtr(0)}); err != nil {
+		t.Fatalf("param.get index 0: %v", err)
+	}
+	if _, err := NewRequest("req-get", TypeParamGet, "s-1", &ParamGet{InstanceID: "inst-1", ParameterID: "index:12"}); err != nil {
+		t.Fatalf("param.get parameterId only: %v", err)
+	}
+	if _, err := NewRequest("req-get", TypeParamGet, "s-1", &ParamGet{InstanceID: "inst-1", ParameterID: "id:4294967295"}); err != nil {
+		t.Fatalf("param.get max uint32 parameterId: %v", err)
+	}
+
+	// Unknown fields are ignored in parameter payloads and results.
+	raw := `{"v":1,"type":"param.set","id":"1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1","value":0.5,"future":true}}`
+	if _, err := Decode([]byte(raw)); err != nil {
+		t.Fatalf("Decode param.set with unknown field: %v", err)
+	}
+	raw = `{"v":1,"type":"param.get","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","index":0,"parameterId":"id:1","value":0.5,"display":"","future":true}}`
+	if _, err := Decode([]byte(raw)); err != nil {
+		t.Fatalf("Decode param.get result with unknown field: %v", err)
+	}
+
+	// New parameter error codes are accepted in error responses.
+	for _, code := range []ErrorCode{ErrorCodeParameterNotFound, ErrorCodeParameterReadOnly, ErrorCodeInvalidParameterValue} {
+		if !code.Valid() {
+			t.Fatalf("error code %q reported invalid", code)
+		}
+		req := mustRequest(t, "req-param", TypeParamGet, "s-1", &ParamGet{InstanceID: "inst-1", ParameterID: "id:1"})
+		resp := mustErrorResponse(t, req, "res-param", &Error{Code: code, Message: "parameter error"})
+		if _, err := Decode(mustEncode(t, resp)); err != nil {
+			t.Fatalf("Decode error response for %s: %v", code, err)
+		}
+	}
+}
+
+func mustEncode(t *testing.T, msg *Message) []byte {
+	t.Helper()
+	data, err := Encode(msg)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	return data
+}
+
+func TestPWN002PluginSelectionAndInstanceMetadata(t *testing.T) {
+	// Format may be omitted when path or id is present.
+	validSelections := []PluginSelection{
+		{Path: "/plugins/p.clap"},
+		{ID: "com.example.plugin"},
+		{Format: FormatCLAP, Path: "/plugins/p.clap"},
+		{Format: FormatVST3, Path: "/plugins/p.vst3", ID: "com.example.p"},
+		{Format: FormatVST2, Path: "/plugins/p.so"},
+	}
+	for _, selection := range validSelections {
+		if _, err := NewRequest("req", TypeInstanceCreate, "s-1", &InstanceCreate{Plugin: selection}); err != nil {
+			t.Fatalf("valid selection %#v rejected: %v", selection, err)
+		}
+	}
+	invalidSelections := []PluginSelection{
+		{},
+		{Format: FormatCLAP},
+		{Path: "   "},
+		{ID: "   "},
+		{Format: "au", Path: "/p"},
+		{Format: FormatVST2, Path: "/p", ID: "id"},
+		{Format: FormatCLAP, Path: "/p\x00q"},
+	}
+	for _, selection := range invalidSelections {
+		if _, err := NewRequest("req", TypeInstanceCreate, "s-1", &InstanceCreate{Plugin: selection}); err == nil {
+			t.Fatalf("invalid selection %#v accepted", selection)
+		} else {
+			assertProtoError(t, err, ErrorCodeInvalidMessage)
+		}
+	}
+	if _, err := NewRequest("req", TypeHello, "", &Hello{Role: RoleAgent, Catalog: []CatalogEntry{
+		{Format: FormatVST2, ID: "not-allowed", Path: "/p"},
+	}}); err == nil {
+		t.Fatal("vst2 catalog entry with id accepted")
+	} else {
+		assertProtoError(t, err, ErrorCodeInvalidMessage)
+	}
+
+	// InstanceCreate framesPerPacket boundaries.
+	for _, frames := range []uint16{0, 1, 65535} {
+		req := &InstanceCreate{Plugin: PluginSelection{Path: "/p"}, FramesPerPacket: frames}
+		if _, err := NewRequest("req", TypeInstanceCreate, "s-1", req); err != nil {
+			t.Fatalf("instance.create frames %d rejected: %v", frames, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"v":1,"type":"instance.create","id":"1","sessionId":"s-1","payload":{"plugin":{"path":"/p"},"framesPerPacket":-1}}`,
+		`{"v":1,"type":"instance.create","id":"1","sessionId":"s-1","payload":{"plugin":{"path":"/p"},"framesPerPacket":65536}}`,
+	} {
+		_, err := Decode([]byte(raw))
+		assertProtoError(t, err, ErrorCodeInvalidMessage)
+	}
+
+	// Instance metadata validation.
+	createReq := mustRequest(t, "req-inst", TypeInstanceCreate, "s-1", &InstanceCreate{Plugin: PluginSelection{Path: "/p"}})
+	baseInfo := func() *InstanceInfo {
+		return &InstanceInfo{
+			InstanceID:      "inst-1",
+			Ports:           AudioPorts{AudioIn: 2, AudioOut: 1, MidiIn: 1, MidiOut: 1},
+			Format:          FormatVST3,
+			Name:            "Plugin",
+			Vendor:          "Vendor",
+			PluginID:        "com.example.plugin",
+			LatencySamples:  intPtr(128),
+			TailSamples:     intPtr(-1),
+			SampleFormats:   []string{"float32", "float64"},
+			SampleRate:      48000,
+			FramesPerPacket: 128,
+			State:           InstanceCreated,
+		}
+	}
+	if _, err := NewSuccessResponse(createReq, "res-inst", baseInfo()); err != nil {
+		t.Fatalf("valid instance info rejected: %v", err)
+	}
+	infoCases := []struct {
+		name   string
+		mutate func(*InstanceInfo)
+	}{
+		{"invalid format", func(i *InstanceInfo) { i.Format = "au" }},
+		{"vst2 plugin id", func(i *InstanceInfo) { i.Format = FormatVST2 }},
+		{"negative latency", func(i *InstanceInfo) { i.LatencySamples = intPtr(-1) }},
+		{"tail below -1", func(i *InstanceInfo) { i.TailSamples = intPtr(-2) }},
+		{"duplicate sample format", func(i *InstanceInfo) { i.SampleFormats = []string{"float32", "float32"} }},
+		{"unknown sample format", func(i *InstanceInfo) { i.SampleFormats = []string{"float32", "int16"} }},
+		{"missing float32", func(i *InstanceInfo) { i.SampleFormats = []string{"float64"} }},
+		{"negative ports", func(i *InstanceInfo) { i.Ports.AudioIn = -1 }},
+	}
+	for _, tc := range infoCases {
+		t.Run(tc.name, func(t *testing.T) {
+			info := baseInfo()
+			tc.mutate(info)
+			_, err := NewSuccessResponse(createReq, "res-inst", info)
+			assertProtoError(t, err, ErrorCodeInvalidMessage)
+		})
+	}
+	zeroLatency := baseInfo()
+	zeroLatency.LatencySamples = intPtr(0)
+	zeroLatency.TailSamples = intPtr(0)
+	zeroLatency.SampleFormats = []string{"float32"}
+	if _, err := NewSuccessResponse(createReq, "res-inst", zeroLatency); err != nil {
+		t.Fatalf("zero latency/tail info rejected: %v", err)
+	}
+	// null latency/tail means unknown and remains valid.
+	rawInfo := `{"v":1,"type":"instance.create","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","ports":{"audioIn":1,"audioOut":0},"format":"vst2","name":"P","latencySamples":null,"tailSamples":null,"sampleRate":48000,"framesPerPacket":128}}`
+	if _, err := Decode([]byte(rawInfo)); err != nil {
+		t.Fatalf("Decode instance info with null latency/tail: %v", err)
+	}
+	// Old PoC responses without the new metadata fields still decode.
+	oldInfo := `{"v":1,"type":"instance.create","id":"2","sessionId":"s-1","replyTo":"1","ok":true,"result":{"instanceId":"inst-1","nodeId":"node-1","ports":{"audioIn":2,"audioOut":2},"state":"created"}}`
+	if _, err := Decode([]byte(oldInfo)); err != nil {
+		t.Fatalf("Decode legacy instance info: %v", err)
+	}
+}
+
+func TestPWN002AsymmetricAndMIDIStreams(t *testing.T) {
+	// Audio defaults to media=audio when media is omitted.
+	legacyConn := `{"v":1,"type":"connection.create","id":"1","sessionId":"s-1","payload":{"source":{"nodeId":"ctl-1"},"destination":{"instanceId":"inst-1"},"channels":2,"sampleRate":48000,"framesPerPacket":128}}`
+	if _, err := Decode([]byte(legacyConn)); err != nil {
+		t.Fatalf("Decode legacy connection.create: %v", err)
+	}
+	legacyStream := `{"v":1,"type":"stream.open","id":"1","sessionId":"s-1","payload":{"streamId":1,"channels":2,"sampleRate":48000,"framesPerPacket":128}}`
+	msg, err := Decode([]byte(legacyStream))
+	if err != nil {
+		t.Fatalf("Decode legacy stream.open: %v", err)
+	}
+	if payload := msg.Payload.(*StreamOpen); payload.Media != "" {
+		t.Fatalf("legacy stream media = %q, want empty", payload.Media)
+	}
+
+	connValid := []ConnectionCreate{
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Channels: 2, SampleRate: 48000, FramesPerPacket: 128},
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(0), AudioOut: uint16Ptr(2), SampleRate: 48000, FramesPerPacket: 128},
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(2), AudioOut: uint16Ptr(0), SampleRate: 48000, FramesPerPacket: 128},
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(1), AudioOut: uint16Ptr(2), Channels: 0, SampleRate: 48000, FramesPerPacket: 128},
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(2), AudioOut: uint16Ptr(2), Channels: 2, SampleRate: 48000, FramesPerPacket: 146},
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(0), AudioOut: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 292},
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Channels: 2, SampleRate: 48000},
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: MediaMIDI, SampleRate: 48000, FramesPerPacket: 128},
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: MediaMIDI, AudioIn: uint16Ptr(0), AudioOut: uint16Ptr(0), SampleRate: 48000, FramesPerPacket: 128},
+	}
+	for i, payload := range connValid {
+		if _, err := NewRequest("req", TypeConnectionCreate, "s-1", &payload); err != nil {
+			t.Fatalf("valid connection.create[%d] rejected: %v", i, err)
+		}
+	}
+	connInvalid := []struct {
+		name    string
+		payload ConnectionCreate
+	}{
+		{"only audioIn", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(1)}},
+		{"only audioOut", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioOut: uint16Ptr(1)}},
+		{"both zero", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(0), AudioOut: uint16Ptr(0)}},
+		{"channels mismatch", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Channels: 2, AudioIn: uint16Ptr(1), AudioOut: uint16Ptr(2)}},
+		{"invalid media", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: "video", Channels: 2}},
+		{"midi channels nonzero", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: MediaMIDI, Channels: 2, SampleRate: 48000, FramesPerPacket: 128}},
+		{"midi audioIn nonzero", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: MediaMIDI, AudioIn: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 128}},
+		{"midi audioOut nonzero", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: MediaMIDI, AudioOut: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 128}},
+		{"midi missing sampleRate", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: MediaMIDI, FramesPerPacket: 128}},
+		{"midi missing frames", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: MediaMIDI, SampleRate: 48000}},
+		{"mtu boundary exceeded", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Channels: 2, SampleRate: 48000, FramesPerPacket: 147}},
+		{"channels mtu exceeded with default frames", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Channels: 4, SampleRate: 48000}},
+		{"asymmetric mtu exceeded", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(1), AudioOut: uint16Ptr(2), SampleRate: 48000, FramesPerPacket: 147}},
+		{"single channel mtu exceeded", ConnectionCreate{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(1), AudioOut: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 293}},
+	}
+	for _, tc := range connInvalid {
+		t.Run("connection "+tc.name, func(t *testing.T) {
+			_, err := NewRequest("req", TypeConnectionCreate, "s-1", &tc.payload)
+			assertProtoError(t, err, ErrorCodeInvalidMessage)
+		})
+	}
+
+	streamValid := []StreamOpen{
+		{StreamID: 1, Channels: 2, SampleRate: 48000, FramesPerPacket: 128},
+		{StreamID: 1, Media: MediaAudio, Channels: 2, SampleRate: 48000, FramesPerPacket: 128},
+		{StreamID: 1, Media: MediaAudio, AudioIn: uint16Ptr(0), AudioOut: uint16Ptr(2), SampleRate: 48000, FramesPerPacket: 128},
+		{StreamID: 1, Media: MediaAudio, AudioIn: uint16Ptr(2), AudioOut: uint16Ptr(0), SampleRate: 48000, FramesPerPacket: 128},
+		{StreamID: 1, Media: MediaAudio, AudioIn: uint16Ptr(1), AudioOut: uint16Ptr(2), Channels: 0, SampleRate: 48000, FramesPerPacket: 128},
+		{StreamID: 1, Media: MediaAudio, AudioIn: uint16Ptr(2), AudioOut: uint16Ptr(2), Channels: 2, SampleRate: 48000, FramesPerPacket: 146},
+		{StreamID: 1, Media: MediaMIDI, SampleRate: 48000, FramesPerPacket: 128},
+		{StreamID: 1, Media: MediaMIDI, AudioIn: uint16Ptr(0), AudioOut: uint16Ptr(0), SampleRate: 48000, FramesPerPacket: 128},
+	}
+	for i, payload := range streamValid {
+		if _, err := NewRequest("req", TypeStreamOpen, "s-1", &payload); err != nil {
+			t.Fatalf("valid stream.open[%d] rejected: %v", i, err)
+		}
+	}
+	streamInvalid := []struct {
+		name    string
+		payload StreamOpen
+	}{
+		{"audio no channels", StreamOpen{StreamID: 1, SampleRate: 48000, FramesPerPacket: 128}},
+		{"audio zero channels", StreamOpen{StreamID: 1, Media: MediaAudio, SampleRate: 48000, FramesPerPacket: 128}},
+		{"only audioIn", StreamOpen{StreamID: 1, AudioIn: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 128}},
+		{"only audioOut", StreamOpen{StreamID: 1, AudioOut: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 128}},
+		{"both zero", StreamOpen{StreamID: 1, AudioIn: uint16Ptr(0), AudioOut: uint16Ptr(0), SampleRate: 48000, FramesPerPacket: 128}},
+		{"channels mismatch", StreamOpen{StreamID: 1, Channels: 2, AudioIn: uint16Ptr(1), AudioOut: uint16Ptr(2), SampleRate: 48000, FramesPerPacket: 128}},
+		{"invalid media", StreamOpen{StreamID: 1, Media: "video", Channels: 2, SampleRate: 48000, FramesPerPacket: 128}},
+		{"midi channels nonzero", StreamOpen{StreamID: 1, Media: MediaMIDI, Channels: 2, SampleRate: 48000, FramesPerPacket: 128}},
+		{"midi audioIn nonzero", StreamOpen{StreamID: 1, Media: MediaMIDI, AudioIn: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 128}},
+		{"midi audioOut nonzero", StreamOpen{StreamID: 1, Media: MediaMIDI, AudioOut: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 128}},
+		{"midi missing sampleRate", StreamOpen{StreamID: 1, Media: MediaMIDI, FramesPerPacket: 128}},
+		{"midi missing frames", StreamOpen{StreamID: 1, Media: MediaMIDI, SampleRate: 48000}},
+		{"mtu exceeded", StreamOpen{StreamID: 1, Channels: 2, SampleRate: 48000, FramesPerPacket: 147}},
+		{"asymmetric mtu exceeded", StreamOpen{StreamID: 1, AudioIn: uint16Ptr(1), AudioOut: uint16Ptr(2), SampleRate: 48000, FramesPerPacket: 147}},
+		{"single channel mtu exceeded", StreamOpen{StreamID: 1, AudioIn: uint16Ptr(1), AudioOut: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 293}},
+	}
+	for _, tc := range streamInvalid {
+		t.Run("stream "+tc.name, func(t *testing.T) {
+			_, err := NewRequest("req", TypeStreamOpen, "s-1", &tc.payload)
+			assertProtoError(t, err, ErrorCodeInvalidMessage)
+		})
+	}
+
+	// Boundary values for JSON uint16 fields and overflow/negative handling.
+	for _, raw := range []string{
+		`{"v":1,"type":"stream.open","id":"1","sessionId":"s-1","payload":{"streamId":1,"media":"audio","audioIn":0,"audioOut":2,"sampleRate":48000,"framesPerPacket":128}}`,
+		`{"v":1,"type":"stream.open","id":"1","sessionId":"s-1","payload":{"streamId":1,"media":"midi","sampleRate":48000,"framesPerPacket":65535}}`,
+		`{"v":1,"type":"instance.create","id":"1","sessionId":"s-1","payload":{"plugin":{"path":"/p"},"channels":{"audioIn":65535,"audioOut":0}}}`,
+	} {
+		if _, err := Decode([]byte(raw)); err != nil {
+			t.Fatalf("Decode boundary stream payload: %v\n%s", err, raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"v":1,"type":"stream.open","id":"1","sessionId":"s-1","payload":{"streamId":1,"media":"audio","audioIn":-1,"sampleRate":48000,"framesPerPacket":128}}`,
+		`{"v":1,"type":"stream.open","id":"1","sessionId":"s-1","payload":{"streamId":1,"media":"audio","audioOut":65536,"sampleRate":48000,"framesPerPacket":128}}`,
+		`{"v":1,"type":"connection.create","id":"1","sessionId":"s-1","payload":{"source":{"nodeId":"ctl"},"destination":{"instanceId":"inst"},"audioIn":-1,"sampleRate":48000,"framesPerPacket":128}}`,
+		`{"v":1,"type":"stream.open","id":"1","sessionId":"s-1","payload":{"streamId":1,"media":"audio","audioIn":65535,"audioOut":0,"sampleRate":48000,"framesPerPacket":1}}`,
+	} {
+		_, err := Decode([]byte(raw))
+		assertProtoError(t, err, ErrorCodeInvalidMessage)
+	}
+
+	// MTU boundary for asymmetric channels: only the nonzero directions count.
+	if _, err := NewRequest("req", TypeStreamOpen, "s-1", &StreamOpen{
+		StreamID:        1,
+		Media:           MediaAudio,
+		AudioIn:         uint16Ptr(0),
+		AudioOut:        uint16Ptr(1),
+		SampleRate:      48000,
+		FramesPerPacket: 292,
+	}); err != nil {
+		t.Fatalf("MTU boundary valid stream rejected: %v", err)
+	}
+	if _, err := NewRequest("req", TypeStreamOpen, "s-1", &StreamOpen{
+		StreamID:        1,
+		Media:           MediaAudio,
+		AudioIn:         uint16Ptr(0),
+		AudioOut:        uint16Ptr(1),
+		SampleRate:      48000,
+		FramesPerPacket: 293,
+	}); err == nil {
+		t.Fatal("MTU boundary invalid stream accepted")
+	} else {
+		assertProtoError(t, err, ErrorCodeInvalidMessage)
+	}
+}
+
+func TestPWN002EventParamChangedExtensions(t *testing.T) {
+	for _, raw := range []string{
+		`{"v":1,"type":"event.param_changed","id":"evt-1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1"}}`,
+		`{"v":1,"type":"event.param_changed","id":"evt-1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1","value":null}}`,
+		`{"v":1,"type":"event.param_changed","id":"evt-1","sessionId":"s-1","payload":{"instanceId":"inst-1","parameterId":"id:1","value":"0.5"}}`,
+	} {
+		_, err := Decode([]byte(raw))
+		assertProtoError(t, err, ErrorCodeInvalidMessage)
+	}
+	// Legacy event without index/display remains valid.
+	legacy := mustEvent(t, "evt-1", TypeEventParamChanged, "s-1", &EventParamChanged{
+		InstanceID:  "inst-1",
+		ParameterID: "gain",
+		Value:       0.5,
+	})
+	if _, err := Decode(mustEncode(t, legacy)); err != nil {
+		t.Fatalf("Decode legacy param_changed: %v", err)
+	}
+	extended := mustEvent(t, "evt-2", TypeEventParamChanged, "s-1", &EventParamChanged{
+		InstanceID:  "inst-1",
+		ParameterID: "id:1",
+		Value:       1,
+		Index:       intPtr(0),
+		Display:     "0 dB",
+	})
+	if _, err := Decode(mustEncode(t, extended)); err != nil {
+		t.Fatalf("Decode extended param_changed: %v", err)
+	}
+	for _, payload := range []*EventParamChanged{
+		{InstanceID: "inst-1", ParameterID: "id:1", Value: -0.1},
+		{InstanceID: "inst-1", ParameterID: "id:1", Value: 1.1},
+		{InstanceID: "inst-1", ParameterID: "id:1", Value: 0.5, Index: intPtr(-1)},
+		{InstanceID: "inst-1", ParameterID: "id:1", Value: math.NaN()},
+	} {
+		if _, err := NewEvent("evt", TypeEventParamChanged, "s-1", payload); err == nil {
+			t.Fatalf("invalid param_changed payload accepted: %#v", payload)
+		} else {
+			assertProtoError(t, err, ErrorCodeInvalidMessage)
+		}
+	}
+	// Optional index 0 must survive round-trip distinctly from an omitted index.
+	decoded, err := Decode(mustEncode(t, extended))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evt := decoded.Payload.(*EventParamChanged)
+	if evt.Index == nil || *evt.Index != 0 || evt.Display != "0 dB" {
+		t.Fatalf("decoded event = %#v", evt)
+	}
+}

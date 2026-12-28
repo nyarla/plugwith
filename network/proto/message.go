@@ -409,6 +409,10 @@ func decodePayload(typ MessageType, raw json.RawMessage) (any, *Error) {
 		return nil, invalid("payload for %s must be a JSON object", typ)
 	}
 	if err := json.Unmarshal(trimmed, dst); err != nil {
+		var perr *Error
+		if errors.As(err, &perr) && perr.Code != ErrorCodeInvalidMessage {
+			return nil, perr
+		}
 		return nil, invalid("invalid payload for %s: %v", typ, err)
 	}
 	if err := dst.(interface{ validate() *Error }).validate(); err != nil {
@@ -430,6 +434,10 @@ func decodeResult(typ MessageType, raw json.RawMessage) (any, *Error) {
 		return nil, invalid("result for %s must be a JSON object", typ)
 	}
 	if err := json.Unmarshal(trimmed, dst); err != nil {
+		var perr *Error
+		if errors.As(err, &perr) && perr.Code != ErrorCodeInvalidMessage {
+			return nil, perr
+		}
 		return nil, invalid("invalid result for %s: %v", typ, err)
 	}
 	if err := dst.(interface{ validate() *Error }).validate(); err != nil {
@@ -487,6 +495,12 @@ func newPayload(typ MessageType) any {
 		return &StreamStart{}
 	case TypeStreamClose:
 		return &StreamClose{}
+	case TypeParamList:
+		return &ParamList{}
+	case TypeParamGet:
+		return &ParamGet{}
+	case TypeParamSet:
+		return &ParamSet{}
 	case TypeEventInstanceLost:
 		return &EventInstanceLost{}
 	case TypeEventStreamState:
@@ -522,6 +536,12 @@ func newResult(typ MessageType) any {
 		return &StreamStartResult{}
 	case TypeStreamClose:
 		return &StreamCloseResult{}
+	case TypeParamList:
+		return &ParamListResult{}
+	case TypeParamGet:
+		return &ParamValue{}
+	case TypeParamSet:
+		return &ParamValue{}
 	default:
 		return nil
 	}
@@ -536,7 +556,8 @@ func requiresSession(typ MessageType) bool {
 	case TypeSessionClose,
 		TypeInstanceCreate, TypeInstanceDestroy,
 		TypeConnectionCreate, TypeConnectionRemove,
-		TypeStreamOpen, TypeStreamStart, TypeStreamClose:
+		TypeStreamOpen, TypeStreamStart, TypeStreamClose,
+		TypeParamList, TypeParamGet, TypeParamSet:
 		return true
 	default:
 		return typ.IsEvent()

@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001 完了、PWN-002 以降は未着手
+- ステータス: PWN-001, PWN-002 完了、PWN-003 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -121,19 +121,20 @@
 
 - **優先度**: High
 - **依存**: PWN-001
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/proto/protocol.go` にパラメータ要求・応答のメッセージ種別を追加する（例: `param.list`、`param.get`、`param.set`）。`event.param_changed` は既存型を拡張するか、追加フィールドを省略可能にして互換性を保つ。
-  - [ ] `network/proto/payloads.go` に型と検証を追加する:
+  - [x] `network/proto/protocol.go` にパラメータ要求・応答のメッセージ種別を追加する（例: `param.list`、`param.get`、`param.set`）。`event.param_changed` は既存型を拡張するか、追加フィールドを省略可能にして互換性を保つ。
+  - [x] `network/proto/payloads.go` に型と検証を追加する:
     - パラメータ一覧要求/結果（`instanceId`、`index`、`parameterId`、名前、短縮名、モジュール、単位、正規化値、表示値、デフォルト値、ステップ数、自動化可否、読み取り専用）
     - パラメータ取得/設定要求（`instanceId` と `parameterId` または `index`、設定値は有限な正規化値）
     - 設定結果（設定後の値と表示値、または設定不要時の応答）
-  - [ ] `PluginSelection.Format` を空許可にする場合は、カタログ由来の解決とバリデーション規則を追加する。`CatalogEntry` に ID / 名前 / 形式を保持する方針を確定する。
-  - [ ] `InstanceCreate` / `InstanceInfo` を実プラグイン向けに拡張する: 形式、プラグイン ID、ベンダー、実チャネル数、MIDI ポート数、latency / tail、精度、サンプルレート、フレームサイズ（既存フィールドと後方互換な追加方法を選ぶ）。
-  - [ ] `ConnectionCreate` / `StreamOpen` に、入力チャネル数と出力チャネル数を独立指定できるフィールドを追加する（既存の対称 `Channels` との優先関係・検証を明確にする）。`media = audio` と `media = midi` を正式に扱い、MIDI ストリームでは音声チャネル数 0 を許容して `framesPerPacket` / `sampleRate` を必須にする。`connection.create` でもメディア種別を指定できるようにする（または既存フィールドから一意に決まる規則を定義する）。
-  - [ ] 既存のエラーコードで足りないものを追加する場合、`network/proto/protocol.go` の一覧とテストを更新する。
+  - [x] `PluginSelection.Format` を空許可にする場合は、カタログ由来の解決とバリデーション規則を追加する。`CatalogEntry` に ID / 名前 / 形式を保持する方針を確定する。
+  - [x] `InstanceCreate` / `InstanceInfo` を実プラグイン向けに拡張する: 形式、プラグイン ID、ベンダー、実チャネル数、MIDI ポート数、latency / tail、精度、サンプルレート、フレームサイズ（既存フィールドと後方互換な追加方法を選ぶ）。
+  - [x] `ConnectionCreate` / `StreamOpen` に、入力チャネル数と出力チャネル数を独立指定できるフィールドを追加する（既存の対称 `Channels` との優先関係・検証を明確にする）。`media = audio` と `media = midi` を正式に扱い、MIDI ストリームでは音声チャネル数 0 を許容して `framesPerPacket` / `sampleRate` を必須にする。`connection.create` でもメディア種別を指定できるようにする（または既存フィールドから一意に決まる規則を定義する）。
+  - [x] 既存のエラーコードで足りないものを追加する場合、`network/proto/protocol.go` の一覧とテストを更新する。
 - **完了条件 / テスト**:
-  - [ ] `network/proto` の単体テストで、新メッセージの正常系、未知フィールド無視、必須フィールド欠落、NaN/Inf、範囲外、未知の形式/ID、非対称チャネルの境界値、既存メッセージの後方互換を検証する。
-  - [ ] `go test ./network/proto ./network/audio -count=1` が成功する。
+  - [x] `network/proto` の単体テストで、新メッセージの正常系、未知フィールド無視、必須フィールド欠落、NaN/Inf、範囲外、未知の形式/ID、非対称チャネルの境界値、既存メッセージの後方互換を検証する。
+  - [x] `go test ./network/proto ./network/audio -count=1` が成功する。
 
 ### PWN-003: ローカル IPC（`network/pluginhost`）とプラグインホスト設定の拡張
 

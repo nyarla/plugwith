@@ -3,10 +3,10 @@
 //
 // PWN-001 fixes the extension contract for arbitrary plugins, parameters, and
 // audio/MIDI streams in docs/network/spec.md (section "任意プラグイン実行・パラメータ・
-// 音声/MIDI ストリーム仕様（PWN-001 で確定）"). This package currently implements
-// the NET-001..NET-018 PoC protocol; PWN-002 adds the param.* messages, optional
-// plugin format resolution, asymmetric stream fields, MIDI streams, instance
-// metadata, and parameter error codes fixed there.
+// 音声/MIDI ストリーム仕様（PWN-001 で確定）"). PWN-002 implements the control
+// protocol extensions fixed there: param.* messages, optional plugin format
+// selection, asymmetric stream fields, MIDI streams, instance metadata, and the
+// parameter error codes, while keeping NET-001..NET-018 PoC messages compatible.
 package proto
 
 import (
@@ -35,6 +35,9 @@ const (
 	TypeStreamOpen        MessageType = "stream.open"
 	TypeStreamStart       MessageType = "stream.start"
 	TypeStreamClose       MessageType = "stream.close"
+	TypeParamList         MessageType = "param.list"
+	TypeParamGet          MessageType = "param.get"
+	TypeParamSet          MessageType = "param.set"
 	TypeEventInstanceLost MessageType = "event.instance_lost"
 	TypeEventStreamState  MessageType = "event.stream_state"
 	TypeEventParamChanged MessageType = "event.param_changed"
@@ -55,6 +58,9 @@ var allMessageTypes = []MessageType{
 	TypeStreamOpen,
 	TypeStreamStart,
 	TypeStreamClose,
+	TypeParamList,
+	TypeParamGet,
+	TypeParamSet,
 	TypeEventInstanceLost,
 	TypeEventStreamState,
 	TypeEventParamChanged,
@@ -115,6 +121,9 @@ const (
 	ErrorCodePeerUnavailable        ErrorCode = "peer_unavailable"
 	ErrorCodeStateTooLarge          ErrorCode = "state_too_large"
 	ErrorCodePermissionDenied       ErrorCode = "permission_denied"
+	ErrorCodeParameterNotFound      ErrorCode = "parameter_not_found"
+	ErrorCodeParameterReadOnly      ErrorCode = "parameter_read_only"
+	ErrorCodeInvalidParameterValue  ErrorCode = "invalid_parameter_value"
 )
 
 var knownErrorCodes = map[ErrorCode]struct{}{
@@ -138,6 +147,9 @@ var knownErrorCodes = map[ErrorCode]struct{}{
 	ErrorCodePeerUnavailable:        {},
 	ErrorCodeStateTooLarge:          {},
 	ErrorCodePermissionDenied:       {},
+	ErrorCodeParameterNotFound:      {},
+	ErrorCodeParameterReadOnly:      {},
+	ErrorCodeInvalidParameterValue:  {},
 }
 
 // Valid reports whether c is a known control-plane error code.

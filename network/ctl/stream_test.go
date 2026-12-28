@@ -107,9 +107,9 @@ func TestCtlStreamOpenValidation(t *testing.T) {
 		want   proto.ErrorCode
 	}{
 		{name: "sample rate", mutate: func(p *proto.StreamOpen) { p.SampleRate++ }, want: proto.ErrorCodeSampleRateMismatch},
-		{name: "channels", mutate: func(p *proto.StreamOpen) { p.Channels++ }, want: proto.ErrorCodeInvalidMessage},
+		{name: "channels", mutate: func(p *proto.StreamOpen) { p.Channels = 1 }, want: proto.ErrorCodeInvalidMessage},
 		{name: "frames", mutate: func(p *proto.StreamOpen) { p.FramesPerPacket++ }, want: proto.ErrorCodeInvalidMessage},
-		{name: "media", mutate: func(p *proto.StreamOpen) { p.Media = proto.MediaMIDI }, want: proto.ErrorCodeInvalidMessage},
+		{name: "media", mutate: func(p *proto.StreamOpen) { p.Media = proto.MediaMIDI; p.Channels = 0 }, want: proto.ErrorCodeInvalidMessage},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
