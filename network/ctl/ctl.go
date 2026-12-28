@@ -150,11 +150,15 @@ func resolveOptions(opts Options) (Options, error) {
 type ctlStream struct {
 	id              uint64
 	state           proto.StreamState
+	media           proto.MediaType
 	channels        uint16
+	audioIn         uint16
+	audioOut        uint16
 	sampleRate      uint32
 	framesPerPacket uint16
 	sendEndpoint    *proto.UDPEndpoint
 	receiveEndpoint *proto.UDPEndpoint
+	config          *StreamConfig
 }
 
 // Client is a running control client-plane connection registered with the
@@ -182,17 +186,20 @@ type Client struct {
 	paramChanges chan *proto.EventParamChanged
 	done         chan struct{}
 
-	mu          sync.Mutex
-	cleanupMu   sync.Mutex
-	terminalErr error
-	sessionID   string
-	instance    *proto.InstanceInfo
-	connection  *proto.ConnectionInfo
-	stream      *ctlStream
-	udpClosed   bool
+	mu             sync.Mutex
+	cleanupMu      sync.Mutex
+	terminalErr    error
+	sessionID      string
+	instance       *proto.InstanceInfo
+	connection     *proto.ConnectionInfo
+	stream         *ctlStream
+	udpClosed      bool
+	pendingStream  *StreamConfig
+	streamIO       *audioStreamIO
+	hasClosedAudio bool
+	lastAudioStats AudioStreamStats
 
 	pseudoMu     sync.Mutex
-	pseudo       *ctlAudio
 	pseudoLast   PseudoOutput
 	pseudoNotify chan struct{}
 }
@@ -457,7 +464,7 @@ func (c *Client) monitor() {
 	if c.conn != nil {
 		_ = c.conn.Close()
 	}
-	c.stopPseudoIO()
+	c.stopStreamIO()
 	c.closeUDP()
 	c.wg.Wait()
 }
@@ -641,7 +648,9 @@ func (c *Client) CreateSession(ctx context.Context, name string) (*proto.Session
 }
 
 // CreateInstance sends instance.create for the active session and stores the
-// daemon-assigned instance info. PoC selects only CLAP plugins.
+// daemon-assigned instance info. Audio/MIDI channel constraints are left
+// unconstrained so the plugin's real ports are reported back; callers use the
+// returned ports with CreateConnection's StreamConfig.
 func (c *Client) CreateInstance(ctx context.Context, selection proto.PluginSelection, target *proto.InstanceTarget) (*proto.InstanceInfo, error) {
 	c.mu.Lock()
 	sessionID := c.sessionID
@@ -656,11 +665,7 @@ func (c *Client) CreateInstance(ctx context.Context, selection proto.PluginSelec
 	payload := &proto.InstanceCreate{
 		Plugin:     selection,
 		SampleRate: c.cfg.Audio.SampleRate,
-		Channels: proto.AudioPorts{
-			AudioIn:  int(c.cfg.Audio.Channels),
-			AudioOut: int(c.cfg.Audio.Channels),
-		},
-		Target: cloneTarget(target),
+		Target:     cloneTarget(target),
 	}
 	msg, err := c.request(ctx, c.requestTimeout(), proto.TypeInstanceCreate, sessionID, payload)
 	if err != nil {
@@ -738,18 +743,34 @@ func (c *Client) DestroyInstance(ctx context.Context) (*proto.InstanceDestroyed,
 	}
 	c.mu.Unlock()
 	if stoppedStream {
-		c.stopPseudoIO()
+		c.stopStreamIO()
 		c.closeUDP()
 	}
 	return &proto.InstanceDestroyed{InstanceID: destroyed.InstanceID, State: destroyed.State}, nil
 }
 
 // CreateConnection sends connection.create from this client node to the
-// active instance and stores the daemon-assigned connection info. The daemon
-// node sends stream.open to the destination and stream.start to this client
-// before replying, so the stream handler must accept stream.start without a
-// preceding client-side stream.open.
-func (c *Client) CreateConnection(ctx context.Context) (*proto.ConnectionInfo, error) {
+// active instance and stores the daemon-assigned connection info. Without an
+// explicit StreamConfig it uses the legacy PoC pseudo input/output stream
+// configured by CtlConfig.Audio. Passing one StreamConfig selects the generic
+// ctl audio stream API with asymmetric input/output channels, per-stream
+// framesPerPacket, and optional send/receive UDP endpoint overrides.
+//
+// The daemon node sends stream.open to the destination and stream.start to
+// this client before replying, so the stream handler must accept stream.start
+// without a preceding client-side stream.open.
+func (c *Client) CreateConnection(ctx context.Context, configs ...StreamConfig) (*proto.ConnectionInfo, error) {
+	if len(configs) > 1 {
+		return nil, protoError(proto.ErrorCodeInvalidMessage, "connection.create accepts at most one stream config")
+	}
+	var streamCfg *StreamConfig
+	if len(configs) == 1 {
+		resolved, perr := c.resolveStreamConfig(configs[0])
+		if perr != nil {
+			return nil, perr
+		}
+		streamCfg = &resolved
+	}
 	c.mu.Lock()
 	sessionID := c.sessionID
 	instance := cloneInstance(c.instance)
@@ -771,18 +792,70 @@ func (c *Client) CreateConnection(ctx context.Context) (*proto.ConnectionInfo, e
 		SampleRate:      c.cfg.Audio.SampleRate,
 		FramesPerPacket: c.cfg.Audio.FramesPerPacket,
 	}
+	var pending *StreamConfig
+	var priorStream *ctlStream
+	genericCall := streamCfg != nil
+	if streamCfg != nil {
+		copied := cloneStreamConfig(*streamCfg)
+		pending = &copied
+		c.mu.Lock()
+		if c.pendingStream != nil || (c.streamIO != nil && c.streamIO.mode == streamModeGeneric) {
+			c.mu.Unlock()
+			return nil, protoError(proto.ErrorCodeConnectionConflict, "control client already has an active stream")
+		}
+		priorStream = c.stream
+		c.pendingStream = pending
+		c.mu.Unlock()
+
+		in, out := streamCfg.AudioIn, streamCfg.AudioOut
+		payload.Media = streamCfg.Media
+		payload.Channels = 0
+		if in == out {
+			payload.Channels = in
+		}
+		payload.AudioIn = &in
+		payload.AudioOut = &out
+		payload.SampleRate = streamCfg.SampleRate
+		payload.FramesPerPacket = streamCfg.FramesPerPacket
+	}
+	abortPending := func() {
+		if !genericCall {
+			return
+		}
+		stopStream := false
+		c.mu.Lock()
+		if c.pendingStream == pending {
+			c.pendingStream = nil
+		}
+		// If the daemon already sent stream.start and this call started the
+		// generic stream before the connection request failed, roll it back so
+		// the client is not left with a stray stream or pending config.
+		if priorStream == nil && c.stream != nil && c.stream.config != nil {
+			c.stream = nil
+			stopStream = true
+		}
+		c.mu.Unlock()
+		if stopStream {
+			c.stopStreamIO()
+			c.closeUDP()
+		}
+	}
 	msg, err := c.request(ctx, c.requestTimeout(), proto.TypeConnectionCreate, sessionID, payload)
 	if err != nil {
+		abortPending()
 		return nil, err
 	}
 	info, ok := msg.Result.(*proto.ConnectionInfo)
 	if !ok || info == nil {
+		abortPending()
 		return nil, protoError(proto.ErrorCodeInvalidMessage, "connection.create returned an unexpected result")
 	}
 	if strings.TrimSpace(info.ConnectionID) == "" || info.StreamID == 0 {
+		abortPending()
 		return nil, protoError(proto.ErrorCodeInvalidMessage, "connection.create returned invalid connection info")
 	}
 	if info.State != "" && info.State != proto.StreamStarted {
+		abortPending()
 		return nil, protoError(proto.ErrorCodeInvalidMessage,
 			"connection.create returned state %q, want %q", info.State, proto.StreamStarted)
 	}
@@ -790,14 +863,17 @@ func (c *Client) CreateConnection(ctx context.Context) (*proto.ConnectionInfo, e
 	c.mu.Lock()
 	if c.sessionID != sessionID || c.instance == nil || c.instance.InstanceID != instance.InstanceID {
 		c.mu.Unlock()
+		abortPending()
 		return nil, protoError(proto.ErrorCodeUnknownSession, "session or instance is no longer active")
 	}
 	if c.connection != nil {
 		c.mu.Unlock()
+		abortPending()
 		return nil, protoError(proto.ErrorCodeConnectionConflict, "a connection already exists")
 	}
 	if c.stream != nil && c.stream.id != info.StreamID {
 		c.mu.Unlock()
+		abortPending()
 		return nil, protoError(proto.ErrorCodeInvalidMessage,
 			"connection.create returned streamId %d while active stream is %d", info.StreamID, c.stream.id)
 	}
@@ -849,7 +925,7 @@ func (c *Client) removeConnectionWithTimeout(ctx context.Context, timeout time.D
 	}
 	c.mu.Unlock()
 	if stoppedStream {
-		c.stopPseudoIO()
+		c.stopStreamIO()
 		c.closeUDP()
 	}
 	return &proto.ConnectionRemoved{ConnectionID: removed.ConnectionID}, nil
@@ -892,7 +968,7 @@ func (c *Client) closeSessionWithTimeout(ctx context.Context, timeout time.Durat
 		c.stream = nil
 	}
 	c.mu.Unlock()
-	c.stopPseudoIO()
+	c.stopStreamIO()
 	c.closeUDP()
 	return &proto.SessionClosed{SessionID: closed.SessionID, State: closed.State}, nil
 }

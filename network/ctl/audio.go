@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"strconv"
-	"sync"
 
 	"github.com/nyarla/plugwith/network/audio"
 	"github.com/nyarla/plugwith/network/config"
@@ -86,57 +85,65 @@ func matchesFixtureAudio(cfg audio.Config) bool {
 		int(cfg.FramesPerPacket) == fixture.FramesPerPacket
 }
 
-// ctlAudio owns the per-stream pseudo input sender, UDP receiver, and
-// accumulated output buffers. The Client owns the underlying UDP socket and
-// closes it when the stream stops or the client terminates.
-type ctlAudio struct {
-	ctl      *Client
-	streamID uint64
-	codec    *audio.Codec
-	cfg      audio.Config
-	conn     *net.UDPConn
-	remote   *net.UDPAddr
-
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	done     chan struct{}
-
-	readBuf       []byte
-	decodeSamples []float32
-	sendBuf       []byte
-
-	mu         sync.Mutex
-	channels   [][]float32
-	received   uint64
-	frames     int
-	sent       uint64
-	sendErrors uint64
-	dropped    uint64
+// pseudoAudioSink accumulates ordered pseudo output frames. The engine holds
+// its mutex while appending and snapshotting.
+type pseudoAudioSink struct {
+	channels [][]float32
+	frames   int
+	packets  uint64
 }
 
-func newCtlAudio(c *Client, streamID uint64, codec *audio.Codec, cfg audio.Config, conn *net.UDPConn, remote *net.UDPAddr) *ctlAudio {
-	channels := int(cfg.Channels)
-	frames := int(cfg.FramesPerPacket)
-	sampleCount := channels * frames
-	preallocFrames := frames * fixture.Blocks
-	a := &ctlAudio{
-		ctl:           c,
-		streamID:      streamID,
-		codec:         codec,
-		cfg:           cfg,
-		conn:          conn,
-		remote:        remote,
-		stopCh:        make(chan struct{}),
-		done:          make(chan struct{}),
-		readBuf:       make([]byte, cfg.MaxPacketSize+1),
-		decodeSamples: make([]float32, sampleCount),
-		sendBuf:       make([]byte, 0, cfg.PacketSize()),
-		channels:      make([][]float32, channels),
+func newPseudoAudioSink(channels, preallocFrames int) *pseudoAudioSink {
+	if channels < 0 {
+		channels = 0
 	}
+	if preallocFrames < 0 {
+		preallocFrames = 0
+	}
+	sink := &pseudoAudioSink{channels: make([][]float32, channels)}
+	for ch := range sink.channels {
+		sink.channels[ch] = make([]float32, 0, preallocFrames)
+	}
+	return sink
+}
+
+func (s *pseudoAudioSink) appendLocked(samples []float32, frames int) {
+	if s == nil || frames <= 0 {
+		return
+	}
+	for ch := range s.channels {
+		start := ch * frames
+		if start+frames > len(samples) {
+			return
+		}
+		s.channels[ch] = append(s.channels[ch], samples[start:start+frames]...)
+	}
+	s.packets++
+	s.frames += frames
+}
+
+func (s *pseudoAudioSink) snapshot(streamID uint64, cfg audio.Config, stats AudioStreamStats) PseudoOutput {
+	if s == nil {
+		return PseudoOutput{}
+	}
+	channels := len(s.channels)
+	frames := s.frames
+	samples := make([]float32, channels*frames)
 	for ch := 0; ch < channels; ch++ {
-		a.channels[ch] = make([]float32, 0, preallocFrames)
+		copy(samples[ch*frames:(ch+1)*frames], s.channels[ch][:frames])
 	}
-	return a
+	return PseudoOutput{
+		StreamID:        streamID,
+		SampleRate:      cfg.SampleRate,
+		Channels:        channels,
+		FramesPerPacket: int(cfg.FramesPerPacket),
+		Packets:         s.packets,
+		Frames:          frames,
+		Samples:         samples,
+		Sent:            stats.SentPackets,
+		SendErrors:      stats.SendErrors,
+		Dropped:         stats.DroppedPackets,
+	}
 }
 
 func resolveRemoteEndpoint(endpoint *proto.UDPEndpoint) (*net.UDPAddr, error) {
@@ -150,10 +157,10 @@ func resolveRemoteEndpoint(endpoint *proto.UDPEndpoint) (*net.UDPAddr, error) {
 	return addr, nil
 }
 
-// startPseudoIO begins pseudo input/output on the active client UDP socket for
-// streamID. It is a no-op when the client has no active UDP socket (for
-// example manually constructed stream-handler test clients) or has no active
-// instance endpoint to send to.
+// startPseudoIO begins the legacy PoC pseudo source/sink on the active client
+// UDP socket for streamID. It is a no-op when the client has no active UDP
+// socket (for example manually constructed stream-handler test clients) or has
+// no active instance endpoint to send to.
 func (c *Client) startPseudoIO(streamID uint64) *proto.Error {
 	if c == nil || streamID == 0 {
 		return nil
@@ -181,39 +188,42 @@ func (c *Client) startPseudoIO(streamID uint64) *proto.Error {
 	if err != nil {
 		return protoError(proto.ErrorCodeUDPUnreachable, "%v", err)
 	}
+	preallocFrames := int(audioCfg.FramesPerPacket) * fixture.Blocks
+	sink := newPseudoAudioSink(int(audioCfg.ReceiveChannelCount()), preallocFrames)
+	engine := newAudioStreamIO(audioStreamOptions{
+		client:         c,
+		streamID:       streamID,
+		codec:          codec,
+		cfg:            audioCfg,
+		conn:           conn,
+		sendAddr:       remote,
+		expectedSource: remote,
+		startSamplePos: 0,
+		mode:           streamModePseudo,
+		pseudo:         sink,
+	})
 
-	c.pseudoMu.Lock()
-	if c.pseudo != nil {
-		c.pseudoMu.Unlock()
+	c.mu.Lock()
+	if c.streamIO != nil {
+		c.mu.Unlock()
 		return nil
 	}
-	a := newCtlAudio(c, streamID, codec, audioCfg, conn, remote)
-	c.pseudo = a
+	c.streamIO = engine
+	c.mu.Unlock()
+
+	c.pseudoMu.Lock()
 	c.pseudoLast = PseudoOutput{}
 	c.signalPseudoLocked()
 	c.pseudoMu.Unlock()
 
-	go a.run()
+	engine.start()
 	return nil
 }
 
+// stopPseudoIO stops the active pseudo/generic stream. It is kept for the
+// existing pseudo I/O call sites and delegates to stopStreamIO.
 func (c *Client) stopPseudoIO() {
-	if c == nil {
-		return
-	}
-	c.pseudoMu.Lock()
-	a := c.pseudo
-	c.pseudo = nil
-	c.pseudoMu.Unlock()
-	if a == nil {
-		return
-	}
-	a.stop()
-	out := a.snapshot()
-	c.pseudoMu.Lock()
-	c.pseudoLast = out
-	c.signalPseudoLocked()
-	c.pseudoMu.Unlock()
+	c.stopStreamIO()
 }
 
 func (c *Client) signalPseudo() {
@@ -252,12 +262,13 @@ func (c *Client) PseudoOutput() PseudoOutput {
 	if c == nil {
 		return PseudoOutput{}
 	}
-	c.pseudoMu.Lock()
-	a := c.pseudo
-	if a != nil {
-		c.pseudoMu.Unlock()
-		return a.snapshot()
+	c.mu.Lock()
+	engine := c.streamIO
+	c.mu.Unlock()
+	if engine != nil && engine.mode == streamModePseudo {
+		return engine.pseudoOutput()
 	}
+	c.pseudoMu.Lock()
 	last := clonePseudoOutput(c.pseudoLast)
 	c.pseudoMu.Unlock()
 	return last
@@ -298,164 +309,4 @@ func (c *Client) WaitPseudoOutput(ctx context.Context, frames int) (PseudoOutput
 		case <-wait:
 		}
 	}
-}
-
-func (a *ctlAudio) run() {
-	defer close(a.done)
-	a.sendPseudoInput()
-	a.receiveLoop()
-}
-
-func (a *ctlAudio) sendPseudoInput() {
-	if !matchesFixtureAudio(a.cfg) {
-		return
-	}
-	for block := 0; block < fixture.Blocks; block++ {
-		select {
-		case <-a.stopCh:
-			return
-		default:
-		}
-		samples, err := fixture.InputBlock(block)
-		if err != nil {
-			a.recordSendError()
-			continue
-		}
-		packet := audio.AudioPacket{
-			StreamID:  a.streamID,
-			Sequence:  uint32(block),
-			SamplePos: uint64(block * int(a.cfg.FramesPerPacket)),
-			Frames:    a.cfg.FramesPerPacket,
-			Samples:   samples,
-		}
-		encoded, err := a.codec.AppendAudio(a.sendBuf[:0], packet)
-		if err != nil {
-			a.recordSendError()
-			continue
-		}
-		a.sendBuf = encoded
-		if _, err := a.conn.WriteToUDP(encoded, a.remote); err != nil {
-			select {
-			case <-a.stopCh:
-				return
-			default:
-			}
-			a.recordSendError()
-			continue
-		}
-		a.mu.Lock()
-		a.sent++
-		a.mu.Unlock()
-		a.ctl.signalPseudo()
-	}
-}
-
-func (a *ctlAudio) recordSendError() {
-	a.mu.Lock()
-	a.sendErrors++
-	a.mu.Unlock()
-	a.ctl.signalPseudo()
-}
-
-func (a *ctlAudio) receiveLoop() {
-	for {
-		n, from, err := a.conn.ReadFromUDP(a.readBuf)
-		if err != nil {
-			return
-		}
-		select {
-		case <-a.stopCh:
-			return
-		default:
-		}
-		if !a.remoteMatches(from) {
-			a.recordDrop()
-			continue
-		}
-		packet, err := a.codec.DecodeAudioInto(a.decodeSamples, a.readBuf[:n], a.streamID)
-		if err != nil {
-			a.recordDrop()
-			continue
-		}
-		if err := a.appendPacket(packet); err != nil {
-			a.recordDrop()
-			continue
-		}
-		a.ctl.signalPseudo()
-	}
-}
-
-func (a *ctlAudio) remoteMatches(from *net.UDPAddr) bool {
-	if from == nil || a.remote == nil {
-		return false
-	}
-	if from.Port != a.remote.Port {
-		return false
-	}
-	if a.remote.IP != nil && !a.remote.IP.Equal(from.IP) {
-		return false
-	}
-	return true
-}
-
-func (a *ctlAudio) appendPacket(packet audio.AudioPacket) error {
-	frames := int(a.cfg.FramesPerPacket)
-	channels := int(a.cfg.Channels)
-	if packet.Frames != a.cfg.FramesPerPacket || len(packet.Samples) != channels*frames {
-		return errors.New("unexpected packet shape")
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if uint64(packet.Sequence) != a.received {
-		return fmt.Errorf("out-of-order sequence %d, want %d", packet.Sequence, a.received)
-	}
-	if packet.SamplePos != uint64(a.frames) {
-		return fmt.Errorf("out-of-order sample position %d, want %d", packet.SamplePos, a.frames)
-	}
-	for ch := 0; ch < channels; ch++ {
-		start := ch * frames
-		a.channels[ch] = append(a.channels[ch], packet.Samples[start:start+frames]...)
-	}
-	a.received++
-	a.frames += frames
-	return nil
-}
-
-func (a *ctlAudio) recordDrop() {
-	a.mu.Lock()
-	a.dropped++
-	a.mu.Unlock()
-	a.ctl.signalPseudo()
-}
-
-func (a *ctlAudio) snapshot() PseudoOutput {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	channels := int(a.cfg.Channels)
-	frames := a.frames
-	samples := make([]float32, channels*frames)
-	for ch := 0; ch < channels; ch++ {
-		copy(samples[ch*frames:(ch+1)*frames], a.channels[ch][:frames])
-	}
-	return PseudoOutput{
-		StreamID:        a.streamID,
-		SampleRate:      a.cfg.SampleRate,
-		Channels:        channels,
-		FramesPerPacket: int(a.cfg.FramesPerPacket),
-		Packets:         a.received,
-		Frames:          frames,
-		Samples:         samples,
-		Sent:            a.sent,
-		SendErrors:      a.sendErrors,
-		Dropped:         a.dropped,
-	}
-}
-
-func (a *ctlAudio) stop() {
-	if a == nil {
-		return
-	}
-	a.stopOnce.Do(func() { close(a.stopCh) })
-	a.ctl.closeUDP()
-	<-a.done
 }

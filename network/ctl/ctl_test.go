@@ -85,6 +85,7 @@ type fakeAgent struct {
 	nodeID      string
 	instanceID  string
 	endpoint    *proto.UDPEndpoint
+	ports       proto.AudioPorts
 	calls       []proto.MessageType
 	openPayload *proto.StreamOpen
 	instanceErr *proto.Error
@@ -99,6 +100,7 @@ func startFakeAgent(t *testing.T, url string) *fakeAgent {
 	f := &fakeAgent{
 		instanceID:  "agent-inst-1",
 		endpoint:    &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
+		ports:       proto.AudioPorts{AudioIn: 2, AudioOut: 2},
 		sessionSeen: make(chan struct{}),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -138,6 +140,7 @@ func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.E
 	paramHook := f.paramHook
 	nodeID := f.nodeID
 	endpoint := cloneEndpoint(f.endpoint)
+	ports := f.ports
 	f.mu.Unlock()
 	switch req.Type {
 	case proto.TypeInstanceCreate:
@@ -148,7 +151,7 @@ func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.E
 			InstanceID:      f.instanceID,
 			NodeID:          nodeID,
 			UDPEndpoint:     endpoint,
-			Ports:           proto.AudioPorts{AudioIn: 2, AudioOut: 2},
+			Ports:           ports,
 			Format:          proto.FormatCLAP,
 			Name:            "Gain",
 			Vendor:          "nyarla",
@@ -258,6 +261,12 @@ func (f *fakeAgent) setEndpoint(endpoint *proto.UDPEndpoint) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.endpoint = cloneEndpoint(endpoint)
+}
+
+func (f *fakeAgent) setPorts(ports proto.AudioPorts) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ports = ports
 }
 
 func cloneEndpoint(endpoint *proto.UDPEndpoint) *proto.UDPEndpoint {

@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303 完了、PWN-304 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304 完了、PWN-305 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -359,17 +359,18 @@
 
 - **優先度**: High
 - **依存**: PWN-301, PWN-303
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/ctl/audio.go` の疑似入出力を、テスト用の疑似ソース/シンクと汎用ストリーム I/O に分離する。`pwnetctl` の既存疑似入出力・`PseudoOutput`・`-output` の挙動は維持する。
-  - [ ] `ctl.Client` にストリーム設定（入力/出力チャネル数、`framesPerPacket`、送受信エンドポイント）と、呼び出し側が音声フレームを読み書きできる API を追加する。JACK の process callback から使えるよう、読み書きは非ブロッキングまたは短時間で戻り、事前確保バッファとリングを使う。
-  - [ ] UDP 受信側でストリーム ID・送信元・連番・サンプル位置・ペイロード長を検証し、順序外・重複・古いパケットを破棄して統計を持つ。受信した音声フレームを出力リングへ渡す。
-  - [ ] UDP 送信側で入力リングから `framesPerPacket` 単位のパケットを組み立て、`samplePos` と `sequence` を連続させる。入力が不足した場合は送信を止めるか無音パケットを送るかを PWN-001 に従って実装する。
-  - [ ] `connection.create` / `stream.start` / `stream.stop` / 切断時の UDP ソケットと goroutine のライフサイクルを整理し、疑似入出力と実ストリームが競合しないようにする。
-  - [ ] ストリーム停止・切断・セッション終了時に、読み書き API が安全に失敗値を返すようにする。
+  - [x] `network/ctl/audio.go` の疑似入出力を、テスト用の疑似ソース/シンクと汎用ストリーム I/O に分離する。`pwnetctl` の既存疑似入出力・`PseudoOutput`・`-output` の挙動は維持する。
+  - [x] `ctl.Client` にストリーム設定（入力/出力チャネル数、`framesPerPacket`、送受信エンドポイント）と、呼び出し側が音声フレームを読み書きできる API を追加する。JACK の process callback から使えるよう、読み書きは非ブロッキングまたは短時間で戻り、事前確保バッファとリングを使う。
+  - [x] UDP 受信側でストリーム ID・送信元・連番・サンプル位置・ペイロード長を検証し、順序外・重複・古いパケットを破棄して統計を持つ。受信した音声フレームを出力リングへ渡す。
+  - [x] UDP 送信側で入力リングから `framesPerPacket` 単位のパケットを組み立て、`samplePos` と `sequence` を連続させる。入力が不足した場合は送信を止めるか無音パケットを送るかを PWN-001 に従って実装する。
+  - [x] `connection.create` / `stream.start` / `stream.stop` / 切断時の UDP ソケットと goroutine のライフサイクルを整理し、疑似入出力と実ストリームが競合しないようにする。
+  - [x] ストリーム停止・切断・セッション終了時に、読み書き API が安全に失敗値を返すようにする。
 - **完了条件 / テスト**:
-  - [ ] `pwnetctl` の既存 loopback テストとゴールデンがそのまま成功する。
-  - [ ] 実ストリーム API の単体テストで、任意フレーム数の分割/結合、入力/出力リングのアンダーフロー/オーバーフロー、パケット欠落・重複の扱いを確認する。
-  - [ ] `-race` でストリーム API と切断処理の競合がない。
+  - [x] `pwnetctl` の既存 loopback テストとゴールデンがそのまま成功する。
+  - [x] 実ストリーム API の単体テストで、任意フレーム数の分割/結合、入力/出力リングのアンダーフロー/オーバーフロー、パケット欠落・重複の扱いを確認する。
+  - [x] `-race` でストリーム API と切断処理の競合がない。
 
 ### PWN-305: 音声ストリームのループバック結合テスト・異常系
 
