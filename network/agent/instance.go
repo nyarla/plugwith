@@ -15,6 +15,13 @@ import (
 	"github.com/nyarla/plugwith/network/transport"
 )
 
+// managedStream is one active local stream tracked by the agent. Each instance
+// may have at most one audio and one MIDI stream open at the same time.
+type managedStream struct {
+	media proto.MediaType
+	state proto.StreamState
+}
+
 // managedInstance is one pluginHost process and its single plugin instance. All
 // fields except proc are protected by Supervisor.stateMu.
 type managedInstance struct {
@@ -32,7 +39,7 @@ type managedInstance struct {
 	sampleFormats   []string
 	sampleRate      uint32
 	framesPerPacket uint16
-	streams         map[uint64]proto.StreamState
+	streams         map[uint64]managedStream
 	stopping        bool
 }
 
@@ -197,7 +204,7 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 		sampleFormats:   append([]string(nil), instanceInfo.SampleFormats...),
 		sampleRate:      instanceInfo.SampleRate,
 		framesPerPacket: instanceInfo.FramesPerPacket,
-		streams:         make(map[uint64]proto.StreamState),
+		streams:         make(map[uint64]managedStream),
 	}
 	s.instance = inst
 	s.pluginHostWG.Add(1)
@@ -412,22 +419,31 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 	if !ok || payload == nil {
 		return nil, invalidError("stream.open payload is required")
 	}
+	media := payload.Media
+	if media == "" {
+		media = proto.MediaAudio
+	}
 	s.stateMu.Lock()
 	inst, perr := s.activeInstanceForSessionLocked(req.SessionID)
 	if perr != nil {
 		s.stateMu.Unlock()
 		return nil, perr
 	}
-	if len(inst.streams) > 0 {
+	if existing, exists := inst.streams[payload.StreamID]; exists {
 		s.stateMu.Unlock()
 		return nil, &proto.Error{
 			Code:    proto.ErrorCodeConnectionConflict,
-			Message: "pluginHost already has an open stream",
+			Message: fmt.Sprintf("stream %d is already open (%s)", payload.StreamID, existing.state),
 		}
 	}
-	media := payload.Media
-	if media == "" {
-		media = proto.MediaAudio
+	for streamID, existing := range inst.streams {
+		if existing.media == media {
+			s.stateMu.Unlock()
+			return nil, &proto.Error{
+				Code:    proto.ErrorCodeConnectionConflict,
+				Message: fmt.Sprintf("pluginHost already has an open %s stream %d", media, streamID),
+			}
+		}
 	}
 	if media == proto.MediaMIDI && inst.ports.MidiIn == 0 && inst.ports.MidiOut == 0 {
 		s.stateMu.Unlock()
@@ -489,7 +505,7 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 		s.sendLostNotice(notice)
 		return nil, perr
 	}
-	inst.streams[result.StreamID] = proto.StreamCreated
+	inst.streams[result.StreamID] = managedStream{media: media, state: proto.StreamCreated}
 	s.stateMu.Unlock()
 	s.logInfof("stream opened: session=%s stream=%d media=%s sample-rate=%d frames=%d",
 		req.SessionID, result.StreamID, media, payload.SampleRate, payload.FramesPerPacket)
@@ -510,12 +526,12 @@ func (s *Supervisor) handleStreamStart(ctx context.Context, req *proto.Message) 
 		s.stateMu.Unlock()
 		return nil, perr
 	}
-	state, exists := inst.streams[payload.StreamID]
+	stream, exists := inst.streams[payload.StreamID]
 	if !exists {
 		s.stateMu.Unlock()
 		return nil, invalidError("stream %d is not open", payload.StreamID)
 	}
-	if state != proto.StreamCreated {
+	if stream.state != proto.StreamCreated {
 		s.stateMu.Unlock()
 		return nil, invalidError("stream %d is already started", payload.StreamID)
 	}
@@ -536,7 +552,7 @@ func (s *Supervisor) handleStreamStart(ctx context.Context, req *proto.Message) 
 		s.sendLostNotice(notice)
 		return nil, perr
 	}
-	inst.streams[result.StreamID] = proto.StreamStarted
+	inst.streams[result.StreamID] = managedStream{media: stream.media, state: proto.StreamStarted}
 	s.stateMu.Unlock()
 	s.logInfof("stream started: session=%s stream=%d", req.SessionID, result.StreamID)
 	return &proto.StreamStartResult{
@@ -995,13 +1011,15 @@ func (s *Supervisor) forwardStreamStateEvent(proc *pluginhost.Process, event *pl
 			event.StreamID, event.State)
 		return
 	}
-	if _, exists := inst.streams[event.StreamID]; !exists {
+	stream, exists := inst.streams[event.StreamID]
+	if !exists {
 		s.stateMu.Unlock()
 		s.logDebugf("dropping stream state event for unknown stream: instance=%s stream=%d state=%s",
 			inst.id, event.StreamID, event.State)
 		return
 	}
-	inst.streams[event.StreamID] = proto.StreamState(event.State)
+	stream.state = proto.StreamState(event.State)
+	inst.streams[event.StreamID] = stream
 	instanceID := inst.id
 	sessionID := inst.sessionID
 	conn := s.conn
@@ -1233,7 +1251,7 @@ func (s *Supervisor) sendLostNotice(notice *lostNotice) {
 	}
 }
 
-func streamIDs(streams map[uint64]proto.StreamState) []uint64 {
+func streamIDs(streams map[uint64]managedStream) []uint64 {
 	if len(streams) == 0 {
 		return nil
 	}

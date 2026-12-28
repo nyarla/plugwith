@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306 完了、PWN-307 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307 完了、PWN-308 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -412,18 +412,19 @@
 
 - **優先度**: High
 - **依存**: PWN-002, PWN-103, PWN-301, PWN-306
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/proto` の `ConnectionCreate` / `StreamOpen` / `StreamOpenResult` を MIDI メディアに対応させる。MIDI ストリームは音声チャネル数 0 を許容し、`sampleRate` と `framesPerPacket` を必須にする。`media` 未指定時の後方互換規則を PWN-001 に従って明確にする。
-  - [ ] `network/daemon` の接続管理で、1 インスタンスに対して音声ストリームと MIDI ストリームを同時に 1 本ずつ開けるようにする（少なくともメディアごとに 1 ストリームを許し、同一メディアの重複は `connection_conflict` とする）。既存の接続作成・削除・ロールバック・イベント通知をメディアごとのストリーム管理へ対応させる。
-  - [ ] `network/daemon` / `network/agent` の MIDI 接続検証で、対象インスタンスの `Ports.MidiIn` / `Ports.MidiOut` と接続方向・要求を照合する。MIDI ポートを持たないプラグインへの MIDI 接続は `port_not_found` などで拒否する。
-  - [ ] `network/agent` の `managedInstance.streams` 管理を単一ストリーム前提から、音声と MIDI の同時ストリーム管理へ変更する。`stream.open` で `media = midi` をプラグインホストへ渡し、`stream.start` / `stream.close` / インスタンス破棄時の停止処理を両メディアに適用する。
-  - [ ] `network/pluginhost` のローカル IPC で `StreamOpen.Media = "midi"` を受理し、プラグインホストが MIDI ストリームを開けるようにする。`StreamOpen` のバリデーションで音声と MIDI の必須フィールドを分ける。
-  - [ ] 既存の音声単一ストリームのテストを、音声 + MIDI の同時オープンと片方だけのオープンを扱えるよう更新する。削除・失敗時のロールバックで片方のストリームが残らないことを確認する。
+  - [x] `network/proto` の `ConnectionCreate` / `StreamOpen` / `StreamOpenResult` を MIDI メディアに対応させる。MIDI ストリームは音声チャネル数 0 を許容し、`sampleRate` と `framesPerPacket` を必須にする。`media` 未指定時の後方互換規則を PWN-001 に従って明確にする。
+  - [x] `network/daemon` の接続管理で、1 インスタンスに対して音声ストリームと MIDI ストリームを同時に 1 本ずつ開けるようにする（少なくともメディアごとに 1 ストリームを許し、同一メディアの重複は `connection_conflict` とする）。既存の接続作成・削除・ロールバック・イベント通知をメディアごとのストリーム管理へ対応させる。
+  - [x] `network/daemon` / `network/agent` の MIDI 接続検証で、対象インスタンスの `Ports.MidiIn` / `Ports.MidiOut` と接続方向・要求を照合する。MIDI ポートを持たないプラグインへの MIDI 接続は `port_not_found` などで拒否する。
+  - [x] `network/agent` の `managedInstance.streams` 管理を単一ストリーム前提から、音声と MIDI の同時ストリーム管理へ変更する。`stream.open` で `media = midi` をプラグインホストへ渡し、`stream.start` / `stream.close` / インスタンス破棄時の停止処理を両メディアに適用する。
+  - [x] `network/pluginhost` のローカル IPC で `StreamOpen.Media = "midi"` を受理し、プラグインホストが MIDI ストリームを開けるようにする。`StreamOpen` のバリデーションで音声と MIDI の必須フィールドを分ける。
+  - [x] 既存の音声単一ストリームのテストを、音声 + MIDI の同時オープンと片方だけのオープンを扱えるよう更新する。削除・失敗時のロールバックで片方のストリームが残らないことを確認する。
 - **完了条件 / テスト**:
-  - [ ] 音声 + MIDI の同時接続で `connection.create` → `stream.open` → `stream.start` → `stream.close` → `connection.remove` が成功する。
-  - [ ] MIDI 非対応プラグインへの MIDI 接続、チャネル数不正、同一メディアの二重オープンが明確なエラーになる。
-  - [ ] デーモン/エージェント/プラグインホストの単体・結合テストで、MIDI ストリームの失敗・タイムアウト・クラッシュ時のクリーンアップが確認できる。
-  - [ ] 既存の音声のみの loopback テストが壊れない。
+  - [x] 音声 + MIDI の同時接続で `connection.create` → `stream.open` → `stream.start` → `stream.close` → `connection.remove` が成功する。
+  - [x] MIDI 非対応プラグインへの MIDI 接続、チャネル数不正、同一メディアの二重オープンが明確なエラーになる。
+  - [x] デーモン/エージェント/プラグインホストの単体・結合テストで、MIDI ストリームの失敗・タイムアウト・クラッシュ時のクリーンアップが確認できる。
+  - [x] 既存の音声のみの loopback テストが壊れない。
 
 ### PWN-308: プラグインホストの MIDI 入力処理・出力イベント生成
 

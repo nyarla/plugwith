@@ -154,16 +154,46 @@ func (s *Server) connectionSnapshotsForSessionLocked(sessionID string) []Connect
 	return out
 }
 
-func (s *Server) activeConnectionInSessionLocked(sessionID string) *connectionState {
+// activeConnectionConflictLocked returns an active connection in the session
+// that conflicts with a new connection of the same media. Audio and MIDI
+// streams for one instance may be open simultaneously (PWN-307), while a
+// duplicate stream for the same media and instance is a connection_conflict.
+func (s *Server) activeConnectionConflictLocked(sessionID string, media proto.MediaType, sourceInstanceID, destinationInstanceID string) *connectionState {
 	for _, conn := range s.connections {
-		if conn.sessionID != sessionID {
+		if conn.sessionID != sessionID || conn.media != media {
 			continue
 		}
-		if conn.state == proto.StreamCreated || conn.state == proto.StreamStarted {
+		if conn.state != proto.StreamCreated && conn.state != proto.StreamStarted {
+			continue
+		}
+		if connectionSharesInstance(conn, sourceInstanceID, destinationInstanceID) {
 			return conn
 		}
 	}
 	return nil
+}
+
+func connectionSharesInstance(conn *connectionState, sourceInstanceID, destinationInstanceID string) bool {
+	if conn == nil {
+		return false
+	}
+	if sourceInstanceID == "" && destinationInstanceID == "" {
+		// Endpoint-ref-only connections have no instance identity; preserve
+		// the conservative one-active-stream-per-media-per-session rule.
+		return true
+	}
+	if conn.sourceInstanceID == "" && conn.destinationInstance == "" {
+		return true
+	}
+	for _, current := range []string{conn.sourceInstanceID, conn.destinationInstance} {
+		if current == "" {
+			continue
+		}
+		if current == sourceInstanceID || current == destinationInstanceID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) reserveStreamIDLocked() uint64 {
@@ -189,6 +219,10 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 	if perr != nil {
 		return nil, perr
 	}
+	media := payload.Media
+	if media == "" {
+		media = proto.MediaAudio
+	}
 	sess.opMu.Lock()
 	defer sess.opMu.Unlock()
 
@@ -203,11 +237,11 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 		s.sessionMu.Unlock()
 		return nil, connectionProtoError(proto.ErrorCodeUnknownSession, "session %q is %s", req.SessionID, state)
 	}
-	if existing := s.activeConnectionInSessionLocked(sess.id); existing != nil {
+	if existing := s.activeConnectionConflictLocked(sess.id, media, payload.Source.InstanceID, payload.Destination.InstanceID); existing != nil {
 		id := existing.id
 		s.sessionMu.Unlock()
 		return nil, connectionProtoError(proto.ErrorCodeConnectionConflict,
-			"session %q already has active connection %q", req.SessionID, id)
+			"session %q already has active %s connection %q", req.SessionID, media, id)
 	}
 	sessionRate := sess.sampleRate
 	if sessionRate == 0 {
@@ -216,10 +250,6 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 	sessionID := sess.id
 	s.sessionMu.Unlock()
 
-	media := payload.Media
-	if media == "" {
-		media = proto.MediaAudio
-	}
 	sampleRate := payload.SampleRate
 	if sampleRate == 0 {
 		sampleRate = sessionRate
@@ -368,14 +398,14 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 		s.bestEffortStreamClose(destination.nodeID, sessionID, streamID, "connection.create rollback")
 		return nil, connectionProtoError(proto.ErrorCodeUnknownSession, "session %q is %s", req.SessionID, state)
 	}
-	if existing := s.activeConnectionInSessionLocked(sess.id); existing != nil {
+	if existing := s.activeConnectionConflictLocked(sess.id, media, source.instanceID, destination.instanceID); existing != nil {
 		id := existing.id
 		s.sessionMu.Unlock()
 		releaseStream = false
 		s.releaseStreamReservation(streamID)
 		s.bestEffortStreamClose(destination.nodeID, sessionID, streamID, "connection.create rollback")
 		return nil, connectionProtoError(proto.ErrorCodeConnectionConflict,
-			"session %q already has active connection %q", req.SessionID, id)
+			"session %q already has active %s connection %q", req.SessionID, media, id)
 	}
 	delete(s.streamReservations, streamID)
 	releaseStream = false

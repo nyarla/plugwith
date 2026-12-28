@@ -706,7 +706,7 @@ func TestPWN302ReceiveLoopDoesNotWaitForPluginProcessing(t *testing.T) {
 	if _, perr := state.startStream(streamID); perr != nil {
 		t.Fatalf("startStream: %v", perr)
 	}
-	stream := state.stream
+	stream := state.audioStream(streamID)
 
 	// Hold the instance write lock so ProcessFloat blocks at its RLock. The
 	// receive loop must still accept and buffer incoming packets.

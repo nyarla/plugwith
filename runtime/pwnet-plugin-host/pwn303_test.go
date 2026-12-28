@@ -264,10 +264,10 @@ func TestPWN303ContinuousPumpClockOutputAndSilence(t *testing.T) {
 		t.Fatalf("write input: %v", err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for state.stream.Stats().Accepted < 1 && time.Now().Before(deadline) {
+	for state.audioStream(streamID).Stats().Accepted < 1 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if got := state.stream.Stats(); got.Accepted != 1 {
+	if got := state.audioStream(streamID).Stats(); got.Accepted != 1 {
 		t.Fatalf("input was not accepted before first pump tick: %+v", got)
 	}
 
@@ -318,7 +318,7 @@ func TestPWN303ContinuousPumpClockOutputAndSilence(t *testing.T) {
 		}
 	}
 
-	stream := state.stream
+	stream := state.audioStream(streamID)
 	stats := stream.Stats()
 	if stats.Processed != 3 || stats.OutputPackets != 3 || stats.Lost != 2 ||
 		stats.Accepted != 1 || stats.ProcessErrors != 0 || stats.SendErrors != 0 {
@@ -406,10 +406,10 @@ func TestPWN303SendErrorsDoNotStopPump(t *testing.T) {
 	clock.advanceToNextTimer(t)
 	_ = pwn303WaitPacket(t, captured)
 	deadline := time.Now().Add(2 * time.Second)
-	for state.stream.Stats().Processed < 3 && time.Now().Before(deadline) {
+	for state.audioStream(streamID).Stats().Processed < 3 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	stats := state.stream.Stats()
+	stats := state.audioStream(streamID).Stats()
 	if stats.Processed != 3 || stats.SendErrors != 1 || stats.OutputPackets != 2 {
 		t.Fatalf("stats after send error = %+v, want processed=3 send-errors=1 output=2", stats)
 	}
@@ -659,7 +659,7 @@ func TestPWN303PluginProcessErrorFailsStreamAndEmitsEvent(t *testing.T) {
 	if _, perr := state.startStream(streamID); perr != nil {
 		t.Fatalf("startStream: %v", perr)
 	}
-	stream := state.stream
+	stream := state.audioStream(streamID)
 	clock.advanceToNextTimer(t)
 	_ = pwn303WaitPacket(t, packets)
 	clock.advanceToNextTimer(t)

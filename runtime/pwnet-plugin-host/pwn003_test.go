@@ -81,12 +81,13 @@ func TestPluginHostRunPWN003ParamAndStreamValidation(t *testing.T) {
 	readOnlyIndex := 2
 	session.expectError(pluginhost.TypeParamSet, &pluginhost.ParamSet{Index: &readOnlyIndex, ParameterID: "id:3", Value: 0.5}, proto.ErrorCodeParameterReadOnly)
 
-	session.expectError(pluginhost.TypeStreamOpen, &pluginhost.StreamOpen{
+	session.expectSuccess(pluginhost.TypeStreamOpen, &pluginhost.StreamOpen{
 		StreamID:        1,
 		Media:           pluginhost.MediaMIDI,
 		SampleRate:      48000,
 		FramesPerPacket: 128,
-	}, proto.ErrorCodeInvalidMessage) // gain fixture supports MIDI ports but MIDI streaming is PWN-307
+	})
+	session.expectSuccess(pluginhost.TypeStreamClose, &pluginhost.StreamClose{StreamID: 1})
 	session.expectError(pluginhost.TypeStreamOpen, &pluginhost.StreamOpen{
 		StreamID:   2,
 		AudioIn:    uint16PtrValue(1),

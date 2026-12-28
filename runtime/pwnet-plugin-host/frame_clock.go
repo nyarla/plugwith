@@ -8,8 +8,9 @@ import (
 // instanceFrameClock is the single sample-position clock shared by the
 // streams of one plugin instance (PWN-001). The first stream starts at 0 and
 // subsequent streams observe the next unprocessed sample position so audio
-// and MIDI streams can share one timeline. PWN-303 runs one stream at a time;
-// PWN-307/308 will coordinate multiple streams against the same clock.
+// and MIDI streams can share one timeline. PWN-307 allows one audio and one
+// MIDI stream to coexist; PWN-308 will unify their processing pump against
+// this clock.
 type instanceFrameClock struct {
 	mu            sync.Mutex
 	initialized   bool

@@ -67,7 +67,13 @@ type runtimeState struct {
 	socket   *net.UDPConn
 	endpoint *pluginhost.UDPEndpoint
 	instance *PluginInstance
-	stream   *pluginHostStream
+
+	streamMu    sync.RWMutex
+	streams     map[uint64]runtimeStream
+	recvMu      sync.Mutex
+	recvStarted bool
+	recvDone    chan struct{}
+	headerCodec *audio.Codec
 
 	frameClock         *instanceFrameClock
 	streamClock        streamClock
@@ -339,6 +345,7 @@ func Run(cfg config.PluginHostConfig, in io.Reader, out io.Writer, opts Options)
 		pid:                pid,
 		codec:              codec,
 		audioCfg:           audioCfg,
+		streams:            make(map[uint64]runtimeStream),
 		frameClock:         newInstanceFrameClock(),
 		streamClock:        opts.streamClock,
 		streamReorderDelay: opts.streamReorderDelay,

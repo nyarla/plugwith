@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済み（実装は PWN-002 以降）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-307 まで実装済み（PWN-308 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -809,26 +809,32 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
   `instance.create` 成功結果にも現在ソケットが開いていれば
   `udpEndpoint` を含める。`stream.open` 成功結果は常に現在の
   `udpEndpoint` を含める。
-- `stream.close` はソケットを閉じる。その後もう一度 `stream.open` すると
-  同じ範囲から空きポートを再割り当てし、その結果で新しいエンドポイントを
-  報告する。`instance.destroy` は開いているストリームがあれば先に閉じる
-  （ストリームが無ければソケットは維持する）。`shutdown` と stdin EOF は
-  開いているストリーム・UDP ソケット・インスタンスをすべて解放する。
+- PWN-307 では 1 インスタンスにつき音声 1 本・MIDI 1 本のストリームが同じ
+  UDP エンドポイントを共有できる。最後の開いているストリームを `stream.close`
+  したときにソケットを閉じ、その後もう一度 `stream.open` すると同じ範囲から
+  空きポートを再割り当てし、その結果で新しいエンドポイントを報告する。
+  `instance.destroy` は開いている全ストリームを先に閉じ、ソケットも解放する。
+  `shutdown` と stdin EOF は開いている全ストリーム・UDP ソケット・インスタンスを
+  すべて解放する。
 
 ### ストリーム制御とパケット処理
 
 - `stream.open` はアクティブなプラグインインスタンスを必要とし、無い場合は
-  `unknown_instance` を返す。PoC では同時に 1 ストリームのみ開けるため、
-  既に開いている状態の `stream.open` は `connection_conflict` を返す。
-  `media` は空または `"audio"` のみ受け付ける。`channels` / `sampleRate` /
-  `framesPerPacket` が 0 の場合はプラグインホスト設定値を用い、非 0 の場合は設定値と
-  一致しなければならない。サンプルレート不一致は `sample_rate_mismatch`、
-  その他の構造・設定不一致は `invalid_message` を返す。
+  `unknown_instance` を返す。PWN-307 では 1 インスタンスにつき音声 1 本・MIDI
+  1 本を同時に開ける。同じメディアまたは同じ `streamId` の重複は
+  `connection_conflict` を返す。`media` は空または `"audio"` / `"midi"` を受け付け、
+  MIDI では音声チャネル 0 と正の `sampleRate` / `framesPerPacket` を必須にする。
+  音声の `channels` / `sampleRate` / `framesPerPacket` が 0 の場合はプラグインホスト
+  設定値またはインスタンス値を用い、非 0 の場合はインスタンスと一致しなければ
+  ならない。サンプルレート不一致は `sample_rate_mismatch`、MIDI ポートを持たない
+  プラグインへの MIDI ストリームは `port_not_found`、その他の構造・設定不一致は
+  `invalid_message` を返す。
 - `stream.open` は状態 `created` で受信バッファ・入出力サンプルバッファ・
   送信パケットバッファを事前確保し、`stream.start` で状態 `started` にして
-  受信 goroutine を開始する。開いていない・開始済みのストリームに対する
-  操作は `invalid_message` を返す。`stream.close` は状態 `stopped` を返す前に
-  受信 goroutine の終了を待ち、UDP ソケットとバッファを解放する。
+  処理ポンプと共有 UDP ディスパッチャを開始する。開いていない・開始済みの
+  ストリームに対する操作は `invalid_message` を返す。`stream.close` は状態
+  `stopped` を返す前に受信・処理 goroutine の終了を待ち、対象ストリームのバッファを
+  解放する（共有 UDP ソケットは最後のストリームを閉じたときに解放する）。
 - `PluginHostConfig.Audio` から `network/audio` の `Config` / `Codec` を構築する。
   受信パケットは `DecodeAudioInto` で設定済み `streamId` 向けに検証・デコード
   し、magic / version / media / flags / streamId / frames / payloadLen /
@@ -921,8 +927,9 @@ PWN-101 でプラグイン選択の形式省略解決、カタログ ID が空�
 エージェントは `network/agent` の `Supervisor` がデーモンからの
 `instance.create` / `instance.destroy` / `stream.open` / `stream.start` /
 `stream.close`（およびセッション終了時の `session.close`）を処理し、設定済みの
-プラグインホスト実行ファイルを子プロセスとして起動・監視する。PoC では 1 エージェントに
-つき 1 インスタンス・1 ストリームのみを扱う。
+プラグインホスト実行ファイルを子プロセスとして起動・監視する。PWN-307 では
+1 エージェントにつき 1 インスタンスを扱い、そのインスタンスで音声 1 本・MIDI 1 本の
+ストリームを同時に中継する。
 
 ### インスタンス生成とプラグイン選択
 
@@ -960,13 +967,15 @@ PWN-101 でプラグイン選択の形式省略解決、カタログ ID が空�
   プラグインホストからの構造化エラー（`invalid_message`、`sample_rate_mismatch`、
   `connection_conflict`、`udp_unreachable` など）はそのまま `proto.Error` として返す。
 - アクティブなインスタンスが無い場合は `unknown_instance`、セッション ID 不一致は
-  `unknown_session` とする。`stream.open` は同時に 1 本のみ開け、既に開いている場合や
-  同じストリーム ID の重複は `connection_conflict`、開いていない・開始済みの
-  ストリームへの `stream.start` / `stream.close` は `invalid_message` とする。
+  `unknown_session` とする。PWN-307 では 1 インスタンスにつき音声 1 本・MIDI 1 本を
+  同時に開け、同じメディアの二重オープンと `streamId` の重複は
+  `connection_conflict` とする。MIDI ポートを持たないプラグインへの MIDI
+  `stream.open` は `port_not_found` とする。開いていない・開始済みのストリームへの
+  `stream.start` / `stream.close` は `invalid_message` とする。
 - 成功応答はプラグインホストの結果を `StreamOpenResult`（`state: created`）、
   `StreamStartResult`（`state: started`）、`StreamCloseResult`（`state: stopped`）に
-  変換して返す。`stream.close` 後はプラグインホストが UDP ソケットを閉じ、エージェントの
-  ストリーム管理からも削除する。
+  変換して返す。`stream.close` 後はエージェントのストリーム管理から対象ストリームを
+  削除し、プラグインホストは最後のストリームが閉じられたときに UDP ソケットを閉じる。
 - `instance.destroy` は `instanceId` と `sessionId` を照合し、該当プラグインホストへ
   `instance.destroy` を中継した後、`shutdown` でプラグインホストを正常終了させ、プロセス終了を
   待って `InstanceDestroyed{state: stopped}` を返す。存在しない・破棄済みの
@@ -1242,9 +1251,10 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
 
 - 所有者コントロールクライアントだけがアクティブなセッション（`configuring` / `running`）
   に対して送れる。エージェントや他コントロールクライアントは `permission_denied`、存在しない・
-  停止済み・失敗済みセッションは `unknown_session` とする。PoC は 1 セッション
-  1 接続のため、アクティブな接続（`created` / `started`）がある状態の作成は
-  `connection_conflict` とする。
+  停止済み・失敗済みセッションは `unknown_session` とする。PWN-307 では 1 インスタンスに
+  つき音声 1 接続と MIDI 1 接続を同時に開ける。同じインスタンス・同じメディアの
+  アクティブな接続（`created` / `started`）がある状態の作成は `connection_conflict`
+  とする。
 - `sampleRate` は 0 のときセッションの値を使い、非 0 でセッション／対象
   インスタンスの値と異なる場合は `sample_rate_mismatch` を返す。PWN-104 で
   `audioIn` / `audioOut` の独立指定（省略時は旧 `channels`、さらに省略時は
@@ -1252,8 +1262,8 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
   （0 のときデーモンの音声設定）を独立して扱う。音声チャネルは対象インスタンスの
   実ポートと照合し、不一致は `invalid_message`、音声ポートなしは
   `port_not_found` とする。MIDI は対象インスタンスの MIDI ポートと方向を
-  照合し、ポートなし・方向不足は `port_not_found` とする（実ストリーム中継は
-  PWN-307）。
+  照合し、ポートなし・方向不足は `port_not_found` とする。PWN-307 で MIDI ストリームも
+  音声と同じ制御手順で中継・開始・停止でき、音声と MIDI を同時に接続できる。
 - `source` / `destination` の `EndpointRef` は次のように解決する。PoC の標準経路は
   コントロールクライアントを `source`、プラグインホスト上のインスタンスを `destination` とする
   コントロールクライアント→プラグインホストである（逆方向はコントロールクライアントが `stream.open` / `stream.start` を
@@ -1686,13 +1696,13 @@ PoC のビルド方法、4 プロセスの起動方法、コントロールク�
 
 - Linux ネイティブのみで、Wine / Windows / macOS プラグインホストは対象外。
 - 複数デーモンのフェデレーション、IPC 共有グループは対象外。
-- 1 プラグインインスタンス（CLAP `gain` フィクスチャ）、1 ストリームのみで、
-  複数インスタンス・複数ストリーム・fan-out・循環グラフは対象外。
+- 1 プラグインインスタンス（音声 1 ストリーム・MIDI 1 ストリームまで）で、
+  複数インスタンス・汎用の複数ストリーム・fan-out・循環グラフは対象外。
   コントロールクライアントのプラグイン形式は CLAP 固定で、プラグインホストは
   Gain パラメータ ID `1` を `-6 dB` 相当に設定する PoC 契約に依存する。
-- 認証・暗号化・NAT 越え・永続化・自動再起動・MIDI・パラメータ・state・GUI・
-  JACK ブリッジ・ジッタ調整・クロックドリフト補正・再送・パケット損失や順序
-  入れ替えの補正は対象外。信頼できる LAN 上での利用に限定する。
+- 認証・暗号化・NAT 越え・永続化・自動再起動・プラグインへの MIDI イベント処理・
+  パラメータ・state・GUI・JACK ブリッジ・ジッタ調整・クロックドリフト補正・再送・
+  パケット損失や順序入れ替えの補正は対象外。信頼できる LAN 上での利用に限定する。
 
 ## 任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）
 
