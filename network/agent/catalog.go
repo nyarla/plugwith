@@ -189,7 +189,11 @@ func resolveOptions(opts Options) (Options, error) {
 
 // BuildCatalog builds the public plugin catalog for the configured allowlist.
 // It only examines the configured paths with format.Detect and never loads
-// native plugin code. Entries preserve the configured path order.
+// native plugin code. Entries preserve the configured path order, keep the
+// configured path verbatim for selection matching, derive the display name
+// from the path, and leave ID empty because plugin IDs cannot be read without
+// loading the native plugin (PWN-001; ID-only selection is rejected for these
+// entries and path must be supplied).
 func BuildCatalog(paths []string) ([]proto.CatalogEntry, error) {
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("agent: at least one allowed plugin path is required")
@@ -214,6 +218,7 @@ func BuildCatalog(paths []string) ([]proto.CatalogEntry, error) {
 			Format: pf,
 			Name:   pluginName(path),
 			Path:   path,
+			// ID stays empty: the agent does not load native code to query it.
 		})
 	}
 	return entries, nil

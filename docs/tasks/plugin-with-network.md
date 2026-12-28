@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003 完了、PWN-101 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101 完了、PWN-102 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -160,17 +160,18 @@
 
 - **優先度**: High
 - **依存**: PWN-002
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/agent/catalog.go` の `BuildCatalog` を維持しつつ、カタログエントリの形式・名前・パス・ID の扱いを pwnet の選択規則に合わせる。`format.Detect` で VST2 / VST3 / CLAP を判定できる既存経路を使い、エージェント本体でネイティブコードをロードしない。
-  - [ ] `network/agent/instance.go` の `selectAllowedPlugin` / `validateInstanceRequest` を更新する:
+  - [x] `network/agent/catalog.go` の `BuildCatalog` を維持しつつ、カタログエントリの形式・名前・パス・ID の扱いを pwnet の選択規則に合わせる。`format.Detect` で VST2 / VST3 / CLAP を判定できる既存経路を使い、エージェント本体でネイティブコードをロードしない。
+  - [x] `network/agent/instance.go` の `selectAllowedPlugin` / `validateInstanceRequest` を更新する:
     - `format` 未指定時はカタログから一意に解決する（曖昧/不一致はエラー）。
     - パス許可済みの場合は VST3 / CLAP のプラグイン ID をそのままプラグインホストへ渡せるようにする。
     - カタログに ID がないプラグインは ID のみの選択を拒否し、パス併用を案内する。
-  - [ ] `InstanceCreate` のチャネル数チェックをエージェント設定値との比較から、プラグインの実ポートに基づく検証へ移行する。セッションのサンプルレートとの一致は維持する。
-  - [ ] MIDI ポートを `InstanceInfo.Ports.MidiIn` / `MidiOut` として公開し、MIDI ストリーム要求は対応する MIDI ポートがあるプラグインだけに許可する。
+  - [x] `InstanceCreate` のチャネル数チェックをエージェント設定値との比較から、プラグインの実ポートに基づく検証へ移行する。セッションのサンプルレートとの一致は維持する。
+  - [x] MIDI ポートを `InstanceInfo.Ports.MidiIn` / `MidiOut` として公開し、MIDI ストリーム要求は対応する MIDI ポートがあるプラグインだけに許可する。
 - **完了条件 / テスト**:
-  - [ ] エージェントの単体テストで VST2 / VST3 / CLAP の各形式、形式省略の一意解決、曖昧/未許可/存在しないパス、プラグイン ID 併用を検証する。
-  - [ ] エージェントがプラグインのネイティブコードを直接ロードしていないことをテストまたはコード構造で確認できる。
+  - [x] エージェントの単体テストで VST2 / VST3 / CLAP の各形式、形式省略の一意解決、曖昧/未許可/存在しないパス、プラグイン ID 併用を検証する。
+  - [x] エージェントがプラグインのネイティブコードを直接ロードしていないことをテストまたはコード構造で確認できる。
 
 ### PWN-102: プラグインホストの任意プラグイン読み込み
 

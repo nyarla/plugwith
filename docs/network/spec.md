@@ -863,6 +863,11 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
 
 ## エージェントのプラグインホスト起動・監視とローカル IPC 中継（NET-010 で確定）
 
+PWN-101 でプラグイン選択の形式省略解決、カタログ ID が空の VST3 / CLAP への
+`path` + `id` 転送、実ポートに基づくチャネル検証、MIDI ポート公開へ一般化した。
+確定仕様は「任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で
+確定）」と PWN-101 のログを参照する。
+
 エージェントは `network/agent` の `Supervisor` がデーモンからの
 `instance.create` / `instance.destroy` / `stream.open` / `stream.start` /
 `stream.close`（およびセッション終了時の `session.close`）を処理し、設定済みの
@@ -872,17 +877,19 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
 ### インスタンス生成とプラグイン選択
 
 - `instance.create` の `plugin` は、設定 `PluginPaths` から作ったカタログと照合する。
-  `format` が一致し、指定された `path` / `id`（`id` は省略可）がカタログ項目と一致する
-  ものだけを許可する。現在のカタログ `id` は空なので、PoC では許可済みパスの指定に
-  よって選択する。一致しない選択や、ネットワークから届いた任意のパスは
-  `plugin_not_found` として拒否し、プラグインホストを起動しない。
-- `sampleRate` が非 0 で設定値と異なる場合は `sample_rate_mismatch`、
-  `channels.audioIn` / `channels.audioOut` が非 0 で設定チャンネル数と異なる場合や
-  MIDI チャンネル指定は `invalid_message` とする。`target.nodeId` は設定 `NodeID`
-  または `welcome` で割り当てられたノード ID のみ許可し、それ以外は
-  `node_unavailable`、`target.environment` は PoC で非対応のため
-  `environment_unavailable` とする。既にアクティブなインスタンスがある状態での
-  `instance.create` は `connection_conflict` とする。
+  `format` 省略時はカタログから一意に解決し、一致が 0 件なら `plugin_not_found`、
+  複数件なら `invalid_message` とする。カタログの `id` は空なので ID のみの選択は
+  `plugin_not_found` とし、`path` を併用して選ぶ。VST3 / CLAP では `path` と
+  併用した `id` をそのままプラグインホストへ転送する。ネットワークから届いた
+  未許可のパスは `plugin_not_found` として拒否し、プラグインホストを起動しない。
+- `sampleRate` が非 0 で設定値と異なる場合は `sample_rate_mismatch` とする。
+  `channels` の各フィールドは 0 を制約なしとし、非 0 の値はプラグインホストが返した
+  実ポートと照合する。不一致は `invalid_message` とし、読み込んだプラグインを閉じて
+  インスタンスを残さない。`target.nodeId` は設定 `NodeID` または `welcome` で
+  割り当てられたノード ID のみ許可し、それ以外は `node_unavailable`、
+  `target.environment` は PoC で非対応のため `environment_unavailable` とする。
+  既にアクティブなインスタンスがある状態での `instance.create` は
+  `connection_conflict` とする。
 - エージェントは `pluginhost.StartProcess` で `AgentConfig.PluginHostPath` を子プロセスとして
   起動し、`PluginHostConfig` に選択した許可パスを `PluginPath`、`AgentConfig.UDP` を
   `UDP`、`AgentConfig.Audio` を `Audio` として渡す。プラグインホストの `ready` 後に
@@ -1695,6 +1702,8 @@ PoC 後の任意 VST2 / VST3 / CLAP プラグイン実行、パラメータ操�
   - `id` はそのカタログ内で安定したプラグイン ID 文字列とする。VST2 は常に空とし、
     VST3 / CLAP はカタログが取得できた場合だけ設定する。取得できない・不明な
     場合は空とする。ID のみの選択はカタログに非空の `id` がある場合だけ許可する。
+    `path` と `id` を併用し、カタログの `id` が空の場合は、`id` をカタログ照合に
+    使わずプラグインホストへ転送してプラグイン側で検証する。
   - `name` は表示用であり、選択のキーにしない。
   - `path` はエージェントの許可パスに登録された文字列そのものとする。選択要求の
     `path` はカタログの `path` と完全一致（前後空白も含めて同一）で照合する。
@@ -1715,7 +1724,9 @@ PoC 後の任意 VST2 / VST3 / CLAP プラグイン実行、パラメータ操�
 - 解決規則はデーモンがエージェントカタログに対して行い、エージェントも同じ規則で
   再検証する:
   1. カタログ項目を、指定された `format` / `path` / `id` のすべて（空の指定は
-     ワイルドカード）と一致するものに絞る。
+     ワイルドカード）と一致するものに絞る。ただし `path` を併用し、カタログ項目の
+     `id` が空の場合は、指定された `id` を照合に使わず要求値を確定値として
+     プラグインホストへ転送する。
   2. 一致が 0 件なら `plugin_not_found` とする。ID のみの指定でカタログに ID が
      ない場合も `plugin_not_found` とし、メッセージで `path` 併用を案内する。
   3. 一致が 2 件以上なら曖昧として `invalid_message` とする。`format` / `path` /
