@@ -26,7 +26,10 @@ type Connection struct {
 	DestinationInstance string
 	SourceEndpoint      *proto.UDPEndpoint
 	DestinationEndpoint *proto.UDPEndpoint
+	Media               proto.MediaType
 	Channels            uint16
+	AudioIn             uint16
+	AudioOut            uint16
 	SampleRate          uint32
 	FramesPerPacket     uint16
 	State               proto.StreamState
@@ -48,7 +51,10 @@ type connectionState struct {
 	destinationInstance string
 	sourceEndpoint      *proto.UDPEndpoint
 	destinationEndpoint *proto.UDPEndpoint
+	media               proto.MediaType
 	channels            uint16
+	audioIn             uint16
+	audioOut            uint16
 	sampleRate          uint32
 	framesPerPacket     uint16
 	state               proto.StreamState
@@ -114,7 +120,10 @@ func connectionSnapshot(conn *connectionState) Connection {
 		DestinationInstance: conn.destinationInstance,
 		SourceEndpoint:      cloneEndpoint(conn.sourceEndpoint),
 		DestinationEndpoint: cloneEndpoint(conn.destinationEndpoint),
+		Media:               conn.media,
 		Channels:            conn.channels,
+		AudioIn:             conn.audioIn,
+		AudioOut:            conn.audioOut,
 		SampleRate:          conn.sampleRate,
 		FramesPerPacket:     conn.framesPerPacket,
 		State:               conn.state,
@@ -205,29 +214,37 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 	sessionID := sess.id
 	s.sessionMu.Unlock()
 
+	media := payload.Media
+	if media == "" {
+		media = proto.MediaAudio
+	}
 	sampleRate := payload.SampleRate
 	if sampleRate == 0 {
 		sampleRate = sessionRate
 	}
-	if sampleRate != sessionRate || sampleRate != s.opts.Audio.SampleRate {
+	if sampleRate != sessionRate {
 		return nil, connectionProtoError(proto.ErrorCodeSampleRateMismatch,
-			"connection sample rate %d does not match session/configured %d/%d",
-			sampleRate, sessionRate, s.opts.Audio.SampleRate)
+			"connection sample rate %d does not match session %d",
+			sampleRate, sessionRate)
 	}
-	channels := payload.Channels
-	if channels == 0 {
-		channels = s.opts.Audio.Channels
-	} else if channels != s.opts.Audio.Channels {
-		return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
-			"connection channels %d does not match configured %d", channels, s.opts.Audio.Channels)
+	var audioIn, audioOut uint16
+	if media == proto.MediaAudio {
+		switch {
+		case payload.AudioIn != nil || payload.AudioOut != nil:
+			if payload.AudioIn == nil || payload.AudioOut == nil {
+				return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
+					"connection audioIn and audioOut must be specified together")
+			}
+			audioIn, audioOut = *payload.AudioIn, *payload.AudioOut
+		case payload.Channels != 0:
+			audioIn, audioOut = payload.Channels, payload.Channels
+		default:
+			audioIn, audioOut = s.opts.Audio.Channels, s.opts.Audio.Channels
+		}
 	}
 	framesPerPacket := payload.FramesPerPacket
 	if framesPerPacket == 0 {
 		framesPerPacket = s.opts.Audio.FramesPerPacket
-	} else if framesPerPacket != s.opts.Audio.FramesPerPacket {
-		return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
-			"connection framesPerPacket %d does not match configured %d",
-			framesPerPacket, s.opts.Audio.FramesPerPacket)
 	}
 
 	source, perr := s.resolveConnectionEndpoint(sess, node, payload.Source, "source")
@@ -236,6 +253,9 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 	}
 	destination, perr := s.resolveConnectionEndpoint(sess, node, payload.Destination, "destination")
 	if perr != nil {
+		return nil, perr
+	}
+	if perr := s.validateConnectionDestination(sess, destination, payload, media, audioIn, audioOut, sampleRate); perr != nil {
 		return nil, perr
 	}
 	if source.nodeID == destination.nodeID &&
@@ -255,14 +275,24 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 		}
 	}()
 
+	resolvedChannels := uint16(0)
 	openPayload := &proto.StreamOpen{
 		StreamID:        streamID,
-		Media:           proto.MediaAudio,
-		Channels:        channels,
+		Media:           media,
+		Channels:        resolvedChannels,
 		SampleRate:      sampleRate,
 		FramesPerPacket: framesPerPacket,
 		SendEndpoint:    cloneEndpoint(source.endpoint),
 		ReceiveEndpoint: cloneEndpoint(destination.endpoint),
+	}
+	if media == proto.MediaAudio {
+		inCopy, outCopy := audioIn, audioOut
+		openPayload.AudioIn = &inCopy
+		openPayload.AudioOut = &outCopy
+		if audioIn == audioOut {
+			resolvedChannels = audioIn
+			openPayload.Channels = resolvedChannels
+		}
 	}
 	openCtx, openCancel := s.nodeContext(s.opts.RequestTimeout)
 	msg, err := s.Request(openCtx, destination.nodeID, proto.TypeStreamOpen, sessionID, openPayload)
@@ -325,7 +355,10 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 		destinationInstance: destination.instanceID,
 		sourceEndpoint:      cloneEndpoint(source.endpoint),
 		destinationEndpoint: cloneEndpoint(destination.endpoint),
-		channels:            channels,
+		media:               media,
+		channels:            resolvedChannels,
+		audioIn:             audioIn,
+		audioOut:            audioOut,
 		sampleRate:          sampleRate,
 		framesPerPacket:     framesPerPacket,
 		state:               proto.StreamCreated,
@@ -425,14 +458,59 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 	}
 	sess.updatedAt = now
 	s.sessionMu.Unlock()
-	s.logInfof("connection created: id=%s session=%s stream=%d source=%s/%s destination=%s/%s",
-		connID, sessionID, streamID, source.nodeID, source.instanceID, destination.nodeID, destination.instanceID)
+	s.logInfof("connection created: id=%s session=%s stream=%d source=%s/%s destination=%s/%s media=%s channels=%d/%d sample-rate=%d frames=%d",
+		connID, sessionID, streamID, source.nodeID, source.instanceID, destination.nodeID, destination.instanceID,
+		media, audioIn, audioOut, sampleRate, framesPerPacket)
 
 	return &proto.ConnectionInfo{
 		ConnectionID: connID,
 		StreamID:     streamID,
 		State:        proto.StreamStarted,
 	}, nil
+}
+
+func (s *Server) validateConnectionDestination(sess *sessionState, destination resolvedEndpoint, payload *proto.ConnectionCreate, media proto.MediaType, audioIn, audioOut uint16, sampleRate uint32) *proto.Error {
+	if destination.instanceID == "" {
+		return nil
+	}
+	s.sessionMu.Lock()
+	inst := sess.instances[destination.instanceID]
+	if inst == nil {
+		s.sessionMu.Unlock()
+		return nil
+	}
+	ports := inst.ports
+	instanceRate := inst.sampleRate
+	s.sessionMu.Unlock()
+	if instanceRate != 0 && sampleRate != instanceRate {
+		return connectionProtoError(proto.ErrorCodeSampleRateMismatch,
+			"connection sample rate %d does not match instance %d", sampleRate, instanceRate)
+	}
+	if media == proto.MediaMIDI {
+		if ports.MidiIn == 0 && ports.MidiOut == 0 {
+			return connectionProtoError(proto.ErrorCodePortNotFound, "plugin has no MIDI ports")
+		}
+		switch payload.Destination.Port {
+		case "midi_in":
+			if ports.MidiIn == 0 {
+				return connectionProtoError(proto.ErrorCodePortNotFound, "plugin has no MIDI input port")
+			}
+		case "midi_out":
+			if ports.MidiOut == 0 {
+				return connectionProtoError(proto.ErrorCodePortNotFound, "plugin has no MIDI output port")
+			}
+		}
+		return nil
+	}
+	if ports.AudioIn == 0 && ports.AudioOut == 0 {
+		return connectionProtoError(proto.ErrorCodePortNotFound, "plugin has no audio ports")
+	}
+	if int(audioIn) != ports.AudioIn || int(audioOut) != ports.AudioOut {
+		return connectionProtoError(proto.ErrorCodeInvalidMessage,
+			"connection audio channels %d/%d do not match plugin %d/%d",
+			audioIn, audioOut, ports.AudioIn, ports.AudioOut)
+	}
+	return nil
 }
 
 func (s *Server) handleConnectionRemove(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {

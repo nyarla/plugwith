@@ -111,7 +111,7 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 		return nil, perr
 	}
 
-	proc, err := s.startPluginHostLocked(ctx, entry.Path)
+	proc, err := s.startPluginHostLocked(ctx, entry, payload)
 	if err != nil {
 		s.stateMu.Unlock()
 		if isTimeoutError(err) {
@@ -120,16 +120,6 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 		return nil, &proto.Error{Code: proto.ErrorCodePluginLoadFailed, Message: fmt.Sprintf("start pluginHost: %v", err)}
 	}
 
-	createCtx, createCancel := context.WithTimeout(ctx, s.opts.InstanceCreateTimeout)
-	localCreate := localInstanceCreate(payload, entry)
-	info, err := proc.CreateInstance(createCtx, localCreate)
-	createCancel()
-	if err != nil {
-		fatal := isTimeoutError(err) || errors.Is(err, context.Canceled) || !isStructuredError(err)
-		s.terminatePluginHostLocked(proc, !fatal)
-		s.stateMu.Unlock()
-		return nil, mapPluginHostError(err, "create instance", proto.ErrorCodePluginLoadFailed)
-	}
 	expectedRate := payload.SampleRate
 	if expectedRate == 0 {
 		expectedRate = s.cfg.Audio.SampleRate
@@ -137,6 +127,16 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 	expectedFrames := payload.FramesPerPacket
 	if expectedFrames == 0 {
 		expectedFrames = s.cfg.Audio.FramesPerPacket
+	}
+	createCtx, createCancel := context.WithTimeout(ctx, s.opts.InstanceCreateTimeout)
+	localCreate := localInstanceCreate(payload, entry, expectedRate, expectedFrames)
+	info, err := proc.CreateInstance(createCtx, localCreate)
+	createCancel()
+	if err != nil {
+		fatal := isTimeoutError(err) || errors.Is(err, context.Canceled) || !isStructuredError(err)
+		s.terminatePluginHostLocked(proc, !fatal)
+		s.stateMu.Unlock()
+		return nil, mapPluginHostError(err, "create instance", proto.ErrorCodePluginLoadFailed)
 	}
 	reportedFormat, perr := validatePluginHostInstanceInfo(info, entry.Format, expectedRate, expectedFrames)
 	if perr != nil {
@@ -201,8 +201,9 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 		s.watchInstance(inst)
 	}()
 	s.stateMu.Unlock()
-	s.logInfof("instance created: id=%s session=%s plugin=%s path=%q endpoint=%s:%d",
-		inst.id, inst.sessionID, entry.Format, entry.Path, endpoint.Host, endpoint.Port)
+	s.logInfof("instance created: id=%s session=%s plugin=%s path=%q id=%q endpoint=%s:%d channels=%d/%d midi=%d/%d",
+		inst.id, inst.sessionID, entry.Format, entry.Path, instanceInfo.PluginID, endpoint.Host, endpoint.Port,
+		ports.AudioIn, ports.AudioOut, ports.MidiIn, ports.MidiOut)
 	s.logDebugf("instance details: id=%s node=%s format=%s plugin-id=%q ports=%d/%d midi=%d/%d",
 		inst.id, nodeID, reportedFormat, instanceInfo.PluginID, ports.AudioIn, ports.AudioOut, ports.MidiIn, ports.MidiOut)
 
@@ -342,13 +343,24 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 			Message: "plugin has no MIDI ports",
 		}
 	}
+	if payload.SampleRate != inst.sampleRate {
+		s.stateMu.Unlock()
+		return nil, &proto.Error{
+			Code: proto.ErrorCodeSampleRateMismatch,
+			Message: fmt.Sprintf("stream.open sample rate %d does not match instance %d",
+				payload.SampleRate, inst.sampleRate),
+		}
+	}
 	openPayload := &pluginhost.StreamOpen{
 		StreamID:        payload.StreamID,
 		Media:           string(media),
 		Channels:        payload.Channels,
 		SampleRate:      payload.SampleRate,
 		FramesPerPacket: payload.FramesPerPacket,
+		SendEndpoint:    pluginHostEndpoint(payload.SendEndpoint),
+		ReceiveEndpoint: pluginHostEndpoint(payload.ReceiveEndpoint),
 	}
+	openedChannels := 0
 	if media == proto.MediaAudio {
 		audioIn, audioOut, perr := validateStreamOpenChannels(payload, inst.ports)
 		if perr != nil {
@@ -357,12 +369,18 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 		}
 		openPayload.AudioIn = &audioIn
 		openPayload.AudioOut = &audioOut
-		if audioIn != audioOut {
+		if audioIn == audioOut {
+			openPayload.Channels = audioIn
+			openedChannels = int(audioIn)
+		} else {
 			openPayload.Channels = 0
+			openedChannels = int(audioIn)
 		}
+	} else {
+		openPayload.Channels = 0
 	}
 	s.logDebugf("opening stream: session=%s stream=%d media=%s channels=%d sample-rate=%d frames=%d",
-		req.SessionID, payload.StreamID, media, payload.Channels, payload.SampleRate, payload.FramesPerPacket)
+		req.SessionID, payload.StreamID, media, openedChannels, payload.SampleRate, payload.FramesPerPacket)
 	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
 	result, err := inst.proc.StreamOpen(reqCtx, openPayload)
 	cancel()
@@ -381,7 +399,8 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 	}
 	inst.streams[result.StreamID] = proto.StreamCreated
 	s.stateMu.Unlock()
-	s.logInfof("stream opened: session=%s stream=%d media=%s", req.SessionID, result.StreamID, payload.Media)
+	s.logInfof("stream opened: session=%s stream=%d media=%s sample-rate=%d frames=%d",
+		req.SessionID, result.StreamID, media, payload.SampleRate, payload.FramesPerPacket)
 	return &proto.StreamOpenResult{
 		StreamID: result.StreamID,
 		State:    proto.StreamCreated,
@@ -570,7 +589,7 @@ func catalogSelectionLabel(selection proto.PluginSelection) string {
 	return fmt.Sprintf("%s %q", selection.Format, ref)
 }
 
-func localInstanceCreate(payload *proto.InstanceCreate, entry proto.CatalogEntry) *pluginhost.InstanceCreate {
+func localInstanceCreate(payload *proto.InstanceCreate, entry proto.CatalogEntry, sampleRate uint32, framesPerPacket uint16) *pluginhost.InstanceCreate {
 	selection := &pluginhost.PluginSelection{
 		Format: string(entry.Format),
 		Path:   entry.Path,
@@ -580,9 +599,16 @@ func localInstanceCreate(payload *proto.InstanceCreate, entry proto.CatalogEntry
 	}
 	return &pluginhost.InstanceCreate{
 		Plugin:          selection,
-		SampleRate:      payload.SampleRate,
-		FramesPerPacket: payload.FramesPerPacket,
+		SampleRate:      sampleRate,
+		FramesPerPacket: framesPerPacket,
 	}
+}
+
+func pluginHostEndpoint(endpoint *proto.UDPEndpoint) *pluginhost.UDPEndpoint {
+	if endpoint == nil {
+		return nil
+	}
+	return &pluginhost.UDPEndpoint{Host: endpoint.Host, Port: endpoint.Port}
 }
 
 func validateRequestedPorts(requested, actual proto.AudioPorts) *proto.Error {
@@ -725,7 +751,10 @@ func validateStreamOpenChannels(payload *proto.StreamOpen, ports proto.AudioPort
 		}
 		audioIn, audioOut = uint16(ports.AudioIn), uint16(ports.AudioOut)
 		if audioIn == 0 && audioOut == 0 {
-			return 0, 0, invalidError("plugin has no audio ports")
+			return 0, 0, &proto.Error{
+				Code:    proto.ErrorCodePortNotFound,
+				Message: "plugin has no audio ports",
+			}
 		}
 	}
 	if int(audioIn) != ports.AudioIn || int(audioOut) != ports.AudioOut {
@@ -760,13 +789,29 @@ func (s *Supervisor) validateInstanceRequest(payload *proto.InstanceCreate) *pro
 	return nil
 }
 
-func (s *Supervisor) startPluginHostLocked(ctx context.Context, pluginPath string) (*pluginhost.Process, error) {
+func (s *Supervisor) startPluginHostLocked(ctx context.Context, entry proto.CatalogEntry, payload *proto.InstanceCreate) (*pluginhost.Process, error) {
 	startCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostStartTimeout)
 	defer cancel()
+	audioCfg := s.cfg.Audio
+	if payload != nil {
+		if payload.SampleRate != 0 {
+			audioCfg.SampleRate = payload.SampleRate
+		}
+		if payload.FramesPerPacket != 0 {
+			audioCfg.FramesPerPacket = payload.FramesPerPacket
+		}
+		audioCfg.Channels = pluginHostChannels(audioCfg, payload.Channels)
+	}
+	pluginID := entry.ID
+	if entry.Format == proto.FormatVST2 {
+		pluginID = ""
+	}
 	cfg := config.PluginHostConfig{
-		PluginPath: pluginPath,
-		UDP:        s.cfg.UDP,
-		Audio:      s.cfg.Audio,
+		PluginPath:   entry.Path,
+		PluginFormat: string(entry.Format),
+		PluginID:     pluginID,
+		UDP:          s.cfg.UDP,
+		Audio:        audioCfg,
 	}
 	return pluginhost.StartProcess(startCtx, pluginhost.ProcessOptions{
 		Executable:      s.cfg.PluginHostPath,
@@ -777,6 +822,24 @@ func (s *Supervisor) startPluginHostLocked(ctx context.Context, pluginPath strin
 		ShutdownTimeout: s.opts.PluginHostShutdownTimeout,
 		AbortTimeout:    s.opts.PluginHostShutdownTimeout,
 	})
+}
+
+func pluginHostChannels(base config.AudioConfig, requested proto.AudioPorts) uint16 {
+	candidates := []int{requested.AudioIn, requested.AudioOut, int(base.Channels)}
+	for _, candidate := range candidates {
+		if candidate <= 0 || candidate > 65535 {
+			continue
+		}
+		probe := base
+		probe.Channels = uint16(candidate)
+		if err := probe.Validate(); err == nil {
+			return uint16(candidate)
+		}
+	}
+	if base.Channels > 0 {
+		return base.Channels
+	}
+	return config.DefaultChannels
 }
 
 func (s *Supervisor) destroyInstanceLocked(inst *managedInstance) *proto.Error {

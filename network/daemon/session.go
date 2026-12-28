@@ -257,24 +257,15 @@ func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto
 		return nil, sessionProtoError(proto.ErrorCodeSampleRateMismatch,
 			"instance sample rate %d does not match session %d", payload.SampleRate, sampleRate)
 	}
-	channels := int(s.opts.Audio.Channels)
-	if (payload.Channels.AudioIn != 0 && payload.Channels.AudioIn != channels) ||
-		(payload.Channels.AudioOut != 0 && payload.Channels.AudioOut != channels) {
-		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
-			"instance channels %d in / %d out do not match configured %d / %d",
-			payload.Channels.AudioIn, payload.Channels.AudioOut, channels, channels)
-	}
-	if payload.Channels.MidiIn != 0 || payload.Channels.MidiOut != 0 {
-		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "MIDI channels are not supported in the PoC")
-	}
 
-	target, perr := s.selectAgentNodeForPlugin(payload)
+	target, resolvedPlugin, perr := s.selectAgentNodeForPlugin(payload)
 	if perr != nil {
 		return nil, perr
 	}
 	s.logDebugf("instance.create: session=%s plugin=%s path=%q id=%q target=%s",
-		sess.id, payload.Plugin.Format, payload.Plugin.Path, payload.Plugin.ID, target.ID)
+		sess.id, resolvedPlugin.Format, resolvedPlugin.Path, resolvedPlugin.ID, target.ID)
 	forward := *payload
+	forward.Plugin = resolvedPlugin
 	if forward.SampleRate == 0 {
 		forward.SampleRate = sampleRate
 	}
@@ -311,7 +302,11 @@ func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto
 		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
 			"instance.create returned state %q, want %q", info.State, proto.InstanceCreated)
 	}
-	if perr := validateAgentInstanceInfo(info, sampleRate); perr != nil {
+	if perr := validateAgentInstanceInfo(info, sampleRate, forward.FramesPerPacket); perr != nil {
+		s.cleanupAmbiguousInstanceCreate(target.ID, req.SessionID)
+		return nil, perr
+	}
+	if perr := validateRequestedInstancePorts(forward.Channels, info.Ports); perr != nil {
 		s.cleanupAmbiguousInstanceCreate(target.ID, req.SessionID)
 		return nil, perr
 	}
@@ -332,7 +327,7 @@ func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto
 		nodeInstanceID:  info.InstanceID,
 		sessionID:       sess.id,
 		nodeID:          target.ID,
-		plugin:          payload.Plugin,
+		plugin:          forward.Plugin,
 		environment:     cloneEnvironment(info.Environment),
 		udpEndpoint:     cloneEndpoint(info.UDPEndpoint),
 		ports:           info.Ports,
@@ -353,8 +348,10 @@ func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto
 	sess.nodes[target.ID] = struct{}{}
 	sess.updatedAt = now
 	s.sessionMu.Unlock()
-	s.logInfof("instance created: id=%s session=%s node=%s node-instance=%s plugin=%s path=%q id=%q",
-		daemonID, sess.id, target.ID, info.InstanceID, payload.Plugin.Format, payload.Plugin.Path, payload.Plugin.ID)
+	s.logInfof("instance created: id=%s session=%s node=%s node-instance=%s plugin=%s path=%q id=%q channels=%d/%d midi=%d/%d sample-rate=%d frames=%d",
+		daemonID, sess.id, target.ID, info.InstanceID, forward.Plugin.Format, forward.Plugin.Path, forward.Plugin.ID,
+		info.Ports.AudioIn, info.Ports.AudioOut, info.Ports.MidiIn, info.Ports.MidiOut,
+		info.SampleRate, info.FramesPerPacket)
 
 	return &proto.InstanceInfo{
 		InstanceID:      daemonID,
@@ -383,7 +380,7 @@ func cloneInstanceInt(value *int) *int {
 	return &copied
 }
 
-func validateAgentInstanceInfo(info *proto.InstanceInfo, expectedRate uint32) *proto.Error {
+func validateAgentInstanceInfo(info *proto.InstanceInfo, expectedRate uint32, expectedFrames uint16) *proto.Error {
 	if info == nil {
 		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result is required")
 	}
@@ -415,6 +412,11 @@ func validateAgentInstanceInfo(info *proto.InstanceInfo, expectedRate uint32) *p
 	if info.FramesPerPacket == 0 {
 		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result framesPerPacket must be positive")
 	}
+	if expectedFrames != 0 && info.FramesPerPacket != expectedFrames {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance.create result framesPerPacket %d does not match requested %d",
+			info.FramesPerPacket, expectedFrames)
+	}
 	if info.LatencySamples != nil && *info.LatencySamples < 0 {
 		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result latencySamples must not be negative")
 	}
@@ -443,6 +445,26 @@ func validateAgentInstanceInfo(info *proto.InstanceInfo, expectedRate uint32) *p
 			return sessionProtoError(proto.ErrorCodeInvalidMessage,
 				"instance.create result sampleFormats must include float32")
 		}
+	}
+	return nil
+}
+
+func validateRequestedInstancePorts(requested, actual proto.AudioPorts) *proto.Error {
+	if requested.AudioIn != 0 && requested.AudioIn != actual.AudioIn {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance audio input channels %d do not match plugin %d", requested.AudioIn, actual.AudioIn)
+	}
+	if requested.AudioOut != 0 && requested.AudioOut != actual.AudioOut {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance audio output channels %d do not match plugin %d", requested.AudioOut, actual.AudioOut)
+	}
+	if requested.MidiIn != 0 && requested.MidiIn != actual.MidiIn {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance MIDI input ports %d do not match plugin %d", requested.MidiIn, actual.MidiIn)
+	}
+	if requested.MidiOut != 0 && requested.MidiOut != actual.MidiOut {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance MIDI output ports %d do not match plugin %d", requested.MidiOut, actual.MidiOut)
 	}
 	return nil
 }
@@ -594,9 +616,9 @@ func (s *Server) lookupOwnedSession(node Node, sessionID string) (*sessionState,
 	return sess, nil
 }
 
-func (s *Server) selectAgentNodeForPlugin(payload *proto.InstanceCreate) (Node, *proto.Error) {
+func (s *Server) selectAgentNodeForPlugin(payload *proto.InstanceCreate) (Node, proto.PluginSelection, *proto.Error) {
 	if payload.Target != nil && payload.Target.Environment != nil {
-		return Node{}, sessionProtoError(proto.ErrorCodeEnvironmentUnavailable, "execution environments are not supported in the PoC")
+		return Node{}, proto.PluginSelection{}, sessionProtoError(proto.ErrorCodeEnvironmentUnavailable, "execution environments are not supported in the PoC")
 	}
 	nodes := s.liveAgentNodes()
 	if payload.Target != nil && strings.TrimSpace(payload.Target.NodeID) != "" {
@@ -617,26 +639,102 @@ func (s *Server) selectAgentNodeForPlugin(payload *proto.InstanceCreate) (Node, 
 			}
 		}
 		if target == nil {
-			return Node{}, sessionProtoError(proto.ErrorCodeNodeUnavailable, "agent %q is not available", want)
+			return Node{}, proto.PluginSelection{}, sessionProtoError(proto.ErrorCodeNodeUnavailable, "agent %q is not available", want)
 		}
-		if !catalogContainsPlugin(target.Catalog, payload.Plugin) {
-			return Node{}, sessionProtoError(proto.ErrorCodePluginNotFound,
-				"plugin %s %q is not in agent %q catalog",
-				payload.Plugin.Format, firstPluginRef(payload.Plugin), target.ID)
+		resolved, perr := resolveCatalogSelection(target.Catalog, payload.Plugin, target.ID)
+		if perr != nil {
+			return Node{}, proto.PluginSelection{}, perr
 		}
-		return *target, nil
+		return *target, resolved, nil
 	}
 	if len(nodes) == 0 {
-		return Node{}, sessionProtoError(proto.ErrorCodeNodeUnavailable, "no agent is available")
+		return Node{}, proto.PluginSelection{}, sessionProtoError(proto.ErrorCodeNodeUnavailable, "no agent is available")
 	}
+	var lastNotFound *proto.Error
 	for i := range nodes {
-		if catalogContainsPlugin(nodes[i].Catalog, payload.Plugin) {
-			return nodes[i], nil
+		resolved, perr := resolveCatalogSelection(nodes[i].Catalog, payload.Plugin, nodes[i].ID)
+		if perr == nil {
+			return nodes[i], resolved, nil
 		}
+		if perr.Code != proto.ErrorCodePluginNotFound {
+			return Node{}, proto.PluginSelection{}, perr
+		}
+		lastNotFound = perr
 	}
-	return Node{}, sessionProtoError(proto.ErrorCodePluginNotFound,
-		"plugin %s %q is not in any agent catalog",
-		payload.Plugin.Format, firstPluginRef(payload.Plugin))
+	if lastNotFound != nil {
+		return Node{}, proto.PluginSelection{}, lastNotFound
+	}
+	return Node{}, proto.PluginSelection{}, sessionProtoError(proto.ErrorCodePluginNotFound,
+		"plugin %s %q is not in any agent catalog", payload.Plugin.Format, firstPluginRef(payload.Plugin))
+}
+
+func resolveCatalogSelection(catalog []proto.CatalogEntry, selection proto.PluginSelection, nodeLabel string) (proto.PluginSelection, *proto.Error) {
+	if selection.Format == proto.FormatVST2 && selection.ID != "" {
+		return proto.PluginSelection{}, sessionProtoError(proto.ErrorCodeInvalidMessage, "plugin.id is not allowed for vst2")
+	}
+	if selection.Path == "" && selection.ID == "" {
+		return proto.PluginSelection{}, sessionProtoError(proto.ErrorCodeInvalidMessage, "plugin requires id or path")
+	}
+	var matches []proto.CatalogEntry
+	for _, entry := range catalog {
+		if selection.Format != "" && entry.Format != selection.Format {
+			continue
+		}
+		if selection.Path != "" && entry.Path != selection.Path {
+			continue
+		}
+		if selection.ID != "" {
+			if selection.Path == "" {
+				if entry.ID == "" || entry.ID != selection.ID {
+					continue
+				}
+			} else if entry.ID != "" && entry.ID != selection.ID {
+				continue
+			}
+		}
+		matches = append(matches, entry)
+	}
+	if len(matches) == 0 {
+		if selection.Path == "" && selection.ID != "" {
+			return proto.PluginSelection{}, sessionProtoError(proto.ErrorCodePluginNotFound,
+				"plugin %s is not in agent %q catalog; specify path together with id",
+				catalogSelectionLabel(selection), nodeLabel)
+		}
+		if nodeLabel != "" {
+			return proto.PluginSelection{}, sessionProtoError(proto.ErrorCodePluginNotFound,
+				"plugin %s is not in agent %q catalog", catalogSelectionLabel(selection), nodeLabel)
+		}
+		return proto.PluginSelection{}, sessionProtoError(proto.ErrorCodePluginNotFound,
+			"plugin %s is not in any agent catalog", catalogSelectionLabel(selection))
+	}
+	if len(matches) > 1 {
+		return proto.PluginSelection{}, sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"plugin selection %s is ambiguous: %d catalog entries match; specify format, path, and id",
+			catalogSelectionLabel(selection), len(matches))
+	}
+	entry := matches[0]
+	if entry.Format == proto.FormatVST2 && selection.ID != "" {
+		return proto.PluginSelection{}, sessionProtoError(proto.ErrorCodeInvalidMessage, "plugin.id is not allowed for vst2")
+	}
+	resolved := selection
+	resolved.Format = entry.Format
+	resolved.Path = entry.Path
+	if entry.Format == proto.FormatVST2 {
+		resolved.ID = ""
+	} else if selection.ID != "" {
+		resolved.ID = selection.ID
+	} else {
+		resolved.ID = entry.ID
+	}
+	return resolved, nil
+}
+
+func catalogSelectionLabel(selection proto.PluginSelection) string {
+	ref := firstPluginRef(selection)
+	if selection.Format == "" {
+		return fmt.Sprintf("%q", ref)
+	}
+	return fmt.Sprintf("%s %q", selection.Format, ref)
 }
 
 func (s *Server) liveAgentNodes() []Node {
@@ -660,22 +758,6 @@ func (s *Server) liveAgentNodes() []Node {
 		out = append(out, st.snapshotLocked())
 	}
 	return out
-}
-
-func catalogContainsPlugin(catalog []proto.CatalogEntry, selection proto.PluginSelection) bool {
-	for _, entry := range catalog {
-		if entry.Format != selection.Format {
-			continue
-		}
-		if selection.Path != "" && selection.Path != entry.Path {
-			continue
-		}
-		if selection.ID != "" && selection.ID != entry.ID {
-			continue
-		}
-		return true
-	}
-	return false
 }
 
 func firstPluginRef(selection proto.PluginSelection) string {

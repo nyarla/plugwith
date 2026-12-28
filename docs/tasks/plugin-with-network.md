@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103 完了、PWN-104 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104 完了、PWN-105 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -210,16 +210,17 @@
 
 - **優先度**: High
 - **依存**: PWN-002, PWN-101, PWN-103
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/agent/instance.go` の `startPluginHostLocked` / `validateInstanceRequest` / `handleInstanceCreate` / `handleStreamOpen` を更新し、インスタンスごとのプラグイン選択・サンプルレート・フレームサイズ・チャネル数をプラグインホストへ渡す。グローバルな `cfg.Audio.Channels` を必須にしない。
-  - [ ] `network/daemon/session.go` の `handleInstanceCreate` から設定チャネル数との比較・MIDI 拒否を外し、セッションのサンプルレート一致は維持する。返却された実ポート（音声・MIDI）をセッション状態へ保存する。
-  - [ ] `network/daemon/connection.go` の `connection.create` / `stream.open` / `stream.start` / `stream.close` を非対称チャネル・メディア種別・接続ごとのフレームサイズに対応させる。接続先インスタンスの実ポートと接続要求の整合性を検証する。具体的な MIDI ストリームの中継・同時接続処理は PWN-307 で行う。
-  - [ ] `InstanceSelection` の形式省略解決をデーモン側で行い、エージェントへは確定した形式を転送する。ターゲットノード指定・プラグインカタログ照合・セッション所有者検査を維持する。
-  - [ ] デーモン/エージェントのログに形式・パス・ID・実チャネル数を出し、既存の削除・失敗時ロールバック経路を保つ。
+  - [x] `network/agent/instance.go` の `startPluginHostLocked` / `validateInstanceRequest` / `handleInstanceCreate` / `handleStreamOpen` を更新し、インスタンスごとのプラグイン選択・サンプルレート・フレームサイズ・チャネル数をプラグインホストへ渡す。グローバルな `cfg.Audio.Channels` を必須にしない。
+  - [x] `network/daemon/session.go` の `handleInstanceCreate` から設定チャネル数との比較・MIDI 拒否を外し、セッションのサンプルレート一致は維持する。返却された実ポート（音声・MIDI）をセッション状態へ保存する。
+  - [x] `network/daemon/connection.go` の `connection.create` / `stream.open` / `stream.start` / `stream.close` を非対称チャネル・メディア種別・接続ごとのフレームサイズに対応させる。接続先インスタンスの実ポートと接続要求の整合性を検証する。具体的な MIDI ストリームの中継・同時接続処理は PWN-307 で行う。
+  - [x] `InstanceSelection` の形式省略解決をデーモン側で行い、エージェントへは確定した形式を転送する。ターゲットノード指定・プラグインカタログ照合・セッション所有者検査を維持する。
+  - [x] デーモン/エージェントのログに形式・パス・ID・実チャネル数を出し、既存の削除・失敗時ロールバック経路を保つ。
 - **完了条件 / テスト**:
-  - [ ] デーモン/エージェントの結合テストで VST2 / VST3 / CLAP の `instance.create` が通り、実チャネル数に応じた `connection.create` が成功する。
-  - [ ] セッションサンプルレート不一致、未許可プラグイン、誤ったチャネル数、未知インスタンスが既存のエラーコードで拒否される。
-  - [ ] インスタンス作成失敗・プラグインホスト異常終了時の `event.instance_lost` / `event.stream_state` とクリーンアップが維持される。
+  - [x] デーモン/エージェントの結合テストで VST2 / VST3 / CLAP の `instance.create` が通り、実チャネル数に応じた `connection.create` が成功する。
+  - [x] セッションサンプルレート不一致、未許可プラグイン、誤ったチャネル数、未知インスタンスが既存のエラーコードで拒否される。
+  - [x] インスタンス作成失敗・プラグインホスト異常終了時の `event.instance_lost` / `event.stream_state` とクリーンアップが維持される。
 
 ### PWN-105: 3 形式のテストフィクスチャ整備
 

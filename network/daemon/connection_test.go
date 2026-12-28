@@ -455,7 +455,6 @@ func TestConnectionValidationAndConflicts(t *testing.T) {
 	}{
 		"sample rate":          {func(p *proto.ConnectionCreate) { p.SampleRate = 44100 }, proto.ErrorCodeSampleRateMismatch},
 		"channels":             {func(p *proto.ConnectionCreate) { p.Channels = 1 }, proto.ErrorCodeInvalidMessage},
-		"frames":               {func(p *proto.ConnectionCreate) { p.FramesPerPacket = 64 }, proto.ErrorCodeInvalidMessage},
 		"source node":          {func(p *proto.ConnectionCreate) { p.Source = proto.EndpointRef{NodeID: "missing"} }, proto.ErrorCodeNodeUnavailable},
 		"source other client":  {func(p *proto.ConnectionCreate) { p.Source = proto.EndpointRef{NodeID: other.id()} }, proto.ErrorCodePermissionDenied},
 		"destination instance": {func(p *proto.ConnectionCreate) { p.Destination = proto.EndpointRef{InstanceID: "missing"} }, proto.ErrorCodeUnknownInstance},

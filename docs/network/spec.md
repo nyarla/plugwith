@@ -1112,15 +1112,17 @@ NET-013 以降で追加する。
 - `instance.create` は所有者コントロールクライアントのアクティブなセッション（`configuring`
   または `running`）に対して処理する。`sampleRate` が 0 ならセッションの値で
   補い、非 0 でセッションと異なる場合は `sample_rate_mismatch` を返す。
-  音声チャンネル数が設定と異なる場合や MIDI チャンネル指定は
-  `invalid_message` とする。
+  PWN-104 で設定チャネル数との比較と MIDI 指定の一括拒否を撤去した。
+  `channels` の非 0 フィールドは返却されたプラグインの実ポート（音声・MIDI）と
+  照合し、不一致は `invalid_message` とする。実ポートはセッション状態へ保存する。
 - 対象エージェントは `target.nodeId`（登録ノード ID または `hello.name`）で
   指定でき、省略時は登録順で最初にプラグインを持つエージェントを選ぶ。
   `target.nodeId` が存在しない・エージェントでない場合は `node_unavailable`、
   `target.environment` は PoC 非対応のため `environment_unavailable` とする。
   プラグイン選択は対象エージェントのカタログと `format` と指定された `path` /
-  `id` で照合し、一致しなければ `plugin_not_found`、エージェントが 1 台も
-  なければ `node_unavailable` を返す。
+  `id` で照合する。PWN-104 で形式省略時の一意解決と曖昧さの `invalid_message`、
+  一致なしの `plugin_not_found` をデーモン側でも行い、確定した形式・パス・ID を
+  エージェントへ転送する。エージェントが 1 台もなければ `node_unavailable` を返す。
 - エージェントへはセッション ID と検証・補完済みの `InstanceCreate` を転送する。
   成功時はエージェントが返したローカルなインスタンス ID を保存し、デーモンで
   一意なインスタンス ID（既定接頭辞 `inst-`、`Options.InstanceIDPrefix`）を
@@ -1198,10 +1200,15 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
   停止済み・失敗済みセッションは `unknown_session` とする。PoC は 1 セッション
   1 接続のため、アクティブな接続（`created` / `started`）がある状態の作成は
   `connection_conflict` とする。
-- `sampleRate` は 0 のときセッションの値を使い、非 0 でセッション／デーモンの
-  音声設定と異なる場合は `sample_rate_mismatch` を返す。`channels` と
-  `framesPerPacket` は 0 のときデーモンの音声設定を使い、非 0 で一致しない
-  場合は `invalid_message` を返す。
+- `sampleRate` は 0 のときセッションの値を使い、非 0 でセッション／対象
+  インスタンスの値と異なる場合は `sample_rate_mismatch` を返す。PWN-104 で
+  `audioIn` / `audioOut` の独立指定（省略時は旧 `channels`、さらに省略時は
+  デーモンの音声設定）と `media` 種別に対応し、接続ごとの `framesPerPacket`
+  （0 のときデーモンの音声設定）を独立して扱う。音声チャネルは対象インスタンスの
+  実ポートと照合し、不一致は `invalid_message`、音声ポートなしは
+  `port_not_found` とする。MIDI は対象インスタンスの MIDI ポートと方向を
+  照合し、ポートなし・方向不足は `port_not_found` とする（実ストリーム中継は
+  PWN-307）。
 - `source` / `destination` の `EndpointRef` は次のように解決する。PoC の標準経路は
   コントロールクライアントを `source`、プラグインホスト上のインスタンスを `destination` とする
   コントロールクライアント→プラグインホストである（逆方向はコントロールクライアントが `stream.open` / `stream.start` を
@@ -1225,8 +1232,9 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
   - `source` と `destination` が同じノード・インスタンス・エンドポイントを
     指す場合は `invalid_message` とする。
 - ストリーム ID を予約した後、受信側（`destination`）のノードへ
-  `stream.open` を送る。ペイロードは割り当てた `streamId`、`media: audio`、
-  `channels`、`sampleRate`、`framesPerPacket`、送信側エンドポイント
+  `stream.open` を送る。ペイロードは割り当てた `streamId`、正規化した `media`
+  （`audio` / `midi`）、音声では `audioIn` / `audioOut`（対称時は互換の
+  `channels` も設定）、`sampleRate`、`framesPerPacket`、送信側エンドポイント
   `sendEndpoint`、受信側エンドポイント `receiveEndpoint` を持つ。
 - `stream.open` が構造化エラーを返した場合はそのエラーをそのまま返し、
   ロールバックの `stream.close` は送らない。タイムアウト・接続断・ノード不在・
