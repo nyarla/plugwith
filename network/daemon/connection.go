@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nyarla/plugwith/network/audio"
+	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/proto"
 )
 
@@ -227,8 +229,29 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 			"connection sample rate %d does not match session %d",
 			sampleRate, sessionRate)
 	}
+	source, perr := s.resolveConnectionEndpoint(sess, node, payload.Source, "source")
+	if perr != nil {
+		return nil, perr
+	}
+	destination, perr := s.resolveConnectionEndpoint(sess, node, payload.Destination, "destination")
+	if perr != nil {
+		return nil, perr
+	}
+
 	var audioIn, audioOut uint16
 	if media == proto.MediaAudio {
+		var targetPorts proto.AudioPorts
+		hasTargetPorts := false
+		if destination.instanceID != "" {
+			if ports, _, ok := s.connectionInstancePorts(sess, destination.instanceID); ok {
+				targetPorts, hasTargetPorts = ports, true
+			}
+		}
+		if !hasTargetPorts && source.instanceID != "" {
+			if ports, _, ok := s.connectionInstancePorts(sess, source.instanceID); ok {
+				targetPorts, hasTargetPorts = ports, true
+			}
+		}
 		switch {
 		case payload.AudioIn != nil || payload.AudioOut != nil:
 			if payload.AudioIn == nil || payload.AudioOut == nil {
@@ -238,25 +261,41 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 			audioIn, audioOut = *payload.AudioIn, *payload.AudioOut
 		case payload.Channels != 0:
 			audioIn, audioOut = payload.Channels, payload.Channels
+		case hasTargetPorts:
+			if targetPorts.AudioIn < 0 || targetPorts.AudioIn > 65535 ||
+				targetPorts.AudioOut < 0 || targetPorts.AudioOut > 65535 {
+				return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
+					"plugin audio port counts are out of range")
+			}
+			if targetPorts.AudioIn == 0 && targetPorts.AudioOut == 0 {
+				return nil, connectionProtoError(proto.ErrorCodePortNotFound,
+					"plugin has no audio ports")
+			}
+			audioIn, audioOut = uint16(targetPorts.AudioIn), uint16(targetPorts.AudioOut)
 		default:
 			audioIn, audioOut = s.opts.Audio.Channels, s.opts.Audio.Channels
+		}
+		if audioIn == 0 && audioOut == 0 {
+			return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
+				"connection audio stream requires at least one channel")
 		}
 	}
 	framesPerPacket := payload.FramesPerPacket
 	if framesPerPacket == 0 {
 		framesPerPacket = s.opts.Audio.FramesPerPacket
 	}
-
-	source, perr := s.resolveConnectionEndpoint(sess, node, payload.Source, "source")
-	if perr != nil {
+	if perr := s.validateConnectionInstance(sess, destination, payload.Destination, media, audioIn, audioOut, sampleRate); perr != nil {
 		return nil, perr
 	}
-	destination, perr := s.resolveConnectionEndpoint(sess, node, payload.Destination, "destination")
-	if perr != nil {
-		return nil, perr
+	if source.instanceID != "" && source.instanceID != destination.instanceID {
+		if perr := s.validateConnectionInstance(sess, source, payload.Source, media, audioIn, audioOut, sampleRate); perr != nil {
+			return nil, perr
+		}
 	}
-	if perr := s.validateConnectionDestination(sess, destination, payload, media, audioIn, audioOut, sampleRate); perr != nil {
-		return nil, perr
+	if media == proto.MediaAudio {
+		if perr := validateConnectionAudioConfig(s.opts.Audio, sampleRate, framesPerPacket, audioIn, audioOut); perr != nil {
+			return nil, perr
+		}
 	}
 	if source.nodeID == destination.nodeID &&
 		sameOptionalString(source.instanceID, destination.instanceID) &&
@@ -469,19 +508,27 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 	}, nil
 }
 
-func (s *Server) validateConnectionDestination(sess *sessionState, destination resolvedEndpoint, payload *proto.ConnectionCreate, media proto.MediaType, audioIn, audioOut uint16, sampleRate uint32) *proto.Error {
-	if destination.instanceID == "" {
-		return nil
+func (s *Server) connectionInstancePorts(sess *sessionState, instanceID string) (proto.AudioPorts, uint32, bool) {
+	if strings.TrimSpace(instanceID) == "" {
+		return proto.AudioPorts{}, 0, false
 	}
 	s.sessionMu.Lock()
-	inst := sess.instances[destination.instanceID]
+	defer s.sessionMu.Unlock()
+	inst := sess.instances[instanceID]
 	if inst == nil {
-		s.sessionMu.Unlock()
+		return proto.AudioPorts{}, 0, false
+	}
+	return inst.ports, inst.sampleRate, true
+}
+
+func (s *Server) validateConnectionInstance(sess *sessionState, endpoint resolvedEndpoint, ref proto.EndpointRef, media proto.MediaType, audioIn, audioOut uint16, sampleRate uint32) *proto.Error {
+	if endpoint.instanceID == "" {
 		return nil
 	}
-	ports := inst.ports
-	instanceRate := inst.sampleRate
-	s.sessionMu.Unlock()
+	ports, instanceRate, ok := s.connectionInstancePorts(sess, endpoint.instanceID)
+	if !ok {
+		return nil
+	}
 	if instanceRate != 0 && sampleRate != instanceRate {
 		return connectionProtoError(proto.ErrorCodeSampleRateMismatch,
 			"connection sample rate %d does not match instance %d", sampleRate, instanceRate)
@@ -490,7 +537,7 @@ func (s *Server) validateConnectionDestination(sess *sessionState, destination r
 		if ports.MidiIn == 0 && ports.MidiOut == 0 {
 			return connectionProtoError(proto.ErrorCodePortNotFound, "plugin has no MIDI ports")
 		}
-		switch payload.Destination.Port {
+		switch ref.Port {
 		case "midi_in":
 			if ports.MidiIn == 0 {
 				return connectionProtoError(proto.ErrorCodePortNotFound, "plugin has no MIDI input port")
@@ -509,6 +556,34 @@ func (s *Server) validateConnectionDestination(sess *sessionState, destination r
 		return connectionProtoError(proto.ErrorCodeInvalidMessage,
 			"connection audio channels %d/%d do not match plugin %d/%d",
 			audioIn, audioOut, ports.AudioIn, ports.AudioOut)
+	}
+	return nil
+}
+
+func validateConnectionAudioConfig(base config.AudioConfig, sampleRate uint32, frames, audioIn, audioOut uint16) *proto.Error {
+	cfg := audio.DefaultConfig()
+	cfg.SampleRate = sampleRate
+	cfg.FramesPerPacket = frames
+	if audioIn == audioOut {
+		cfg.Channels = audioIn
+	} else {
+		cfg.Channels = 0
+		// From the plugin's perspective audioOut is sent to the source and
+		// audioIn is received from it.
+		cfg.SendChannels = audioOut
+		cfg.ReceiveChannels = audioIn
+	}
+	if base.MaxPacketSize > 0 {
+		cfg.MaxPacketSize = base.MaxPacketSize
+	}
+	if base.Version != 0 {
+		cfg.Version = base.Version
+	}
+	if base.Magic != "" {
+		cfg.Magic = base.Magic
+	}
+	if err := cfg.Validate(); err != nil {
+		return connectionProtoError(proto.ErrorCodeInvalidMessage, "connection audio configuration: %v", err)
 	}
 	return nil
 }

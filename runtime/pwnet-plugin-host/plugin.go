@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	plugformat "github.com/nyarla/plugwith/format"
+	netaudio "github.com/nyarla/plugwith/network/audio"
 	"github.com/nyarla/plugwith/network/config"
 	netpluginhost "github.com/nyarla/plugwith/network/pluginhost"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
@@ -63,13 +64,21 @@ func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 	if err != nil {
 		return nil, err
 	}
+	maxPacketSize := cfg.Audio.MaxPacketSize
+	if maxPacketSize <= 0 {
+		maxPacketSize = netaudio.MaxPacketSize
+	}
+	maxBlockFrames := (maxPacketSize - netaudio.HeaderSize) / netaudio.SampleBytes
+	if maxBlockFrames < int(cfg.Audio.FramesPerPacket) {
+		maxBlockFrames = int(cfg.Audio.FramesPerPacket)
+	}
 	host, err := pluginhost.Open(pluginhost.Config{
 		Plugin:   cfg.PluginPath,
 		PluginID: cfg.PluginID,
 	}, pluginhost.OpenOptions{
 		SampleRate:      float64(cfg.Audio.SampleRate),
-		BlockSize:       int(cfg.Audio.FramesPerPacket),
-		MaxBlockFrames:  int(cfg.Audio.FramesPerPacket),
+		BlockSize:       maxBlockFrames,
+		MaxBlockFrames:  maxBlockFrames,
 		RequirePluginID: true,
 	})
 	if err != nil {

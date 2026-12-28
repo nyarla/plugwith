@@ -92,9 +92,18 @@ const (
 // Config configures a Codec. The zero value is invalid; start from
 // DefaultConfig and replace the parameters that differ. The 32-byte header
 // layout and float32 planar sample encoding remain fixed wire format.
+//
+// Channels is the legacy symmetric channel count. For asymmetric audio
+// streams, SendChannels and ReceiveChannels specify the encoded (send) and
+// decoded (receive) channel counts independently. When either directional
+// field is non-zero it takes precedence over Channels, and one direction may
+// be zero (for example a generator with 0 inputs and 2 outputs). When both
+// directional fields are zero, Channels is used for both directions.
 type Config struct {
 	SampleRate      uint32
 	Channels        uint16
+	SendChannels    uint16
+	ReceiveChannels uint16
 	FramesPerPacket uint16
 	MaxPacketSize   int
 	Version         uint8
@@ -113,16 +122,70 @@ func DefaultConfig() Config {
 	}
 }
 
-// PayloadSize returns the fixed audio payload size implied by the configured
-// channels and frames per packet.
-func (c Config) PayloadSize() int {
-	return int(c.FramesPerPacket) * int(c.Channels) * SampleBytes
+func (c Config) directionalChannels() bool {
+	return c.SendChannels != 0 || c.ReceiveChannels != 0
 }
 
-// PacketSize returns the full packet size implied by the configured channels
-// and frames per packet.
+func (c Config) sendChannels() uint16 {
+	if c.directionalChannels() {
+		return c.SendChannels
+	}
+	return c.Channels
+}
+
+func (c Config) receiveChannels() uint16 {
+	if c.directionalChannels() {
+		return c.ReceiveChannels
+	}
+	return c.Channels
+}
+
+// SendChannelCount returns the resolved channel count used for encoded
+// packets.
+func (c Config) SendChannelCount() uint16 {
+	return c.sendChannels()
+}
+
+// ReceiveChannelCount returns the resolved channel count expected for decoded
+// packets.
+func (c Config) ReceiveChannelCount() uint16 {
+	return c.receiveChannels()
+}
+
+func (c Config) payloadSizeFor(channels uint16) int {
+	return int(c.FramesPerPacket) * int(channels) * SampleBytes
+}
+
+// PayloadSize returns the fixed audio payload size implied by the send
+// channels and frames per packet.
+func (c Config) PayloadSize() int {
+	return c.payloadSizeFor(c.sendChannels())
+}
+
+// SendPayloadSize returns the fixed payload size for encoded audio packets.
+func (c Config) SendPayloadSize() int {
+	return c.payloadSizeFor(c.sendChannels())
+}
+
+// ReceivePayloadSize returns the fixed payload size for decoded audio packets.
+func (c Config) ReceivePayloadSize() int {
+	return c.payloadSizeFor(c.receiveChannels())
+}
+
+// PacketSize returns the full packet size implied by the send channels and
+// frames per packet.
 func (c Config) PacketSize() int {
 	return HeaderSize + c.PayloadSize()
+}
+
+// SendPacketSize returns the full encoded packet size for audio packets.
+func (c Config) SendPacketSize() int {
+	return HeaderSize + c.SendPayloadSize()
+}
+
+// ReceivePacketSize returns the full decoded packet size for audio packets.
+func (c Config) ReceivePacketSize() int {
+	return HeaderSize + c.ReceivePayloadSize()
 }
 
 // MaxPayloadSize returns the maximum payload allowed by MaxPacketSize.
@@ -135,7 +198,9 @@ func (c Config) Validate() error {
 	if c.SampleRate == 0 {
 		return fmt.Errorf("%w: sample rate must be positive", ErrInvalidConfig)
 	}
-	if c.Channels == 0 {
+	sendChannels := c.sendChannels()
+	receiveChannels := c.receiveChannels()
+	if sendChannels == 0 && receiveChannels == 0 {
 		return fmt.Errorf("%w: channels must be positive", ErrInvalidConfig)
 	}
 	if c.FramesPerPacket == 0 {
@@ -153,10 +218,15 @@ func (c Config) Validate() error {
 	if uint64(c.MaxPacketSize) > uint64(HeaderSize)+math.MaxUint16 {
 		return fmt.Errorf("%w: max packet size %d exceeds payload length field capacity", ErrInvalidConfig, c.MaxPacketSize)
 	}
-	maxPayload := c.MaxPacketSize - HeaderSize
-	payload := uint64(c.FramesPerPacket) * uint64(c.Channels) * SampleBytes
-	if payload > uint64(maxPayload) {
-		return fmt.Errorf("%w: payload %d exceeds %d bytes", ErrInvalidConfig, payload, maxPayload)
+	maxPayload := uint64(c.MaxPacketSize - HeaderSize)
+	for _, channels := range []uint16{sendChannels, receiveChannels} {
+		if channels == 0 {
+			continue
+		}
+		payload := uint64(c.FramesPerPacket) * uint64(channels) * SampleBytes
+		if payload > maxPayload {
+			return fmt.Errorf("%w: payload %d exceeds %d bytes", ErrInvalidConfig, payload, maxPayload)
+		}
 	}
 	return nil
 }

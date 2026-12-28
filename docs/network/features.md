@@ -341,17 +341,17 @@ README の「今後の予定」と現行コードの残課題から、最終ゴ�
 | 制御プロトコル | hello / welcome / heartbeat | ノード登録、役割（`ctl` / `agent`）、能力、UDP エンドポイント、カタログ、ノード ID・デーモン ID の割り当て、ハートビート要求・応答 |
 | WebSocket トランスポート | 接続・要求応答・イベント | `/v1/control`、JSON text frame のみ、既定 8 MiB 上限、要求 ID 対応付け、タイムアウト、順序付きイベントとバックプレッシャー、切断・ポリシー違反時の接続終了、ハンドラ panic のエラー応答化 |
 | WebSocket トランスポート | サーバ保護 | 同一ホストからの Origin を既定で受理し、クロスオリジンは明示設定時のみ許可する。平文 `ws://` の信頼できる LAN 前提 |
-| UDP 音声コーデック | 音声パケットのエンコード・デコード | 32 バイト固定ヘッダ、float32 planar LE、`PWDP` マジック、version / media / flags / streamId / sequence / frames / payloadLen / samplePos。サンプルレート・チャンネル数・パケット長・MTU 上限を設定可能 |
+| UDP 音声コーデック | 音声パケットのエンコード・デコード | 32 バイト固定ヘッダ、float32 planar LE、`PWDP` マジック、version / media / flags / streamId / sequence / frames / payloadLen / samplePos。サンプルレート・送受信方向別チャネル数（`SendChannels` / `ReceiveChannels`、従来の対称 `Channels` も互換）・パケット長・MTU 上限を設定可能（PWN-301） |
 | UDP 音声コーデック | 入力検証 | 切り詰め・マジック不一致・未知 media / flags・不正 frames / payloadLen・version 不一致・未知ストリーム・上限超過をエラーにし、パニックや過大割り当てを起こさない。現状は音声 media のみ受理し、MIDI は予約値 |
 | 設定・CLI | 4 プロセスの設定とフラグ | デーモン・エージェント・プラグインホスト・コントロールクライアントの既定値、CLI フラグ、音声パラメータ上書き、UDP ポート範囲、URL・アドレス検証、位置引数・数値上限の検証 |
 | 設定・CLI | ログ設定 | `pwnet-daemon` / `pwnet-agent` / `pwnet-plugin-host` が `logging` を使い、コマンド別環境変数 → `PWNET_LOG_*` → `PLUGWITH_LOG_*`、CLI フラグ優先で設定する。プラグインホストは標準出力を IPC 専用にし標準エラー出力へログを出す |
 | フィクスチャ | CLAP `gain` 検証基盤 | 共通ビルダー、固定入力波形 `ramp-pair-v1`、ゴールデン JSON と比較関数。loopback テストの期待値に使う |
 | ローカル IPC | エージェント ↔ プラグインホスト | stdin / stdout の 1 行 1 JSON フレーミング（既定 64 KiB）、`ready` / `ping` / `shutdown` / `instance.create` / `instance.destroy` / `stream.open` / `stream.start` / `stream.close` / `error`、タイムアウト、stderr 末尾保持、異常終了検知、強制終了を含む後始末 |
-| プラグインホスト | 任意プラグインの読み込みと処理 | `Hosted` 経由で VST2 / VST3 / CLAP の任意プラグイン 1 つを選択して読み込み、固定メインスレッドでライフサイクルを実行し、受信した音声パケットを float32 で処理して返送する。実チャネル数（非対称・0 チャネル方向を含む）と MIDI ポートを保持し、UDP ソケットの範囲バインド・エンドポイント報告、不正パケット破棄、ストリーム状態管理を行う。パラメータ初期値は明示設定する（PWN-102） |
+| プラグインホスト | 任意プラグインの読み込みと処理 | `Hosted` 経由で VST2 / VST3 / CLAP の任意プラグイン 1 つを選択して読み込み、固定メインスレッドでライフサイクルを実行し、受信した音声パケットを float32 で処理して返送する。実チャネル数（非対称・0 チャネル方向を含む）と MIDI ポートを保持し、UDP ソケットの範囲バインド・エンドポイント報告、不正パケット破棄、ストリーム状態管理を行う。PWN-301 でストリームごとの非対称チャネル・`framesPerPacket` 設定と方向別コーデックを使用する。パラメータ初期値は明示設定する（PWN-102） |
 | エージェント | 登録とカタログ公開 | 設定された許可パスから `format.Detect` で `clap` / `vst2` / `vst3` を判定したカタログを作り、`hello` で公開する。プラグインのネイティブコードはロードしない。ハートビート、イベント受信、接続断・キャンセル時の後始末 |
 | エージェント | プラグインホスト管理 | 許可カタログと照合したプラグインだけを選択し、プラグインホストを子プロセスとして起動・監視する。単一インスタンス・単一ストリームを中継し、起動・要求・停止のタイムアウト、ハング時の強制終了、クラッシュ検知と `event.instance_lost` / `event.stream_state` 通知、セッション終了時の破棄を行う |
 | デーモン | ノード・セッション・インスタンス管理 | WebSocket サーバ、ノード ID 割り当て、ハートビートタイムアウトによる切断、ノードへの要求・イベント送信、セッション作成・終了と所有者検査、インスタンス作成・破棄の中継と ID 割り当て、スナップショット取得、異常時のクリーンアップ |
-| デーモン | 単一接続・ストリーム管理 | 標準経路のコントロールクライアント → プラグインホスト音声接続について、ストリーム ID 割り当て、エンドポイント解決、`stream.open` → `stream.start` → `stream.close` の順序制御、ロールバック、`connection.create` / `connection.remove`、失敗時のベストエフォート停止、イベント転送 |
+| デーモン | 単一接続・ストリーム管理 | 標準経路のコントロールクライアント → プラグインホスト音声接続について、ストリーム ID 割り当て、エンドポイント解決、`stream.open` → `stream.start` → `stream.close` の順序制御、ロールバック、`connection.create` / `connection.remove`、失敗時のベストエフォート停止、イベント転送。PWN-301 で接続先/接続元の実ポートから非対称・片方向 0 チャネルを解決し、解決後チャネルでの MTU 検証とストリーム `framesPerPacket` の伝達を行う |
 | コントロールクライアント | 制御シーケンス | `hello`、`session.create`、`instance.create`（CLAP `-plugin` / `-plugin-id`、任意 `-target-node-id`）、`connection.create`、`-duration` 維持、`connection.remove`、`session.close`、異常終了時も含むクリーンアップ |
 | コントロールクライアント | 疑似入出力 | 固定波形 `ramp-pair-v1` の 4 パケットを 1 回送信し、返送パケットの送信元・ストリーム ID・連番・サンプル位置を検証して蓄積する。`PseudoOutput` 取得・待機、`-output` による JSON 保存 |
 | パラメータ | `param.list` / `param.get` / `param.set` と変更通知 | プラグインホスト・エージェント・デーモン・`ctl.Client` で VST2 / VST3 / CLAP のパラメータ一覧・取得・設定・表示値取得に対応する（PWN-201〜203）。PWN-204 で VST2 の index ベース ID・VST3 / CLAP の安定 ID・VST3 の program change パラメータを 3 形式のテストで固定し、NaN/Inf・範囲外・読み取り専用・未知 ID・構文不正・セレクタ不一致のエラーコードとメッセージ、既定値と現在値の区別、同時 set/get、再接続後の再取得、CLAP rescan / VST3 restart 後の一覧再取得と古い ID 拒否、処理中のパラメータ設定と `-race` を検証した |
@@ -369,7 +369,7 @@ README の「今後の予定」と現行コードの残課題から、最終ゴ�
 | 実行環境 | ネイティブ Windows / macOS プラグインホスト | OS 別ローダ、PE / Mach-O / バンドル解決、VST3 の OS 別境界、OS 別 IPC 共有ドメイン、対象 OS ごとのビルドと CI は未実装。現行 `lib/*` は Linux 前提部分がある |
 | state | `state.save` / `state.load` | プラグイン state の保存・復元、サイズ上限（既定 8 MiB、`state_too_large`）、JSON base64 転送、復元失敗時のロールバック、環境間互換性の扱いは未実装 |
 | MIDI | MIDI ストリーム | UDP の `media = midi` ペイロード仕様（イベント列、フレームオフセット、長さ制限）、プラグインへの MIDI 入出力、JACK MIDI とのブリッジは未実装。現行コーデックは音声のみ受理する。パケット形式・同期・ストリーム仕様は `spec.md` の PWN-001 節で確定済み（実装は PWN-306〜310） |
-| 音声処理 | リアルタイム音声ループとパケット化 | 現在は受信パケットを 1 個ずつ処理して返送する PoC 経路で、単調時計による周期処理、プラグインブロックと独立した `framesPerPacket` 分割・結合、リングバッファ、連続ストリーム送出は未実装。設計は `spec.md` の PWN-001 節で確定済み（実装は PWN-301〜303） |
+| 音声処理 | リアルタイム音声ループとパケット化 | PWN-301 で非対称チャネル・片方向 0 チャネル・ストリーム別 `framesPerPacket` の交渉と方向別コーデック、同期経路での非対称パケット処理を実装した。現在は受信パケットを 1 個ずつ処理して返送する PoC 経路のままで、単調時計による周期処理、プラグインブロックと独立した `framesPerPacket` 分割・結合、リングバッファ、連続ストリーム送出は未実装。設計は `spec.md` の PWN-001 節で確定済み（実装は PWN-302〜303） |
 | 音声処理 | ジッタバッファと順序・損失処理 | `streamId` / `samplePos` / `sequence` を用いた並べ替え、重複破棄、欠落の無音補完、範囲外・古いパケットの破棄、損失統計、ジッタバッファ目標値の設定は未実装。挙動は `spec.md` の PWN-001 節で確定済み（実装は PWN-302） |
 | 音声処理 | クロックドリフトとレイテンシ表示 | バッファ量監視、フレーム挿入・間引き、latency / tail を含むレイテンシ目安の報告、統計・品質表示は未実装 |
 | コントロールクライアント | JACK ブリッジ | Linux のコントロールクライアントを JACK クライアントにして、JACK のポート登録、process callback、JACK MIDI と UDP の橋渡し、リングバッファ、transport 変換、`-state` / `-save-state` を行う機能は未実装。現在の疑似入出力は 4 パケットの 1 回送信のみ。ブリッジの前提とリアルタイム安全要件は `spec.md` の PWN-001 節で確定済み（実装は PWN-401〜404） |

@@ -453,7 +453,7 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 		SendEndpoint:    pluginHostEndpoint(payload.SendEndpoint),
 		ReceiveEndpoint: pluginHostEndpoint(payload.ReceiveEndpoint),
 	}
-	openedChannels := 0
+	openedIn, openedOut := 0, 0
 	if media == proto.MediaAudio {
 		audioIn, audioOut, perr := validateStreamOpenChannels(payload, inst.ports)
 		if perr != nil {
@@ -462,18 +462,17 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 		}
 		openPayload.AudioIn = &audioIn
 		openPayload.AudioOut = &audioOut
+		openedIn, openedOut = int(audioIn), int(audioOut)
 		if audioIn == audioOut {
 			openPayload.Channels = audioIn
-			openedChannels = int(audioIn)
 		} else {
 			openPayload.Channels = 0
-			openedChannels = int(audioIn)
 		}
 	} else {
 		openPayload.Channels = 0
 	}
-	s.logDebugf("opening stream: session=%s stream=%d media=%s channels=%d sample-rate=%d frames=%d",
-		req.SessionID, payload.StreamID, media, openedChannels, payload.SampleRate, payload.FramesPerPacket)
+	s.logDebugf("opening stream: session=%s stream=%d media=%s channels=%d/%d sample-rate=%d frames=%d",
+		req.SessionID, payload.StreamID, media, openedIn, openedOut, payload.SampleRate, payload.FramesPerPacket)
 	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
 	result, err := inst.proc.StreamOpen(reqCtx, openPayload)
 	cancel()
@@ -827,6 +826,15 @@ func validatePluginHostInstanceInfo(info *pluginhost.InstanceInfo, expectedForma
 }
 
 func validateStreamOpenChannels(payload *proto.StreamOpen, ports proto.AudioPorts) (uint16, uint16, *proto.Error) {
+	if ports.AudioIn < 0 || ports.AudioIn > 65535 || ports.AudioOut < 0 || ports.AudioOut > 65535 {
+		return 0, 0, invalidError("plugin audio port counts are out of range")
+	}
+	if ports.AudioIn == 0 && ports.AudioOut == 0 {
+		return 0, 0, &proto.Error{
+			Code:    proto.ErrorCodePortNotFound,
+			Message: "plugin has no audio ports",
+		}
+	}
 	var audioIn, audioOut uint16
 	if payload.AudioIn != nil || payload.AudioOut != nil {
 		if payload.AudioIn == nil || payload.AudioOut == nil {
@@ -839,16 +847,7 @@ func validateStreamOpenChannels(payload *proto.StreamOpen, ports proto.AudioPort
 	} else if payload.Channels != 0 {
 		audioIn, audioOut = payload.Channels, payload.Channels
 	} else {
-		if ports.AudioIn < 0 || ports.AudioIn > 65535 || ports.AudioOut < 0 || ports.AudioOut > 65535 {
-			return 0, 0, invalidError("plugin audio port counts are out of range")
-		}
 		audioIn, audioOut = uint16(ports.AudioIn), uint16(ports.AudioOut)
-		if audioIn == 0 && audioOut == 0 {
-			return 0, 0, &proto.Error{
-				Code:    proto.ErrorCodePortNotFound,
-				Message: "plugin has no audio ports",
-			}
-		}
 	}
 	if int(audioIn) != ports.AudioIn || int(audioOut) != ports.AudioOut {
 		return 0, 0, invalidError("stream.open audio channels %d/%d do not match plugin %d/%d",

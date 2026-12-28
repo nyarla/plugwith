@@ -1640,6 +1640,7 @@ func TestPWN002AsymmetricAndMIDIStreams(t *testing.T) {
 		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(2), AudioOut: uint16Ptr(2), Channels: 2, SampleRate: 48000, FramesPerPacket: 146},
 		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, AudioIn: uint16Ptr(0), AudioOut: uint16Ptr(1), SampleRate: 48000, FramesPerPacket: 292},
 		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Channels: 2, SampleRate: 48000},
+		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, SampleRate: 48000, FramesPerPacket: 292},
 		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: MediaMIDI, SampleRate: 48000, FramesPerPacket: 128},
 		{Source: EndpointRef{NodeID: "ctl"}, Destination: EndpointRef{InstanceID: "inst"}, Media: MediaMIDI, AudioIn: uint16Ptr(0), AudioOut: uint16Ptr(0), SampleRate: 48000, FramesPerPacket: 128},
 	}

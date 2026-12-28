@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204 完了、PWN-301 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301 完了、PWN-302 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -311,16 +311,17 @@
 
 - **優先度**: High
 - **依存**: PWN-002, PWN-103
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/daemon` の `handleConnectionCreate` 周辺で、接続元/接続先の実ポートから入力チャネル数と出力チャネル数を解決し、`ConnectionCreate` / `StreamOpen` に伝える。片方向 0 チャネルを許す場合も接続として成立するよう状態遷移を整理する。
-  - [ ] `network/agent` の `handleStreamOpen` と `network/pluginhost.StreamOpen` のチャネル検証を、設定値ではなくインスタンスの実ポートと要求値の整合性で行う。
-  - [ ] `network/audio` のコーデック設定を送受信方向で独立に扱えるようにする。受信側チャネル数と送信側チャネル数が異なる場合でも、パケットの `frames` / `samplePos` / `payloadLen` 検証と MTU 上限検証が正しく動くようにする。
-  - [ ] `StreamOpen` のサンプルレートはセッションおよびプラグインのサンプルレートと一致必須とし、不一致は既存の `sample_rate_mismatch` で拒否する。`framesPerPacket` はストリーム設定値を使い、MTU を超える場合は設定時点で拒否する。
-  - [ ] 既存の `Channels` 対称設定を使うテスト・クライアントとの互換性を維持する。
+  - [x] `network/daemon` の `handleConnectionCreate` 周辺で、接続元/接続先の実ポートから入力チャネル数と出力チャネル数を解決し、`ConnectionCreate` / `StreamOpen` に伝える。片方向 0 チャネルを許す場合も接続として成立するよう状態遷移を整理する。
+  - [x] `network/agent` の `handleStreamOpen` と `network/pluginhost.StreamOpen` のチャネル検証を、設定値ではなくインスタンスの実ポートと要求値の整合性で行う。
+  - [x] `network/audio` のコーデック設定を送受信方向で独立に扱えるようにする。受信側チャネル数と送信側チャネル数が異なる場合でも、パケットの `frames` / `samplePos` / `payloadLen` 検証と MTU 上限検証が正しく動くようにする。
+  - [x] `StreamOpen` のサンプルレートはセッションおよびプラグインのサンプルレートと一致必須とし、不一致は既存の `sample_rate_mismatch` で拒否する。`framesPerPacket` はストリーム設定値を使い、MTU を超える場合は設定時点で拒否する。
+  - [x] 既存の `Channels` 対称設定を使うテスト・クライアントとの互換性を維持する。
 - **完了条件 / テスト**:
-  - [ ] 2 in / 2 out、1 in / 2 out、2 in / 1 out、0 in / 2 out の各構成で接続・ストリーム開始・停止ができる（フィクスチャがある構成）。
-  - [ ] チャネル数不一致、0 in / 0 out、サンプルレート不一致、フレームサイズ過大が明確なエラーになる。
-  - [ ] 既存の対称 2ch 経路のテストが通る。
+  - [x] 2 in / 2 out、1 in / 2 out、2 in / 1 out、0 in / 2 out の各構成で接続・ストリーム開始・停止ができる（フィクスチャがある構成）。
+  - [x] チャネル数不一致、0 in / 0 out、サンプルレート不一致、フレームサイズ過大が明確なエラーになる。
+  - [x] 既存の対称 2ch 経路のテストが通る。
 
 ### PWN-302: プラグインホスト受信バッファ（順序・重複・欠落・統計）
 

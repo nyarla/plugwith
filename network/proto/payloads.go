@@ -563,6 +563,7 @@ func (c *ConnectionCreate) validate() *Error {
 		return nil
 	}
 	var in, out uint16
+	validateMTU := true
 	if c.AudioIn != nil || c.AudioOut != nil {
 		if c.AudioIn == nil || c.AudioOut == nil {
 			return invalid("connection.create.audioIn and audioOut must be specified together")
@@ -578,14 +579,18 @@ func (c *ConnectionCreate) validate() *Error {
 	} else if c.Channels != 0 {
 		in, out = c.Channels, c.Channels
 	} else {
-		in, out = audio.Channels, audio.Channels
+		// Channel counts are resolved by the daemon from the destination or
+		// source instance's real ports; validate the MTU after resolution.
+		validateMTU = false
 	}
-	frames := c.FramesPerPacket
-	if frames == 0 {
-		frames = audio.FramesPerPacket
-	}
-	if err := validateAudioChannelLimits(frames, in, out); err != nil {
-		return err
+	if validateMTU {
+		frames := c.FramesPerPacket
+		if frames == 0 {
+			frames = audio.FramesPerPacket
+		}
+		if err := validateAudioChannelLimits(frames, in, out); err != nil {
+			return err
+		}
 	}
 	return nil
 }

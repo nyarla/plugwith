@@ -416,10 +416,21 @@ func TestPluginHostStreamLifecycleErrors(t *testing.T) {
 		StreamID: 1,
 		Channels: uint16(fixture.Channels) + 1,
 	}, proto.ErrorCodeInvalidMessage)
+	// Per-stream framesPerPacket may differ from the instance default, but
+	// exceeding the packet MTU for the resolved channels is rejected at
+	// stream.open time.
 	session.expectError(pluginhost.TypeStreamOpen, &pluginhost.StreamOpen{
 		StreamID:        1,
-		FramesPerPacket: uint16(fixture.FramesPerPacket) + 1,
+		FramesPerPacket: 147,
 	}, proto.ErrorCodeInvalidMessage)
+	const customFramesID uint64 = 5
+	session.expectSuccess(pluginhost.TypeStreamOpen, &pluginhost.StreamOpen{
+		StreamID:        customFramesID,
+		Channels:        uint16(fixture.Channels),
+		SampleRate:      fixture.SampleRate,
+		FramesPerPacket: uint16(fixture.FramesPerPacket) - 64,
+	})
+	session.expectSuccess(pluginhost.TypeStreamClose, &pluginhost.StreamClose{StreamID: customFramesID})
 
 	const unstartedID uint64 = 6
 	session.expectSuccess(pluginhost.TypeStreamOpen, &pluginhost.StreamOpen{StreamID: unstartedID})

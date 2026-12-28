@@ -103,10 +103,11 @@ func (r *runtimeState) closeSocket() error {
 	return nil
 }
 
-// openStream implements the NET-008 PoC stream open path with the PWN-003
-// local IPC contract. Full asymmetric, per-stream framing, and MIDI stream
-// processing is implemented by PWN-301..308; until then this path validates
-// the real instance layout and keeps the existing audio stream behavior.
+// openStream validates and prepares one audio stream for the active plugin
+// instance. Channel counts are checked against the instance's real port layout
+// and encoded/decoded independently so asymmetric and one-directional streams
+// (including 0-channel directions) can be opened. Each stream uses its own
+// framesPerPacket setting; MIDI streams are added by PWN-307.
 func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.StreamOpenResult, *proto.Error) {
 	if r.stream != nil {
 		r.logWarnf("stream.open rejected: pluginHost already has an open stream")
@@ -152,6 +153,10 @@ func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.S
 		fallback := r.cfg.Audio.Channels
 		reqIn, reqOut = fallback, fallback
 	}
+	if info.Inputs == 0 && info.Outputs == 0 {
+		r.logWarnf("stream.open rejected: plugin has no audio ports")
+		return nil, pluginError(proto.ErrorCodePortNotFound, "plugin has no audio ports")
+	}
 	if int(reqIn) != info.Inputs || int(reqOut) != info.Outputs {
 		r.logWarnf("stream.open rejected: channels %d/%d do not match plugin %d/%d",
 			reqIn, reqOut, info.Inputs, info.Outputs)
@@ -173,16 +178,18 @@ func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.S
 	if frames == 0 {
 		frames = info.FramesPerPacket
 	}
-	if frames != info.FramesPerPacket {
-		r.logWarnf("stream.open rejected: framesPerPacket %d does not match instance %d",
-			frames, info.FramesPerPacket)
-		return nil, invalid("stream.open framesPerPacket %d does not match instance %d",
-			frames, info.FramesPerPacket)
-	}
 	streamCfg := r.audioCfg
 	streamCfg.SampleRate = info.SampleRate
-	streamCfg.Channels = reqIn
 	streamCfg.FramesPerPacket = frames
+	if reqIn == reqOut {
+		streamCfg.Channels = reqIn
+		streamCfg.SendChannels = 0
+		streamCfg.ReceiveChannels = 0
+	} else {
+		streamCfg.Channels = 0
+		streamCfg.SendChannels = reqOut
+		streamCfg.ReceiveChannels = reqIn
+	}
 	if err := streamCfg.Validate(); err != nil {
 		r.logWarnf("stream.open rejected: invalid stream audio configuration: %v", err)
 		return nil, invalid("stream.open audio configuration: %v", err)
@@ -192,15 +199,15 @@ func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.S
 		r.logWarnf("stream.open rejected: create stream codec: %v", err)
 		return nil, invalid("stream.open audio configuration: %v", err)
 	}
-	r.logDebugf("opening stream: id=%d media=%q channels=%d sample-rate=%d frames=%d",
-		payload.StreamID, payload.Media, reqIn, sampleRate, frames)
+	r.logDebugf("opening stream: id=%d media=%q channels=%d/%d sample-rate=%d frames=%d",
+		payload.StreamID, payload.Media, reqIn, reqOut, sampleRate, frames)
 	if err := r.bindSocket(); err != nil {
 		r.logWarnf("stream.open failed: bind pluginHost UDP socket: %v", err)
 		return nil, pluginError(proto.ErrorCodeUDPUnreachable, "bind pluginHost UDP socket: %v", err)
 	}
 	r.stream = newPluginHostStream(payload.StreamID, codec, streamCfg, r.socket, r.instance, r.logger)
-	r.logInfof("stream opened: id=%d media=%q channels=%d sample-rate=%d frames=%d endpoint=%s:%d",
-		payload.StreamID, media, reqIn, sampleRate, frames, r.endpoint.Host, r.endpoint.Port)
+	r.logInfof("stream opened: id=%d media=%q channels=%d/%d sample-rate=%d frames=%d endpoint=%s:%d",
+		payload.StreamID, media, reqIn, reqOut, sampleRate, frames, r.endpoint.Host, r.endpoint.Port)
 	return &pluginhost.StreamOpenResult{
 		StreamID:    payload.StreamID,
 		State:       pluginhost.StreamStateCreated,
@@ -282,9 +289,11 @@ type pluginHostStream struct {
 }
 
 func newPluginHostStream(streamID uint64, codec *audio.Codec, audioCfg audio.Config, conn *net.UDPConn, instance *PluginInstance, logger *logging.Logger) *pluginHostStream {
-	channels := int(audioCfg.Channels)
+	receiveChannels := int(audioCfg.ReceiveChannelCount())
+	sendChannels := int(audioCfg.SendChannelCount())
 	frames := int(audioCfg.FramesPerPacket)
-	sampleCount := channels * frames
+	inputCount := receiveChannels * frames
+	outputCount := sendChannels * frames
 	s := &pluginHostStream{
 		streamID:      streamID,
 		logger:        logger,
@@ -293,15 +302,18 @@ func newPluginHostStream(streamID uint64, codec *audio.Codec, audioCfg audio.Con
 		conn:          conn,
 		instance:      instance,
 		readBuf:       make([]byte, audioCfg.MaxPacketSize+1),
-		sendBuf:       make([]byte, 0, audioCfg.PacketSize()),
-		inputSamples:  make([]float32, sampleCount),
-		outputSamples: make([]float32, sampleCount),
-		inputs:        make([][]float32, channels),
-		outputs:       make([][]float32, channels),
+		sendBuf:       make([]byte, 0, audioCfg.SendPacketSize()),
+		inputSamples:  make([]float32, inputCount),
+		outputSamples: make([]float32, outputCount),
+		inputs:        make([][]float32, receiveChannels),
+		outputs:       make([][]float32, sendChannels),
 	}
-	for channel := 0; channel < channels; channel++ {
+	for channel := 0; channel < receiveChannels; channel++ {
 		start := channel * frames
 		s.inputs[channel] = s.inputSamples[start : start+frames]
+	}
+	for channel := 0; channel < sendChannels; channel++ {
+		start := channel * frames
 		s.outputs[channel] = s.outputSamples[start : start+frames]
 	}
 	return s
@@ -386,6 +398,16 @@ func (s *pluginHostStream) run(conn *net.UDPConn, stopCh <-chan struct{}, doneCh
 			return
 		default:
 		}
+		if len(s.inputs) == 0 {
+			// Input-less streams do not receive audio packets. Keep the
+			// socket drained until PWN-303's processing pump drives the
+			// generator clock.
+			s.logWarnf("dropping audio packet for input-less stream: stream=%d bytes=%d", s.streamID, n)
+			s.mu.Lock()
+			s.dropped++
+			s.mu.Unlock()
+			continue
+		}
 		packet, err := s.codec.DecodeAudioInto(s.inputSamples, s.readBuf[:n], s.streamID)
 		if err != nil {
 			s.logWarnf("dropping invalid audio packet: stream=%d bytes=%d: %v", s.streamID, n, err)
@@ -399,6 +421,12 @@ func (s *pluginHostStream) run(conn *net.UDPConn, stopCh <-chan struct{}, doneCh
 				s.streamID, packet.Sequence, packet.Frames, err)
 			s.mu.Lock()
 			s.dropped++
+			s.mu.Unlock()
+			continue
+		}
+		if len(s.outputs) == 0 {
+			s.mu.Lock()
+			s.processed++
 			s.mu.Unlock()
 			continue
 		}

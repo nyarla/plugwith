@@ -139,7 +139,7 @@ func (c *Codec) AppendAudio(dst []byte, p AudioPacket) ([]byte, error) {
 	if err := validateAudioPacket(p, cfg); err != nil {
 		return dst, err
 	}
-	payloadLen := cfg.PayloadSize()
+	payloadLen := cfg.SendPayloadSize()
 	start := len(dst)
 	total := HeaderSize + payloadLen
 	if cap(dst)-start < total {
@@ -184,6 +184,10 @@ func (c *Codec) DecodeAudioInto(dst []float32, data []byte, streamID uint64) (Au
 	if streamID == 0 {
 		return AudioPacket{}, fmt.Errorf("%w: stream id must be non-zero", ErrInvalidConfig)
 	}
+	receiveChannels := cfg.receiveChannels()
+	if receiveChannels == 0 {
+		return AudioPacket{}, fmt.Errorf("%w: receive channels must be positive", ErrInvalidConfig)
+	}
 	h, err := decodeHeader(data, cfg)
 	if err != nil {
 		return AudioPacket{}, err
@@ -197,7 +201,7 @@ func (c *Codec) DecodeAudioInto(dst []float32, data []byte, streamID uint64) (Au
 	if h.Frames != cfg.FramesPerPacket {
 		return AudioPacket{}, invalidf("frames %d does not match frames per packet %d", h.Frames, cfg.FramesPerPacket)
 	}
-	expectedPayload := cfg.PayloadSize()
+	expectedPayload := cfg.ReceivePayloadSize()
 	if int(h.PayloadLen) != expectedPayload {
 		return AudioPacket{}, invalidf("payload length %d does not match expected %d", h.PayloadLen, expectedPayload)
 	}
@@ -208,7 +212,7 @@ func (c *Codec) DecodeAudioInto(dst []float32, data []byte, streamID uint64) (Au
 	if len(data) > wantLen {
 		return AudioPacket{}, invalidf("trailing data: got %d bytes, want %d", len(data), wantLen)
 	}
-	sampleCount := int(h.Frames) * int(cfg.Channels)
+	sampleCount := int(h.Frames) * int(receiveChannels)
 	var samples []float32
 	if cap(dst) >= sampleCount {
 		samples = dst[:sampleCount]
@@ -231,6 +235,10 @@ func (c *Codec) DecodeAudioInto(dst []float32, data []byte, streamID uint64) (Au
 }
 
 func validateAudioPacket(p AudioPacket, cfg Config) error {
+	sendChannels := cfg.sendChannels()
+	if sendChannels == 0 {
+		return fmt.Errorf("%w: send channels must be positive", ErrInvalidConfig)
+	}
 	if p.Flags&^knownFlags != 0 {
 		return invalidf("unknown flags 0x%04x", uint16(p.Flags))
 	}
@@ -243,9 +251,9 @@ func validateAudioPacket(p AudioPacket, cfg Config) error {
 	if p.Frames != cfg.FramesPerPacket {
 		return invalidf("frames %d does not match frames per packet %d", p.Frames, cfg.FramesPerPacket)
 	}
-	wantSamples := int(cfg.Channels) * int(cfg.FramesPerPacket)
+	wantSamples := int(sendChannels) * int(cfg.FramesPerPacket)
 	if len(p.Samples) != wantSamples {
-		return invalidf("samples length %d does not match %d channels x %d frames", len(p.Samples), cfg.Channels, cfg.FramesPerPacket)
+		return invalidf("samples length %d does not match %d channels x %d frames", len(p.Samples), sendChannels, cfg.FramesPerPacket)
 	}
 	return nil
 }
