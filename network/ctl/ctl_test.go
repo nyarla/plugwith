@@ -143,11 +143,17 @@ func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.E
 			return nil, instanceErr
 		}
 		return &proto.InstanceInfo{
-			InstanceID:  f.instanceID,
-			NodeID:      nodeID,
-			UDPEndpoint: endpoint,
-			Ports:       proto.AudioPorts{AudioIn: 2, AudioOut: 2},
-			State:       proto.InstanceCreated,
+			InstanceID:      f.instanceID,
+			NodeID:          nodeID,
+			UDPEndpoint:     endpoint,
+			Ports:           proto.AudioPorts{AudioIn: 2, AudioOut: 2},
+			Format:          proto.FormatCLAP,
+			Name:            "Gain",
+			Vendor:          "nyarla",
+			PluginID:        "jp.nyarla.plugwith.gain",
+			SampleRate:      48000,
+			FramesPerPacket: 128,
+			State:           proto.InstanceCreated,
 		}, nil
 	case proto.TypeInstanceDestroy:
 		payload, _ := req.Payload.(*proto.InstanceDestroy)

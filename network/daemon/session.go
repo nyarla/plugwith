@@ -29,16 +29,25 @@ type Session struct {
 
 // Instance is a snapshot of a plugin instance managed by a session.
 type Instance struct {
-	ID          string
-	SessionID   string
-	NodeID      string
-	Plugin      proto.PluginSelection
-	Environment *proto.Environment
-	UDPEndpoint *proto.UDPEndpoint
-	Ports       proto.AudioPorts
-	State       proto.InstanceState
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID              string
+	SessionID       string
+	NodeID          string
+	Plugin          proto.PluginSelection
+	Environment     *proto.Environment
+	UDPEndpoint     *proto.UDPEndpoint
+	Ports           proto.AudioPorts
+	Format          proto.PluginFormat
+	Name            string
+	Vendor          string
+	PluginID        string
+	LatencySamples  *int
+	TailSamples     *int
+	SampleFormats   []string
+	SampleRate      uint32
+	FramesPerPacket uint16
+	State           proto.InstanceState
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 type sessionState struct {
@@ -56,18 +65,27 @@ type sessionState struct {
 }
 
 type instanceState struct {
-	id             string
-	seq            uint64
-	nodeInstanceID string
-	sessionID      string
-	nodeID         string
-	plugin         proto.PluginSelection
-	environment    *proto.Environment
-	udpEndpoint    *proto.UDPEndpoint
-	ports          proto.AudioPorts
-	state          proto.InstanceState
-	createdAt      time.Time
-	updatedAt      time.Time
+	id              string
+	seq             uint64
+	nodeInstanceID  string
+	sessionID       string
+	nodeID          string
+	plugin          proto.PluginSelection
+	environment     *proto.Environment
+	udpEndpoint     *proto.UDPEndpoint
+	ports           proto.AudioPorts
+	format          proto.PluginFormat
+	name            string
+	vendor          string
+	pluginID        string
+	latencySamples  *int
+	tailSamples     *int
+	sampleFormats   []string
+	sampleRate      uint32
+	framesPerPacket uint16
+	state           proto.InstanceState
+	createdAt       time.Time
+	updatedAt       time.Time
 }
 
 // Sessions returns snapshots of all sessions in creation order.
@@ -122,16 +140,25 @@ func (s *Server) sessionSnapshotLocked(sess *sessionState) Session {
 	}
 	for _, inst := range instances {
 		out.Instances = append(out.Instances, Instance{
-			ID:          inst.id,
-			SessionID:   inst.sessionID,
-			NodeID:      inst.nodeID,
-			Plugin:      inst.plugin,
-			Environment: cloneEnvironment(inst.environment),
-			UDPEndpoint: cloneEndpoint(inst.udpEndpoint),
-			Ports:       inst.ports,
-			State:       inst.state,
-			CreatedAt:   inst.createdAt,
-			UpdatedAt:   inst.updatedAt,
+			ID:              inst.id,
+			SessionID:       inst.sessionID,
+			NodeID:          inst.nodeID,
+			Plugin:          inst.plugin,
+			Environment:     cloneEnvironment(inst.environment),
+			UDPEndpoint:     cloneEndpoint(inst.udpEndpoint),
+			Ports:           inst.ports,
+			Format:          inst.format,
+			Name:            inst.name,
+			Vendor:          inst.vendor,
+			PluginID:        inst.pluginID,
+			LatencySamples:  cloneInstanceInt(inst.latencySamples),
+			TailSamples:     cloneInstanceInt(inst.tailSamples),
+			SampleFormats:   append([]string(nil), inst.sampleFormats...),
+			SampleRate:      inst.sampleRate,
+			FramesPerPacket: inst.framesPerPacket,
+			State:           inst.state,
+			CreatedAt:       inst.createdAt,
+			UpdatedAt:       inst.updatedAt,
 		})
 	}
 	return out
@@ -284,6 +311,10 @@ func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto
 		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
 			"instance.create returned state %q, want %q", info.State, proto.InstanceCreated)
 	}
+	if perr := validateAgentInstanceInfo(info, sampleRate); perr != nil {
+		s.cleanupAmbiguousInstanceCreate(target.ID, req.SessionID)
+		return nil, perr
+	}
 
 	now := time.Now()
 	s.sessionMu.Lock()
@@ -296,18 +327,27 @@ func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto
 	s.nextInstanceID++
 	daemonID := s.opts.InstanceIDPrefix + strconv.FormatUint(s.nextInstanceID, 10)
 	inst := &instanceState{
-		id:             daemonID,
-		seq:            s.nextInstanceID,
-		nodeInstanceID: info.InstanceID,
-		sessionID:      sess.id,
-		nodeID:         target.ID,
-		plugin:         payload.Plugin,
-		environment:    cloneEnvironment(info.Environment),
-		udpEndpoint:    cloneEndpoint(info.UDPEndpoint),
-		ports:          info.Ports,
-		state:          proto.InstanceCreated,
-		createdAt:      now,
-		updatedAt:      now,
+		id:              daemonID,
+		seq:             s.nextInstanceID,
+		nodeInstanceID:  info.InstanceID,
+		sessionID:       sess.id,
+		nodeID:          target.ID,
+		plugin:          payload.Plugin,
+		environment:     cloneEnvironment(info.Environment),
+		udpEndpoint:     cloneEndpoint(info.UDPEndpoint),
+		ports:           info.Ports,
+		format:          info.Format,
+		name:            info.Name,
+		vendor:          info.Vendor,
+		pluginID:        info.PluginID,
+		latencySamples:  cloneInstanceInt(info.LatencySamples),
+		tailSamples:     cloneInstanceInt(info.TailSamples),
+		sampleFormats:   append([]string(nil), info.SampleFormats...),
+		sampleRate:      info.SampleRate,
+		framesPerPacket: info.FramesPerPacket,
+		state:           proto.InstanceCreated,
+		createdAt:       now,
+		updatedAt:       now,
 	}
 	sess.instances[daemonID] = inst
 	sess.nodes[target.ID] = struct{}{}
@@ -317,13 +357,94 @@ func (s *Server) handleInstanceCreate(ctx context.Context, node Node, req *proto
 		daemonID, sess.id, target.ID, info.InstanceID, payload.Plugin.Format, payload.Plugin.Path, payload.Plugin.ID)
 
 	return &proto.InstanceInfo{
-		InstanceID:  daemonID,
-		NodeID:      target.ID,
-		Environment: cloneEnvironment(info.Environment),
-		UDPEndpoint: cloneEndpoint(info.UDPEndpoint),
-		Ports:       info.Ports,
-		State:       proto.InstanceCreated,
+		InstanceID:      daemonID,
+		NodeID:          target.ID,
+		Environment:     cloneEnvironment(info.Environment),
+		UDPEndpoint:     cloneEndpoint(info.UDPEndpoint),
+		Ports:           info.Ports,
+		Format:          info.Format,
+		Name:            info.Name,
+		Vendor:          info.Vendor,
+		PluginID:        info.PluginID,
+		LatencySamples:  cloneInstanceInt(info.LatencySamples),
+		TailSamples:     cloneInstanceInt(info.TailSamples),
+		SampleFormats:   append([]string(nil), info.SampleFormats...),
+		SampleRate:      info.SampleRate,
+		FramesPerPacket: info.FramesPerPacket,
+		State:           proto.InstanceCreated,
 	}, nil
+}
+
+func cloneInstanceInt(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func validateAgentInstanceInfo(info *proto.InstanceInfo, expectedRate uint32) *proto.Error {
+	if info == nil {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result is required")
+	}
+	switch info.Format {
+	case proto.FormatVST2, proto.FormatVST3, proto.FormatCLAP:
+	default:
+		if info.Format == "" {
+			return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result is missing format")
+		}
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result has invalid format %q", info.Format)
+	}
+	if strings.TrimSpace(info.Name) == "" {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result is missing name")
+	}
+	if info.Ports.AudioIn < 0 || info.Ports.AudioOut < 0 ||
+		info.Ports.MidiIn < 0 || info.Ports.MidiOut < 0 {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result port counts must not be negative")
+	}
+	if info.Format == proto.FormatVST2 && info.PluginID != "" {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result pluginId must be empty for vst2")
+	}
+	if info.SampleRate == 0 {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result sampleRate must be positive")
+	}
+	if expectedRate != 0 && info.SampleRate != expectedRate {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"instance.create result sampleRate %d does not match session %d", info.SampleRate, expectedRate)
+	}
+	if info.FramesPerPacket == 0 {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result framesPerPacket must be positive")
+	}
+	if info.LatencySamples != nil && *info.LatencySamples < 0 {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result latencySamples must not be negative")
+	}
+	if info.TailSamples != nil && *info.TailSamples < -1 {
+		return sessionProtoError(proto.ErrorCodeInvalidMessage, "instance.create result tailSamples must be -1 or greater")
+	}
+	if len(info.SampleFormats) > 0 {
+		seen := make(map[string]struct{}, len(info.SampleFormats))
+		hasFloat32 := false
+		for _, sampleFormat := range info.SampleFormats {
+			switch sampleFormat {
+			case "float32":
+				hasFloat32 = true
+			case "float64":
+			default:
+				return sessionProtoError(proto.ErrorCodeInvalidMessage,
+					"instance.create result has unknown sample format %q", sampleFormat)
+			}
+			if _, exists := seen[sampleFormat]; exists {
+				return sessionProtoError(proto.ErrorCodeInvalidMessage,
+					"instance.create result sampleFormats contains duplicate %q", sampleFormat)
+			}
+			seen[sampleFormat] = struct{}{}
+		}
+		if !hasFloat32 {
+			return sessionProtoError(proto.ErrorCodeInvalidMessage,
+				"instance.create result sampleFormats must include float32")
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleInstanceDestroy(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {

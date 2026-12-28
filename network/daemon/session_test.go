@@ -62,11 +62,17 @@ func (e *agentStub) handle(ctx context.Context, req *proto.Message) (any, *proto
 		}
 		nodeID, _ := e.nodeID.Load().(string)
 		return &proto.InstanceInfo{
-			InstanceID:  "node-inst-1",
-			NodeID:      nodeID,
-			UDPEndpoint: &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
-			Ports:       proto.AudioPorts{AudioIn: 2, AudioOut: 2},
-			State:       proto.InstanceCreated,
+			InstanceID:      "node-inst-1",
+			NodeID:          nodeID,
+			UDPEndpoint:     &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
+			Ports:           proto.AudioPorts{AudioIn: 2, AudioOut: 2},
+			Format:          proto.FormatCLAP,
+			Name:            "Gain",
+			Vendor:          "nyarla",
+			PluginID:        "jp.nyarla.plugwith.gain",
+			SampleRate:      48000,
+			FramesPerPacket: 128,
+			State:           proto.InstanceCreated,
 		}, nil
 	case proto.TypeInstanceDestroy:
 		payload := req.Payload.(*proto.InstanceDestroy)
@@ -454,10 +460,14 @@ func TestInstanceCreateFailureAndTimeoutCleanup(t *testing.T) {
 				select {
 				case <-release:
 					return &proto.InstanceInfo{
-						InstanceID:  "node-late",
-						UDPEndpoint: &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
-						Ports:       proto.AudioPorts{AudioIn: 2, AudioOut: 2},
-						State:       proto.InstanceCreated,
+						InstanceID:      "node-late",
+						UDPEndpoint:     &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
+						Ports:           proto.AudioPorts{AudioIn: 2, AudioOut: 2},
+						Format:          proto.FormatCLAP,
+						Name:            "Gain",
+						SampleRate:      48000,
+						FramesPerPacket: 128,
+						State:           proto.InstanceCreated,
 					}, nil, true
 				case <-ctx.Done():
 					return nil, &proto.Error{Code: proto.ErrorCodeNodeUnavailable, Message: "connection closed"}, true
@@ -499,11 +509,15 @@ func TestInstanceCreateFailureAndTimeoutCleanup(t *testing.T) {
 		stub := newAgentStub(t, tc, "agent-1", gainCatalog("/plugins/gain.clap"), agentHooks{
 			create: func(context.Context, *proto.Message) (any, *proto.Error, bool) {
 				return &proto.InstanceInfo{
-					InstanceID:  "node-inst-1",
-					NodeID:      "wrong-node",
-					UDPEndpoint: &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
-					Ports:       proto.AudioPorts{AudioIn: 2, AudioOut: 2},
-					State:       proto.InstanceCreated,
+					InstanceID:      "node-inst-1",
+					NodeID:          "wrong-node",
+					UDPEndpoint:     &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
+					Ports:           proto.AudioPorts{AudioIn: 2, AudioOut: 2},
+					Format:          proto.FormatCLAP,
+					Name:            "Gain",
+					SampleRate:      48000,
+					FramesPerPacket: 128,
+					State:           proto.InstanceCreated,
 				}, nil, true
 			},
 		})

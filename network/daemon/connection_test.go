@@ -136,15 +136,26 @@ func (n *testNode) handle(ctx context.Context, req *proto.Message) (any, *proto.
 		}
 		n.recorder.add(record)
 		ports := proto.AudioPorts{AudioIn: 2, AudioOut: 2}
-		if call != nil && call.Channels.AudioIn != 0 {
-			ports = call.Channels
+		format := proto.FormatCLAP
+		if call != nil {
+			if call.Channels.AudioIn != 0 {
+				ports = call.Channels
+			}
+			if call.Plugin.Format != "" {
+				format = call.Plugin.Format
+			}
 		}
 		return &proto.InstanceInfo{
-			InstanceID:  n.instanceID,
-			NodeID:      n.id(),
-			UDPEndpoint: cloneTestEndpoint(n.endpoint),
-			Ports:       ports,
-			State:       proto.InstanceCreated,
+			InstanceID:      n.instanceID,
+			NodeID:          n.id(),
+			UDPEndpoint:     cloneTestEndpoint(n.endpoint),
+			Ports:           ports,
+			Format:          format,
+			Name:            "Gain",
+			Vendor:          "nyarla",
+			SampleRate:      48000,
+			FramesPerPacket: 128,
+			State:           proto.InstanceCreated,
 		}, nil
 	case proto.TypeInstanceDestroy:
 		destroy, _ := req.Payload.(*proto.InstanceDestroy)

@@ -41,11 +41,6 @@ type PluginInstance struct {
 	vendor          string
 	inputs          int
 	outputs         int
-	midiIn          int
-	midiOut         int
-	latencySamples  *int
-	tailSamples     *int
-	sampleFormats   []string
 	sampleRate      uint32
 	framesPerPacket uint16
 }
@@ -96,40 +91,22 @@ func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 	// packet is being processed.
 	host.EditorIdle()
 
-	var latencySamples *int
-	if latency, ok := host.Latency(); ok {
-		latencySamples = &latency
-	}
-	var tailSamples *int
-	if tail, ok := host.Tail(); ok {
-		tailSamples = &tail
-	}
-	sampleFormats := []string{"float32"}
-	if host.SupportsDouble() {
-		sampleFormats = append(sampleFormats, "float64")
-	}
-	midiIn := 0
-	if host.CanReceiveMIDI() {
-		midiIn = 1
-	}
-	midiOut := 0
-	if host.CanSendMIDI() {
-		midiOut = 1
+	pluginID := cfg.PluginID
+	if pluginID == "" && formatName != netpluginhost.PluginFormatVST2 {
+		// Single-plugin CLAP/VST3 modules may be loaded without an explicit
+		// selection ID. Report the ID of the class the plugin actually
+		// selected so callers can address it later.
+		pluginID = desc.SourceID
 	}
 
 	return &PluginInstance{
 		host:            host,
 		name:            desc.Name,
 		format:          formatName,
-		pluginID:        cfg.PluginID,
+		pluginID:        pluginID,
 		vendor:          desc.Vendor,
 		inputs:          desc.Inputs,
 		outputs:         desc.Outputs,
-		midiIn:          midiIn,
-		midiOut:         midiOut,
-		latencySamples:  latencySamples,
-		tailSamples:     tailSamples,
-		sampleFormats:   sampleFormats,
 		sampleRate:      cfg.Audio.SampleRate,
 		framesPerPacket: cfg.Audio.FramesPerPacket,
 	}, nil
@@ -167,39 +144,68 @@ func resolvePluginFormat(path, configuredFormat, pluginID string) (string, error
 }
 
 // Info returns the instance metadata reported by a local IPC instance.create
-// response.
+// response. Static identity comes from the selected plugin and lifecycle;
+// dynamic capabilities and latency/tail are read from the live Hosted so
+// restarts or rescans that update them are reflected. Unknown latency/tail
+// (Hosted Latency/Tail ok=false) is represented by omitted/nil pointers,
+// distinct from a known zero.
 func (p *PluginInstance) Info() *netpluginhost.InstanceInfo {
 	if p == nil {
 		return nil
 	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.host == nil {
 		return nil
 	}
+	desc := p.host.Describe()
+	if desc.Inputs < 0 {
+		desc.Inputs = 0
+	}
+	if desc.Outputs < 0 {
+		desc.Outputs = 0
+	}
+	p.inputs, p.outputs = desc.Inputs, desc.Outputs
+	name := desc.Name
+	if name == "" {
+		name = p.name
+	}
+	vendor := desc.Vendor
+	if vendor == "" {
+		vendor = p.vendor
+	}
+	pluginID := p.pluginID
+	if pluginID == "" && p.format != netpluginhost.PluginFormatVST2 && desc.SourceID != "" {
+		pluginID = desc.SourceID
+	}
 	info := &netpluginhost.InstanceInfo{
-		Name:            p.name,
-		Inputs:          p.inputs,
-		Outputs:         p.outputs,
+		Name:            name,
+		Inputs:          desc.Inputs,
+		Outputs:         desc.Outputs,
 		Format:          p.format,
-		PluginID:        p.pluginID,
-		Vendor:          p.vendor,
-		MidiIn:          p.midiIn,
-		MidiOut:         p.midiOut,
+		PluginID:        pluginID,
+		Vendor:          vendor,
 		SampleRate:      p.sampleRate,
 		FramesPerPacket: p.framesPerPacket,
 		State:           netpluginhost.InstanceStateCreated,
 	}
-	if p.latencySamples != nil {
-		v := *p.latencySamples
-		info.LatencySamples = &v
+	if p.host.CanReceiveMIDI() {
+		info.MidiIn = 1
 	}
-	if p.tailSamples != nil {
-		v := *p.tailSamples
-		info.TailSamples = &v
+	if p.host.CanSendMIDI() {
+		info.MidiOut = 1
 	}
-	if len(p.sampleFormats) > 0 {
-		info.SampleFormats = append([]string(nil), p.sampleFormats...)
+	if latency, ok := p.host.Latency(); ok {
+		value := latency
+		info.LatencySamples = &value
+	}
+	if tail, ok := p.host.Tail(); ok {
+		value := tail
+		info.TailSamples = &value
+	}
+	info.SampleFormats = []string{"float32"}
+	if p.host.SupportsDouble() {
+		info.SampleFormats = append(info.SampleFormats, "float64")
 	}
 	return info
 }

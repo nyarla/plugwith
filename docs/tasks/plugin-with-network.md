@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102 完了、PWN-103 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103 完了、PWN-104 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -194,16 +194,17 @@
 
 - **優先度**: High
 - **依存**: PWN-002, PWN-102
+- **状態**: 完了
 - **作業**:
-  - [ ] `runtime/pwnet-plugin-host.PluginInstance.Info()` を実プラグインの値で埋める: 形式、プラグイン ID、名前、ベンダー、入力/出力チャネル数、MIDI 入力/出力能力、latency / tail、float32/float64 対応、サンプルレート、フレームサイズ。
-  - [ ] `Hosted.Latency()` / `Tail()` の `ok` が false の場合のプロトコル表現を確定する（不明を 0 と区別できるフィールドまたは省略）。
-  - [ ] エージェントの `managedInstance` にインスタンスの実ポート・メタデータを保持し、`stream.open` のチャネル検証と `instance.create` 応答に使う。
-  - [ ] デーモンの `instanceState` に必要なメタデータを保持し、`InstanceInfo` の応答へ引き継ぐ。
-  - [ ] `pwnet-jack` が JACK ポートを登録できるよう、入力/出力チャネル数と MIDI ポート数（`CanReceiveMIDI` / `CanSendMIDI` に基づく入力/出力の有無）を独立して返す。
+  - [x] `runtime/pwnet-plugin-host.PluginInstance.Info()` を実プラグインの値で埋める: 形式、プラグイン ID、名前、ベンダー、入力/出力チャネル数、MIDI 入力/出力能力、latency / tail、float32/float64 対応、サンプルレート、フレームサイズ。
+  - [x] `Hosted.Latency()` / `Tail()` の `ok` が false の場合のプロトコル表現を確定する（不明を 0 と区別できるフィールドまたは省略）。
+  - [x] エージェントの `managedInstance` にインスタンスの実ポート・メタデータを保持し、`stream.open` のチャネル検証と `instance.create` 応答に使う。
+  - [x] デーモンの `instanceState` に必要なメタデータを保持し、`InstanceInfo` の応答へ引き継ぐ。
+  - [x] `pwnet-jack` が JACK ポートを登録できるよう、入力/出力チャネル数と MIDI ポート数（`CanReceiveMIDI` / `CanSendMIDI` に基づく入力/出力の有無）を独立して返す。
 - **完了条件 / テスト**:
-  - [ ] 3 形式の各フィクスチャで `instance.create` の応答に実ポート数・名前・latency / tail が入る。
-  - [ ] 非対称チャネルフィクスチャで `AudioIn` と `AudioOut` が異なる値として返る。
-  - [ ] デーモン/エージェントをまたいだ `InstanceInfo` のフィールド欠落・不正値がエラーになるテストがある。
+  - [x] 3 形式の各フィクスチャで `instance.create` の応答に実ポート数・名前・latency / tail が入る。
+  - [x] 非対称チャネルフィクスチャで `AudioIn` と `AudioOut` が異なる値として返る。
+  - [x] デーモン/エージェントをまたいだ `InstanceInfo` のフィールド欠落・不正値がエラーになるテストがある。
 
 ### PWN-104: エージェント・デーモン中継の汎用化
 

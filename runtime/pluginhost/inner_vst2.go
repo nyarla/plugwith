@@ -195,6 +195,7 @@ func (a *vst2Hosted) Describe() Description {
 		Product:      product,
 		Version:      info.VendorVersion,
 		VersionText:  strconv.Itoa(int(info.VendorVersion)),
+		SourcePath:   info.Path,
 		UniqueID:     info.UniqueIDValue,
 		Category:     int32(info.Category),
 		Inputs:       a.inChannels,
@@ -414,7 +415,13 @@ func (a *vst2Hosted) currentTimeInfo() *vst2.TimeInfo {
 func (a *vst2Hosted) TakeOutputParameterChanges() []ParamChange { return nil }
 
 func (a *vst2Hosted) SupportsDouble() bool {
-	return a.info.DoubleProcessing || a.plugin().CanProcessFloat64()
+	if a == nil || a.info == nil {
+		return false
+	}
+	// ProcessDouble converts to/from float32 when the inner plugin only
+	// implements one sample format, matching the VST3 adapter. Report the
+	// host-facing capability when either direction was opened successfully.
+	return a.info.FloatProcessing || a.info.DoubleProcessing
 }
 
 func (a *vst2Hosted) SetSampleRate(rate float64) {
