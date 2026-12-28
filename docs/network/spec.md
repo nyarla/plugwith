@@ -687,9 +687,9 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
 - プラグインホストは `runtime/pluginhost.Hosted` と `pluginhost.Open` を使い、
   `format/clap` や `lib/clap` を直接呼ばない。形式別の読み込み実装を
   プラグインホスト側へ増やさず、既存の `Hosted` 抽象（VST2 / VST3 / CLAP 共通）に
-  読み込み・パラメータ・activate・処理・Close を委譲する。PoC の最初の
-  対象は `runtime/pluginhost.Open` が `.clap` として開く CLAP `gain`
-  フィクスチャである。
+  読み込み・パラメータ・activate・処理・Close を委譲する。PWN-102 で任意の
+  VST2 / VST3 / CLAP プラグインを設定またはローカル IPC の選択で読み込めるように
+  なり、複数プラグインを含む CLAP / VST3 モジュールではプラグイン ID を必須にした。
 - Open / Describe / Resume（activate）/ Close は `runtime/pluginhost` の
   プロセス共有固定メインスレッド（`runtime.LockOSThread` した専用 goroutine）
   で実行される。SetParamValue はメインスレッドで待たず、CLAP では
@@ -703,32 +703,37 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
   `Hosted.Resume` が固定メインスレッド上で activate し、成功後は
   `framesPerPacket` 以下の float32 ブロックを処理できる。モジュールは
   `KeepLoaded` せず、`Close` で deactivate・destroy・CLAP entry の deinit と
-  dlclose まで行う。
+  dlclose まで行う。PWN-102 で選択された形式・パス・ID（VST3 / CLAP）を
+  `pluginhost.Open` に渡し、複数プラグインを含むモジュールで ID 未指定・
+  存在しない ID の場合は構造化エラーにして途中のモジュールを解放する。
 
 ### インスタンス生成と音声処理
 
-- `instance.create` は設定済みの `PluginHostConfig.PluginPath` を読み込み、
-  プラグインの入力・出力チャンネル数が `PluginHostConfig.Audio.Channels` と
-  一致することを確認する。不一致はインスタンス作成エラーとする。
-- PoC の初期パラメータとして、パラメータ ID `1`（`gain` フィクスチャの
-  Gain）を探し、`-20`〜`+20` dB の範囲を正規化した値
-  `(-6 - (-20)) / (20 - (-20)) = 0.35` に設定してから activate する。
-  パラメータが存在しない場合もインスタンス作成エラーとする。
+- `instance.create` は設定またはローカル IPC の選択で指定された
+  `PluginHostConfig.PluginPath`（と形式・プラグイン ID）を読み込み、
+  プラグインの実入力・出力チャンネル数を取得する。PWN-102 以降は
+  `PluginHostConfig.Audio.Channels` との一致を要求せず、0 チャネル方向や
+  非対称チャネルを許容する。`Hosted.CanReceiveMIDI()` / `CanSendMIDI()` は
+  インスタンス情報の MIDI ポート数へ写像する。
+- PWN-102 で gain フィクスチャ固有の初期パラメータ設定（Gain ID `1` を
+  `-6 dB` にする処理）を除去した。プラグインのパラメータは `param.set` で
+  明示設定する。既存 PoC の loopback / ゴールデンテストは `pwnetctl
+  -param id:1=0.35` で Gain を明示設定して同じ期待値を検証する。
 - インスタンス生成に成功すると、ローカル IPC の成功結果としてプラグイン名、
   入力・出力チャンネル数、サンプルレート、`framesPerPacket`、状態
-  `created` を返す。`Resume`（activate）直後に `EditorIdle` を呼び、gain
-  フィクスチャが activate 中に要求する restart 要求をインスタンス返却前に
+  `created` を返す。`Resume`（activate）の前後に `EditorIdle` を呼び、
+  activate 中の restart / rescan やメインスレッド要求をインスタンス返却前に
   適用・drain する。これにより周期メインスレッドサービスが音声処理中に
   suspend handshake を開始して出力バッファが未更新のまま返るのを防ぐ。
-  存在しないパス・不正なプラグイン・init / activate 失敗・
-  チャンネル不一致・Gain パラメータ欠落は `plugin_load_failed` エラー応答に
-  変換し、途中まで開いたプラグインを Close してモジュールを解放する。
-  プラグインホストは終了せず制御ループを継続し、後続の `ping` や `shutdown` を
-  処理できる。同じプラグインホストで既にインスタンスがある状態の
-  `instance.create` は `invalid_message` とする。
+  存在しないパス・不正なプラグイン・init / activate 失敗・プラグイン選択の
+  不備は構造化エラー（選択検証は `invalid_message`、読み込み・activate 失敗は
+  `plugin_load_failed`）に変換し、途中まで開いたプラグインを Close して
+  モジュールを解放する。プラグインホストは終了せず制御ループを継続し、
+  後続の `ping` や `shutdown` を処理できる。同じプラグインホストで既に
+  インスタンスがある状態の `instance.create` は `invalid_message` とする。
 - `PluginInstance.ProcessFloat(frames, inputs, outputs)` は float32 planar
   （チャンネル優先）の入出力スライスを受け取り、`frames > 0`、入出力とも
-  設定チャンネル数ちょうど、各チャンネルが必要フレーム数以上であることを
+  実チャネル数ちょうど、各チャンネルが必要フレーム数以上であることを
   検証して `Hosted.ProcessFloat` に渡す。MIDI イベントは PoC では渡さない。
   処理はオーディオスレッド上で行われ、失敗時はエラーを返す。呼び出し側が
   事前に確保したバッファを再利用でき、処理経路で追加のバッファ割り当てを
@@ -2164,13 +2169,11 @@ repeat:
   48000、`framesPerPacket` 128 は引き続き有効とする。既存の `network/fixture` の
   `ramp-pair-v1` 入力と `testdata/gain_golden.json` は変更しない。
 - PWN-102 でプラグインホストから gain フィクスチャ固有の初期設定（Gain ID `1` を
-  `-6 dB` にする処理）を除去する。したがって、`docs/network/runbook.md` の既存
-  CLAP `gain` 手順でゴールデン出力を再現するには、PWN-202 / PWN-403 以降で
-  `pwnetctl` の `-param` 等を使い、ストリーム開始前に Gain パラメータ
-  （`parameterId = id:1`、正規化値 `0.35`、表示 `-6 dB` 相当）を明示的に設定する
-  手順へ更新する。PWN-405 で runbook のコマンド例と出力期待値を更新し、loopback /
-  ゴールデンテストはパラメータを明示設定して同じ期待値を検証する。それまでの
-  PoC 実装は現行の暗黙設定を維持し、既存テストを壊さない。
+  `-6 dB` にする処理）を除去した。この runbook の既存 CLAP `gain` 手順で
+  ゴールデン出力を再現するには、ストリーム開始前に `pwnetctl -param id:1=0.35`
+  で Gain パラメータ（`parameterId = id:1`、正規化値 `0.35`、表示 `-6 dB` 相当）を
+  明示的に設定する。loopback / ゴールデンテストも同じ明示設定で期待値を検証し、
+  PWN-405 で runbook のコマンド例と出力期待値を最終更新する。
 - `pwnetctl` の既存フラグ・疑似入出力シーケンス・終了コードと、
   `pwnet-jack` の新しい任意プラグイン経路を混同しない。新機能は既存フラグを
   壊さず追加し、旧クライアントが送る PoC メッセージを拒否しない。

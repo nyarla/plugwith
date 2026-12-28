@@ -109,6 +109,7 @@ func ctlArgs(url, pluginPath string, ctlPort uint16, outputPath string, duration
 		"-udp-port-min", port,
 		"-udp-port-max", port,
 		"-plugin", pluginPath,
+		"-param", "id:1=0.35",
 		"-target-node-id", "agent-poc",
 		"-duration", duration.String(),
 		"-output", outputPath,

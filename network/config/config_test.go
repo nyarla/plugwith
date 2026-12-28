@@ -775,6 +775,32 @@ func TestParseOptionalAudioAndPluginHostFrameFlags(t *testing.T) {
 	}
 }
 
+func TestCtlParamFlagsAndValidation(t *testing.T) {
+	cfg, err := ParseCtl([]string{
+		"-plugin", "/plugins/gain.clap",
+		"-param", "id:1=0.35",
+		"-param", "index:0=0.5",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParseCtl(param): %v", err)
+	}
+	if len(cfg.Params) != 2 {
+		t.Fatalf("Params = %+v, want 2", cfg.Params)
+	}
+	if cfg.Params[0].ParameterID != "id:1" || cfg.Params[0].Index != nil || cfg.Params[0].Value != 0.35 {
+		t.Fatalf("Params[0] = %+v", cfg.Params[0])
+	}
+	if cfg.Params[1].ParameterID != "" || cfg.Params[1].Index == nil || *cfg.Params[1].Index != 0 ||
+		cfg.Params[1].Value != 0.5 {
+		t.Fatalf("Params[1] = %+v", cfg.Params[1])
+	}
+	for _, raw := range []string{"", "id:1", "id:1=", "=0.5", "bad=0.5", "id:01=0.5", "id:1=1.5", "id:1=-0.1", "id:1=NaN", "index:-1=0.5"} {
+		if _, err := ParseCtl([]string{"-plugin", "/plugins/gain.clap", "-param", raw}, io.Discard); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("ParseCtl(-param %q) error = %v, want ErrInvalidConfig", raw, err)
+		}
+	}
+}
+
 func TestCtlControlFlagsAndValidation(t *testing.T) {
 	cfg, err := ParseCtl([]string{
 		"-plugin", "/plugins/gain.clap",

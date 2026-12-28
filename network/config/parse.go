@@ -276,6 +276,8 @@ func ParseCtl(args []string, output io.Writer) (CtlConfig, error) {
 	fs.StringVar(&cfg.TargetNodeID, "target-node-id", cfg.TargetNodeID, "target agent node ID or name")
 	fs.DurationVar(&cfg.Duration, "duration", cfg.Duration, "time to keep the stream running before stopping")
 	fs.StringVar(&cfg.OutputPath, "output", cfg.OutputPath, "path to write the final pseudo output JSON snapshot")
+	var params stringListFlag
+	fs.Var(&params, "param", "parameter assignment <parameterId|index:n>=<normalizedValue> (repeatable)")
 	udp := registerUDPFlags(fs, cfg.UDP)
 	audio := registerAudioFlags(fs, cfg.Audio)
 	if err := fs.Parse(args); err != nil {
@@ -283,6 +285,13 @@ func ParseCtl(args []string, output io.Writer) (CtlConfig, error) {
 	}
 	if err := checkPositionalArgs(fs); err != nil {
 		return CtlConfig{}, err
+	}
+	for _, raw := range params {
+		setting, err := parseParamSetting(raw)
+		if err != nil {
+			return CtlConfig{}, err
+		}
+		cfg.Params = append(cfg.Params, setting)
 	}
 	udpCfg, err := udp.config()
 	if err != nil {

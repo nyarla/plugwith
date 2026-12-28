@@ -394,6 +394,64 @@ func (s *Server) handleInstanceDestroy(ctx context.Context, node Node, req *prot
 	return &proto.InstanceDestroyed{InstanceID: payload.InstanceID, State: proto.InstanceStopped}, nil
 }
 
+func (s *Server) handleParamSet(ctx context.Context, node Node, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.ParamSet)
+	if !ok || payload == nil {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "param.set payload is required")
+	}
+	sess, perr := s.lookupOwnedSession(node, req.SessionID)
+	if perr != nil {
+		return nil, perr
+	}
+	sess.opMu.Lock()
+	defer sess.opMu.Unlock()
+
+	s.sessionMu.Lock()
+	if sess.ownerNodeID != node.ID {
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodePermissionDenied, "session %q belongs to another control client", req.SessionID)
+	}
+	if sess.state == proto.SessionStopped || sess.state == proto.SessionFailed {
+		state := sess.state
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodeUnknownSession, "session %q is %s", req.SessionID, state)
+	}
+	inst := sess.instances[payload.InstanceID]
+	if inst == nil || inst.state == proto.InstanceStopped || inst.state == proto.InstanceFailed {
+		s.sessionMu.Unlock()
+		return nil, sessionProtoError(proto.ErrorCodeUnknownInstance, "unknown instance %q", payload.InstanceID)
+	}
+	nodeID := inst.nodeID
+	nodeInstanceID := inst.nodeInstanceID
+	s.sessionMu.Unlock()
+
+	forward := *payload
+	forward.InstanceID = nodeInstanceID
+	reqCtx, cancel := s.nodeContext(s.opts.RequestTimeout)
+	msg, err := s.Request(reqCtx, nodeID, proto.TypeParamSet, req.SessionID, &forward)
+	cancel()
+	if err != nil {
+		return nil, s.mapNodeError(err, "param.set")
+	}
+	value, ok := msg.Result.(*proto.ParamValue)
+	if !ok || value == nil {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage, "param.set returned an unexpected result")
+	}
+	if value.InstanceID != "" && value.InstanceID != nodeInstanceID {
+		return nil, sessionProtoError(proto.ErrorCodeInvalidMessage,
+			"param.set returned instanceId %q for %q", value.InstanceID, nodeInstanceID)
+	}
+	s.logDebugf("parameter set: session=%s instance=%s node=%s parameter=%s value=%v",
+		sess.id, payload.InstanceID, nodeID, value.ParameterID, value.Value)
+	return &proto.ParamValue{
+		InstanceID:  payload.InstanceID,
+		Index:       value.Index,
+		ParameterID: value.ParameterID,
+		Value:       value.Value,
+		Display:     value.Display,
+	}, nil
+}
+
 func (s *Server) lookupOwnedSession(node Node, sessionID string) (*sessionState, *proto.Error) {
 	if node.Role != proto.RoleCtl {
 		return nil, sessionProtoError(proto.ErrorCodePermissionDenied, "only control clients may operate sessions")

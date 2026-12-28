@@ -2,6 +2,7 @@ package clap
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	goruntime "runtime"
 
@@ -31,6 +32,10 @@ type OpenOptions struct {
 	// its mandatory id or name is skipped and does not occupy an index. It
 	// defaults to 0.
 	PluginIndex int
+	// RequirePluginID rejects an empty PluginID when the module exposes more
+	// than one usable plugin. Single-plugin modules still open without an ID.
+	// Hosts that must disambiguate bundles, such as pwnet-plugin-host, set it.
+	RequirePluginID bool
 	// SampleRate is the default used by Activate when its sample rate is
 	// zero or invalid. It defaults to 44100. An explicit Activate argument
 	// always wins (CL-02).
@@ -124,6 +129,13 @@ func Open(path string, opts OpenOptions) (*Instance, error) {
 	var opened *core.Instance
 	if opts.PluginID != "" {
 		opened, err = module.Open(opts.PluginID, coreOpts)
+	} else if opts.RequirePluginID && module.PluginCount() > 1 {
+		return nil, &core.Error{
+			Path:    abs,
+			Op:      "select plugin",
+			Message: fmt.Sprintf("library exposes %d plugins; pass a plugin ID", module.PluginCount()),
+			Kind:    core.ErrMultiplePlugins,
+		}
 	} else {
 		opened, err = module.OpenIndex(opts.PluginIndex, coreOpts)
 	}

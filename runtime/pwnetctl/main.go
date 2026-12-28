@@ -151,6 +151,14 @@ func run(ctx context.Context, cfg config.CtlConfig, opts ctl.Options) (retErr er
 		}
 		return fmt.Errorf("instance.create: %w", err)
 	}
+	for _, param := range cfg.Params {
+		if _, err := c.SetParam(ctx, param.Index, param.ParameterID, param.Value); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("param.set: %w", err)
+		}
+	}
 	if _, err := c.CreateConnection(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil

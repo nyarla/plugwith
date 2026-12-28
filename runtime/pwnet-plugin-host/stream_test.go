@@ -199,6 +199,9 @@ func TestPluginHostUDPStreamProcessesGainAndClosesSocket(t *testing.T) {
 	if !ok || info == nil || info.UDPEndpoint == nil {
 		t.Fatalf("instance.create result = %#v", createMsg.Result)
 	}
+	// The PoC golden expects the gain fixture's -6 dB value, now configured
+	// explicitly after PWN-102 removed the implicit pluginHost setup.
+	session.expectSuccess(pluginhost.TypeParamSet, &pluginhost.ParamSet{ParameterID: "id:1", Value: 0.35})
 	if info.UDPEndpoint.Host != ready.UDPEndpoint.Host || info.UDPEndpoint.Port != ready.UDPEndpoint.Port {
 		t.Fatalf("instance UDP endpoint = %+v, ready endpoint = %+v", info.UDPEndpoint, ready.UDPEndpoint)
 	}

@@ -278,6 +278,10 @@ type OpenOptions struct {
 	// takes precedence over Logger.
 	Log       *logging.Logger
 	Callbacks Callbacks
+	// RequirePluginID rejects an empty PluginID when a CLAP module exposes
+	// more than one usable plugin. Single-plugin modules still open without
+	// an ID. VST3 multi-class modules already require an ID.
+	RequirePluginID bool
 	// KeepLoaded asks the inner format to leave its shared library or module
 	// mapped after Close. The meaning is the same for VST2, VST3 and CLAP
 	// (X-22). VST2 skips dlclose, CLAP skips clap_entry.deinit and dlclose,

@@ -50,6 +50,8 @@ func (s *Supervisor) handleRequest(ctx context.Context, req *proto.Message) (any
 		result, perr = s.handleStreamStart(ctx, req)
 	case proto.TypeStreamClose:
 		result, perr = s.handleStreamClose(ctx, req)
+	case proto.TypeParamSet:
+		result, perr = s.handleParamSet(ctx, req)
 	case proto.TypeSessionClose:
 		result, perr = s.handleSessionClose(req)
 	default:
@@ -215,6 +217,49 @@ func (s *Supervisor) handleInstanceDestroy(req *proto.Message) (any, *proto.Erro
 	return &proto.InstanceDestroyed{
 		InstanceID: payload.InstanceID,
 		State:      proto.InstanceStopped,
+	}, nil
+}
+
+func (s *Supervisor) handleParamSet(ctx context.Context, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.ParamSet)
+	if !ok || payload == nil {
+		return nil, invalidError("param.set payload is required")
+	}
+	s.stateMu.Lock()
+	inst, perr := s.activeInstanceForSessionLocked(req.SessionID)
+	if perr != nil {
+		s.stateMu.Unlock()
+		return nil, perr
+	}
+	if inst.id != payload.InstanceID {
+		s.stateMu.Unlock()
+		return nil, &proto.Error{
+			Code:    proto.ErrorCodeUnknownInstance,
+			Message: fmt.Sprintf("unknown instance %q", payload.InstanceID),
+		}
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
+	result, err := inst.proc.SetParam(reqCtx, &pluginhost.ParamSet{
+		Index:       payload.Index,
+		ParameterID: payload.ParameterID,
+		Value:       payload.Value,
+	})
+	cancel()
+	if err != nil {
+		perr, notice := s.handlePluginHostFailureLocked(inst, "param.set", err)
+		s.stateMu.Unlock()
+		s.sendLostNotice(notice)
+		return nil, perr
+	}
+	s.stateMu.Unlock()
+	s.logDebugf("parameter set: session=%s instance=%s parameter=%s index=%d value=%v",
+		req.SessionID, payload.InstanceID, result.ParameterID, result.Index, result.Value)
+	return &proto.ParamValue{
+		InstanceID:  payload.InstanceID,
+		Index:       result.Index,
+		ParameterID: result.ParameterID,
+		Value:       result.Value,
+		Display:     result.Display,
 	}, nil
 }
 

@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101 完了、PWN-102 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102 完了、PWN-103 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -177,17 +177,18 @@
 
 - **優先度**: High
 - **依存**: PWN-003
+- **状態**: 完了
 - **作業**:
-  - [ ] `runtime/pwnet-plugin-host/plugin.go` から gain フィクスチャ固有の処理（Gain ID `1`、`-6 dB` 初期値、チャネル数 2/2 の固定検査）を削除する。
-  - [ ] `runtime/pluginhost.Open` に `pluginhost.Config{Plugin: path, PluginID: id}` と実際の `OpenOptions`（サンプルレート、ブロックサイズ、最大ブロックフレーム）を渡す。形式判定は既存の `format.Detect` / `pluginhost.Open` に委ねる。
-  - [ ] 実プラグインの `Describe()` から入力/出力チャネルを取得し、0 チャネル方向・非対称チャネルを許容する。バッファ検証を実チャネル数に合わせる。`CanReceiveMIDI()` / `CanSendMIDI()` もインスタンス情報として保持する。
-  - [ ] `Resume()` 前後に必要なメインスレッドサービス（`EditorIdle` 等）を、gain 専用の回避策ではなく汎用のライフサイクル処理として維持する。CLAP/VST3 の restart/rescan 要求で破綻しないことを確認する。
-  - [ ] 読み込み・activate 失敗時にプラグインを確実に閉じる既存の `closeWithError` 経路を維持し、任意プラグインでもリソースを残さない。
-  - [ ] プラグイン ID 未指定・存在しない ID・VST2 での ID 指定などのエラーをローカル IPC の構造化エラーへ変換する。
+  - [x] `runtime/pwnet-plugin-host/plugin.go` から gain フィクスチャ固有の処理（Gain ID `1`、`-6 dB` 初期値、チャネル数 2/2 の固定検査）を削除する。
+  - [x] `runtime/pluginhost.Open` に `pluginhost.Config{Plugin: path, PluginID: id}` と実際の `OpenOptions`（サンプルレート、ブロックサイズ、最大ブロックフレーム）を渡す。形式判定は既存の `format.Detect` / `pluginhost.Open` に委ねる。
+  - [x] 実プラグインの `Describe()` から入力/出力チャネルを取得し、0 チャネル方向・非対称チャネルを許容する。バッファ検証を実チャネル数に合わせる。`CanReceiveMIDI()` / `CanSendMIDI()` もインスタンス情報として保持する。
+  - [x] `Resume()` 前後に必要なメインスレッドサービス（`EditorIdle` 等）を、gain 専用の回避策ではなく汎用のライフサイクル処理として維持する。CLAP/VST3 の restart/rescan 要求で破綻しないことを確認する。
+  - [x] 読み込み・activate 失敗時にプラグインを確実に閉じる既存の `closeWithError` 経路を維持し、任意プラグインでもリソースを残さない。
+  - [x] プラグイン ID 未指定・存在しない ID・VST2 での ID 指定などのエラーをローカル IPC の構造化エラーへ変換する。
 - **完了条件 / テスト**:
-  - [ ] VST2 / VST3 / CLAP の既存テストフィクスチャを 1 つずつ読み込み、既定のパラメータ設定なしでインスタンス作成できる。
-  - [ ] チャネル数が異なるフィクスチャ（PWN-105）を読み込める。
-  - [ ] プラグイン読み込み失敗・activate 失敗・不正 ID でプロセスが残留しない。
+  - [x] VST2 / VST3 / CLAP の既存テストフィクスチャを 1 つずつ読み込み、既定のパラメータ設定なしでインスタンス作成できる。
+  - [x] チャネル数が異なるフィクスチャ（PWN-105）を読み込める。
+  - [x] プラグイン読み込み失敗・activate 失敗・不正 ID でプロセスが残留しない。
 
 ### PWN-103: インスタンスメタデータ・実ポート・latency 情報の返却
 

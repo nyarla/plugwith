@@ -97,6 +97,7 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 	logger := newLogSink(opts)
 	openOpts := clap.OpenOptions{
 		PluginID:         pluginID,
+		RequirePluginID:  opts.RequirePluginID,
 		SampleRate:       opts.SampleRate,
 		MaxFrames:        uint32(opts.MaxBlockFrames),
 		KeepModuleLoaded: opts.KeepLoaded,

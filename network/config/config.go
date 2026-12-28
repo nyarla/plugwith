@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"strconv"
@@ -153,6 +154,79 @@ type PluginHostConfig struct {
 	Logging logging.Config
 }
 
+// ParamSetting is one normalized parameter assignment applied by the control
+// client before a stream starts. Exactly one of Index and ParameterID selects
+// the parameter.
+type ParamSetting struct {
+	Index       *int
+	ParameterID string
+	Value       float64
+}
+
+func (p ParamSetting) validate(field string) error {
+	if p.Index == nil && p.ParameterID == "" {
+		return fmt.Errorf("%w: %s requires index or parameterId", ErrInvalidConfig, field)
+	}
+	if p.Index != nil && *p.Index < 0 {
+		return fmt.Errorf("%w: %s index must not be negative", ErrInvalidConfig, field)
+	}
+	if p.ParameterID != "" && !validParameterID(p.ParameterID) {
+		return fmt.Errorf("%w: %s parameterId %q is invalid", ErrInvalidConfig, field, p.ParameterID)
+	}
+	if math.IsNaN(p.Value) || math.IsInf(p.Value, 0) || p.Value < 0 || p.Value > 1 {
+		return fmt.Errorf("%w: %s value must be finite and between 0 and 1", ErrInvalidConfig, field)
+	}
+	return nil
+}
+
+func validParameterID(id string) bool {
+	prefix, value, ok := strings.Cut(id, ":")
+	if !ok || (prefix != "index" && prefix != "id") || value == "" {
+		return false
+	}
+	if len(value) > 1 && value[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	_, err := strconv.ParseUint(value, 10, 32)
+	return err == nil
+}
+
+func parseParamSetting(text string) (ParamSetting, error) {
+	selector, rawValue, ok := strings.Cut(text, "=")
+	if !ok || strings.TrimSpace(selector) == "" || strings.TrimSpace(rawValue) == "" {
+		return ParamSetting{}, fmt.Errorf("%w: param %q must be <parameterId>=<value>", ErrInvalidConfig, text)
+	}
+	value, err := strconv.ParseFloat(rawValue, 64)
+	if err != nil {
+		return ParamSetting{}, fmt.Errorf("%w: param %q has invalid value", ErrInvalidConfig, text)
+	}
+	setting := ParamSetting{Value: value}
+	prefix, number, isIndex := strings.Cut(selector, ":")
+	if isIndex && prefix == "index" {
+		parsed, err := strconv.ParseUint(number, 10, 32)
+		if err != nil || int(parsed) > maxIntValue() {
+			return ParamSetting{}, fmt.Errorf("%w: param %q has invalid index", ErrInvalidConfig, text)
+		}
+		index := int(parsed)
+		setting.Index = &index
+	} else {
+		setting.ParameterID = selector
+	}
+	if err := setting.validate("param"); err != nil {
+		return ParamSetting{}, fmt.Errorf("%w (param %q)", err, text)
+	}
+	return setting, nil
+}
+
+func maxIntValue() int {
+	return int(^uint(0) >> 1)
+}
+
 // CtlConfig configures the control client process. The control-selection fields
 // (PluginPath, PluginID, TargetNodeID, Duration) are optional in the base
 // configuration and are consumed by the NET-014 control client control sequence.
@@ -165,6 +239,8 @@ type CtlConfig struct {
 	PluginID     string
 	TargetNodeID string
 	Duration     time.Duration
+	// Params are explicit parameter assignments applied before stream start.
+	Params []ParamSetting
 	// OutputPath, when non-empty, is the file to write the final control client
 	// pseudo output JSON snapshot to.
 	OutputPath string
@@ -400,6 +476,11 @@ func (c CtlConfig) Validate() error {
 	}
 	if c.Duration < 0 {
 		return fmt.Errorf("%w: duration must not be negative", ErrInvalidConfig)
+	}
+	for i, param := range c.Params {
+		if err := param.validate(fmt.Sprintf("params[%d]", i)); err != nil {
+			return err
+		}
 	}
 	if c.OutputPath != "" {
 		if err := validateRequiredPath("output", c.OutputPath); err != nil {

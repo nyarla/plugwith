@@ -11,20 +11,6 @@ import (
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
-const (
-	// gainParameterID is the CLAP parameter ID of the gain fixture's Gain
-	// control. NET-005 fixes this parameter to -6 dB for the PoC.
-	gainParameterID = 1
-	// gainMinDB and gainMaxDB are the Gain parameter range exposed by
-	// lib/clap/testdata/gain.c. Hosted parameters use normalized values.
-	gainMinDB = -20.0
-	gainMaxDB = 20.0
-	// initialGainDB is the fixed initial Gain value from NET-005. These
-	// constants mirror network/fixture without importing that test/golden
-	// package from the runtime; the golden comparison test catches drift.
-	initialGainDB = -6.0
-)
-
 var (
 	// ErrInstanceClosed reports a process call on a closed plugin instance.
 	ErrInstanceClosed = errors.New("pwnetpluginhost: plugin instance is closed")
@@ -41,8 +27,10 @@ var (
 // PWN-001 fixes the generic instance metadata, parameterId/API errors, and
 // continuous audio/MIDI stream contract in docs/network/spec.md (section
 // "任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）").
-// The gain-specific parameter setup below is the NET-005 PoC contract and is
-// removed when PWN-102 generalizes instance loading.
+// PWN-102 removes the gain-fixture-specific initial parameter and channel
+// checks: any VST2 / VST3 / CLAP plugin selected by configuration or local IPC
+// is loaded with its real audio port layout, including asymmetric and
+// zero-channel directions.
 type PluginInstance struct {
 	mu sync.RWMutex
 
@@ -51,7 +39,6 @@ type PluginInstance struct {
 	format          string
 	pluginID        string
 	vendor          string
-	channels        int
 	inputs          int
 	outputs         int
 	midiIn          int
@@ -64,9 +51,10 @@ type PluginInstance struct {
 }
 
 // NewPluginInstance loads the plugin selected by cfg and activates it with
-// the configured audio parameters. The gain fixture's Gain parameter is set
-// to the fixed -6 dB PoC value before activation. Any failure releases the
-// partially opened plugin before returning the error.
+// the configured audio parameters. It does not apply any fixture-specific
+// default parameters; callers configure parameters explicitly through the
+// instance parameter API. Any failure releases the partially opened plugin
+// before returning the error.
 func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -75,10 +63,14 @@ func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 	if err != nil {
 		return nil, err
 	}
-	host, err := pluginhost.Open(pluginhost.Config{Plugin: cfg.PluginPath}, pluginhost.OpenOptions{
-		SampleRate:     float64(cfg.Audio.SampleRate),
-		BlockSize:      int(cfg.Audio.FramesPerPacket),
-		MaxBlockFrames: int(cfg.Audio.FramesPerPacket),
+	host, err := pluginhost.Open(pluginhost.Config{
+		Plugin:   cfg.PluginPath,
+		PluginID: cfg.PluginID,
+	}, pluginhost.OpenOptions{
+		SampleRate:      float64(cfg.Audio.SampleRate),
+		BlockSize:       int(cfg.Audio.FramesPerPacket),
+		MaxBlockFrames:  int(cfg.Audio.FramesPerPacket),
+		RequirePluginID: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open plugin %q: %w", cfg.PluginPath, err)
@@ -91,32 +83,17 @@ func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 	}
 
 	desc := host.Describe()
-	channels := int(cfg.Audio.Channels)
-	if desc.Inputs != channels || desc.Outputs != channels {
-		return closeWithError(fmt.Errorf("plugin channel layout is %d in / %d out, want %d / %d",
-			desc.Inputs, desc.Outputs, channels, channels))
-	}
-
-	gainIndex := -1
-	for index := 0; index < host.NumParams(); index++ {
-		if host.ParamInfo(index).ID == gainParameterID {
-			gainIndex = index
-			break
-		}
-	}
-	if gainIndex < 0 {
-		return closeWithError(fmt.Errorf("plugin has no gain parameter with id %d", gainParameterID))
-	}
-	normalizedGain := float32((initialGainDB - gainMinDB) / (gainMaxDB - gainMinDB))
-	host.SetParamValue(gainIndex, normalizedGain)
+	// Drain setup/main-thread requests before activate so restart/rescan flags
+	// raised while loading cannot race with the first audio callback.
+	host.EditorIdle()
 	if err := host.Resume(); err != nil {
 		return closeWithError(fmt.Errorf("activate plugin: %w", err))
 	}
-	// The gain fixture requests a restart during activate. Apply and drain
-	// those activation requests here, before returning the instance to the
-	// audio path, so the periodic main-thread service cannot enter the
-	// suspend handshake while a packet is being processed and leave the
-	// output buffer unwritten.
+	// Plugins may request a restart, parameter rescan or main-thread callback
+	// from activate. Apply and drain those generic lifecycle requests here,
+	// before returning the instance to the audio path, so the periodic
+	// main-thread service cannot enter a suspend/reactivate handshake while a
+	// packet is being processed.
 	host.EditorIdle()
 
 	var latencySamples *int
@@ -146,7 +123,6 @@ func NewPluginInstance(cfg config.PluginHostConfig) (*PluginInstance, error) {
 		format:          formatName,
 		pluginID:        cfg.PluginID,
 		vendor:          desc.Vendor,
-		channels:        channels,
 		inputs:          desc.Inputs,
 		outputs:         desc.Outputs,
 		midiIn:          midiIn,
@@ -230,10 +206,12 @@ func (p *PluginInstance) Info() *netpluginhost.InstanceInfo {
 
 // ProcessFloat processes one float32 planar block with inputs and outputs in
 // channel-major layout. Callers should reuse the channel slices so the audio
-// path does not allocate. ProcessFloat runs on the calling (audio) goroutine
-// and never dispatches to the plugin main thread. A caller must stop audio
-// processing before calling Close; Close and ProcessFloat are serialized, so
-// starting a new block while Close is waiting can block on the instance lock.
+// path does not allocate. ProcessFloat runs on the calling (audio) thread and
+// never dispatches to the plugin main thread. The input and output channel
+// counts are independent; a zero-channel direction requires an empty slice.
+// A caller must stop audio processing before calling Close; Close and
+// ProcessFloat are serialized, so starting a new block while Close is waiting
+// can block on the instance lock.
 func (p *PluginInstance) ProcessFloat(frames int, inputs, outputs [][]float32) error {
 	if p == nil {
 		return ErrInstanceClosed
@@ -246,17 +224,19 @@ func (p *PluginInstance) ProcessFloat(frames int, inputs, outputs [][]float32) e
 	if frames <= 0 {
 		return fmt.Errorf("%w: frames must be positive", ErrInvalidAudioBuffer)
 	}
-	if len(inputs) != p.channels {
-		return fmt.Errorf("%w: got %d input channels, want %d", ErrInvalidAudioBuffer, len(inputs), p.channels)
+	if len(inputs) != p.inputs {
+		return fmt.Errorf("%w: got %d input channels, want %d", ErrInvalidAudioBuffer, len(inputs), p.inputs)
 	}
-	if len(outputs) != p.channels {
-		return fmt.Errorf("%w: got %d output channels, want %d", ErrInvalidAudioBuffer, len(outputs), p.channels)
+	if len(outputs) != p.outputs {
+		return fmt.Errorf("%w: got %d output channels, want %d", ErrInvalidAudioBuffer, len(outputs), p.outputs)
 	}
-	for channel := 0; channel < p.channels; channel++ {
+	for channel := 0; channel < p.inputs; channel++ {
 		if len(inputs[channel]) < frames {
 			return fmt.Errorf("%w: input channel %d has %d frames, want %d",
 				ErrInvalidAudioBuffer, channel, len(inputs[channel]), frames)
 		}
+	}
+	for channel := 0; channel < p.outputs; channel++ {
 		if len(outputs[channel]) < frames {
 			return fmt.Errorf("%w: output channel %d has %d frames, want %d",
 				ErrInvalidAudioBuffer, channel, len(outputs[channel]), frames)
