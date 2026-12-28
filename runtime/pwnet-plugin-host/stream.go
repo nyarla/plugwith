@@ -103,6 +103,11 @@ func (r *runtimeState) closeSocket() error {
 	return nil
 }
 
+// openStream implements the NET-008 PoC single-stream open path. PWN-001
+// fixes the generalized contract implemented by PWN-301..308: independent
+// audioIn/audioOut channels, per-stream framesPerPacket, continuous processing
+// with bounded reorder/silence handling, one audio + one MIDI stream per
+// instance, and plugin-originated parameter change events.
 func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.StreamOpenResult, *proto.Error) {
 	if r.stream != nil {
 		r.logWarnf("stream.open rejected: pluginHost already has an open stream")

@@ -3,8 +3,8 @@
 - 対象仕様: `docs/network/PoC.md`、`docs/network/spec.md`
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）
 - 対象環境: Linux ネイティブ環境（x86_64 など）
-- 最終更新: 2026-12-27
-- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-018
+- 最終更新: 2026-12-28
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-018、`docs/tasks/plugin-with-network.md` PWN-001（互換性メモ）
 
 この文書は、Linux 上で 4 プロセス（デーモン、エージェント、
 プラグインホスト、コントロールクライアント）からなる PoC をビルド・実行し、loopback の自動テストと
@@ -174,6 +174,25 @@ PoC のエージェントカタログはプラグイン ID を空で公開する
 ```console
 $ pgrep -a 'pwnet' || true
 ```
+
+## PWN-001 仕様確定との互換性メモ
+
+現行コードの PoC 手順は変更しない。`docs/network/spec.md` の「任意プラグイン実行・
+パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）」では、既存の CLAP
+`gain` フィクスチャ手順と次の後方互換を維持する。
+
+- 既存の `pwnetctl` フラグ（`-plugin` / `-plugin-id` / `-target-node-id` /
+  `-duration` / `-output` と疑似入出力）は継続して使える。`media` 省略は音声扱い、
+  対称 `channels` 2、`sampleRate` 48000、`framesPerPacket` 128 の既定経路も有効。
+- CLAP `gain` の `ramp-pair-v1` 入力、`gain_golden.json` の期待値、疑似入出力
+  4 パケットの手順は変更しない。
+- PWN-102 でプラグインホストの Gain ID `1` を暗黙に `-6 dB` へ設定する処理を
+  除去する予定である。その後の実装では、この runbook の `gain` 手順で同じ
+  ゴールデン出力を得るために、ストリーム開始前にパラメータを明示設定する
+  手順（PWN-403 の `pwnetctl -param id:1=0.35` 等）へ更新する。PWN-405 で
+  コマンド例と期待値を確定し、それまでは現行 PoC の暗黙設定を維持する。
+- 任意の VST2 / VST3 / CLAP プラグイン、非対称音声ストリーム、MIDI ストリーム、
+  `pwnet-jack` の追加手順は PWN-401〜405 で追記する。
 
 ## 自動テストの実行方法
 

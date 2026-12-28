@@ -36,6 +36,12 @@ var (
 // loaded, activated and closed through runtime/pluginhost.Hosted so every
 // lifecycle call runs on the shared fixed main thread. ProcessFloat runs on
 // the caller's audio thread and does not wait for the plugin main thread.
+//
+// PWN-001 fixes the generic instance metadata, parameterId/API errors, and
+// continuous audio/MIDI stream contract in docs/network/spec.md (section
+// "任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）").
+// The gain-specific parameter setup below is the NET-005 PoC contract and is
+// removed when PWN-102 generalizes instance loading.
 type PluginInstance struct {
 	mu sync.RWMutex
 

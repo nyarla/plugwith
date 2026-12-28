@@ -1,5 +1,13 @@
 // Package pluginHost implements the framed local control IPC and supervisor-side
 // process handling shared between the agent supervisor and pluginHosts.
+//
+// PWN-001 fixes the extension contract for this local IPC in
+// docs/network/spec.md (section "任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様
+// （PWN-001 で確定）"): instance.create carries optional plugin selection and
+// sampleRate/framesPerPacket, instance info reports real ports and metadata,
+// stream.open supports asymmetric audio and MIDI media, and param.*/event
+// messages use the fixed parameterId and event conventions. PWN-003 implements
+// those extensions on top of the current PoC protocol.
 package pluginhost
 
 import (
@@ -168,6 +176,10 @@ func (r *ShutdownResult) validate() *proto.Error {
 }
 
 // InstanceCreate is the request payload that loads the configured plugin.
+//
+// PWN-001 extends it with optional plugin {format,path,id}, sampleRate, and
+// framesPerPacket. Omitting plugin falls back to the configured -plugin path for
+// backward compatibility; partial plugin fields are invalid_message.
 type InstanceCreate struct{}
 
 func (c *InstanceCreate) validate() *proto.Error {
@@ -178,6 +190,10 @@ func (c *InstanceCreate) validate() *proto.Error {
 }
 
 // InstanceInfo is the successful instance.create result.
+//
+// PWN-001 adds format, pluginId, vendor, midiIn, midiOut, latencySamples,
+// tailSamples, and sampleFormats while preserving the existing fields. inputs /
+// outputs are actual audio channel counts and midiIn/midiOut are 0/1 in v1.
 type InstanceInfo struct {
 	Name            string       `json:"name"`
 	Inputs          int          `json:"inputs"`
@@ -238,6 +254,11 @@ func (d *InstanceDestroyed) validate() *proto.Error {
 }
 
 // StreamOpen is the request payload that prepares the audio stream buffer.
+//
+// PWN-001 extends it with media=audio|midi (omitted/empty means audio) and
+// independent audioIn/audioOut fields that distinguish omission from zero.
+// Legacy symmetric channels remains the fallback; MIDI requires positive
+// sampleRate/framesPerPacket and zero audio channels.
 type StreamOpen struct {
 	StreamID        uint64 `json:"streamId"`
 	Media           string `json:"media,omitempty"`

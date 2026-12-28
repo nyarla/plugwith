@@ -1,5 +1,12 @@
 // Package proto defines the control-plane JSON envelope, message types,
 // validation rules, and structured errors shared by the network PoC.
+//
+// PWN-001 fixes the extension contract for arbitrary plugins, parameters, and
+// audio/MIDI streams in docs/network/spec.md (section "任意プラグイン実行・パラメータ・
+// 音声/MIDI ストリーム仕様（PWN-001 で確定）"). This package currently implements
+// the NET-001..NET-018 PoC protocol; PWN-002 adds the param.* messages, optional
+// plugin format resolution, asymmetric stream fields, MIDI streams, instance
+// metadata, and parameter error codes fixed there.
 package proto
 
 import (

@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: 未着手（実装前のタスク分割と受け入れ条件）
+- ステータス: PWN-001 完了、PWN-002 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -106,15 +106,16 @@
 
 - **優先度**: High
 - **依存**: なし
+- **状態**: 完了（確定仕様は `docs/network/spec.md` の「任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）」）
 - **作業**:
-  - [ ] 「設計上の前提」の未確定点を確定する: プラグイン選択の解決規則、`parameterId` のエンコード、未対応/読み取り専用パラメータのエラーコード、パラメータ変更通知の重複・間引き・キュー溢れ時の方針。
-  - [ ] 音声ストリームの方向・チャネル数・`framesPerPacket`・`sampleRate`・パケット順序/欠落時の扱いを状態遷移付きで整理する。0 入力または 0 出力のストリームを許すか、最小 1 チャネル必須とするかを明記する。
-  - [ ] MIDI ストリームの `media` 値、ペイロード形式（`frameOffset` / `length` / `data` のイベント列）、SysEx を含む長さ・MTU の上限、音声ストリームとの `samplePos` 同期、音声なしプラグインでのクロック進行、同時に開ける音声/MIDI ストリーム数を確定する。
-  - [ ] `docs/network/spec.md` に今回追加する制御メッセージ、エラーコード、非対称チャネル、パラメータ正規化値、MIDI パケット、イベントの流れを追記する。必要なら `docs/network/features.md` の未実装項目に印を付ける。
-  - [ ] 既存の `docs/network/runbook.md` の gain フィクスチャ手順と互換性を保つ注意点を整理する。
+  - [x] 「設計上の前提」の未確定点を確定する: プラグイン選択の解決規則、`parameterId` のエンコード、未対応/読み取り専用パラメータのエラーコード、パラメータ変更通知の重複・間引き・キュー溢れ時の方針。
+  - [x] 音声ストリームの方向・チャネル数・`framesPerPacket`・`sampleRate`・パケット順序/欠落時の扱いを状態遷移付きで整理する。0 入力または 0 出力のストリームを許すか、最小 1 チャネル必須とするかを明記する。
+  - [x] MIDI ストリームの `media` 値、ペイロード形式（`frameOffset` / `length` / `data` のイベント列）、SysEx を含む長さ・MTU の上限、音声ストリームとの `samplePos` 同期、音声なしプラグインでのクロック進行、同時に開ける音声/MIDI ストリーム数を確定する。
+  - [x] `docs/network/spec.md` に今回追加する制御メッセージ、エラーコード、非対称チャネル、パラメータ正規化値、MIDI パケット、イベントの流れを追記する。必要なら `docs/network/features.md` の未実装項目に印を付ける。
+  - [x] 既存の `docs/network/runbook.md` の gain フィクスチャ手順と互換性を保つ注意点を整理する。
 - **完了条件**:
-  - [ ] 実装者が `network/proto` / `network/pluginhost` のフィールド名とバリデーションを一意に決められる。
-  - [ ] 非スコープ（state、MIDI 2.0、note dialect 変換、複数インスタンス、グラフ、GUI）に踏み込まないことが文書化されている。
+  - [x] 実装者が `network/proto` / `network/pluginhost` のフィールド名とバリデーションを一意に決められる。
+  - [x] 非スコープ（state、MIDI 2.0、note dialect 変換、複数インスタンス、グラフ、GUI）に踏み込まないことが文書化されている。
 
 ### PWN-002: 制御プロトコル（`network/proto`）の拡張
 

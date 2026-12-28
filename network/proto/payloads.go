@@ -25,6 +25,10 @@ func (e *UDPEndpoint) validate() *Error {
 }
 
 // CatalogEntry describes one plugin exposed by an agent.
+//
+// PWN-001 fixes ID as an optional stable catalog identifier: it is always empty
+// for VST2 and may be populated for VST3/CLAP; name is display-only; path is the
+// exact configured allowlist path used for selection matching.
 type CatalogEntry struct {
 	ID     string       `json:"id,omitempty"`
 	Format PluginFormat `json:"format"`
@@ -230,6 +234,11 @@ func (s *SessionClosed) validate() *Error {
 }
 
 // PluginSelection identifies a plugin selected from an agent catalog.
+//
+// PWN-001 fixes the selection contract: format may be empty to resolve one
+// unique catalog entry; path and ID are matched exactly and at least one is
+// required; a non-empty ID with format=vst2 is rejected as invalid_message;
+// zero matches return plugin_not_found and multiple matches invalid_message.
 type PluginSelection struct {
 	Format PluginFormat `json:"format"`
 	ID     string       `json:"id,omitempty"`
@@ -271,6 +280,10 @@ func (t *InstanceTarget) validate() *Error {
 }
 
 // InstanceCreate is the instance.create request payload.
+//
+// PWN-001 adds optional framesPerPacket and treats zero channel fields as
+// unconstrained; nonzero requested ports are checked against the real plugin
+// layout after loading instead of the agent's configured channel count.
 type InstanceCreate struct {
 	Plugin     PluginSelection `json:"plugin"`
 	SampleRate uint32          `json:"sampleRate,omitempty"`
@@ -297,6 +310,11 @@ func (i *InstanceCreate) validate() *Error {
 }
 
 // InstanceInfo is the success result payload for instance.create.
+//
+// PWN-001 adds format, name, vendor, pluginId, latencySamples, tailSamples,
+// sampleFormats, sampleRate, and framesPerPacket while keeping the existing PoC
+// fields. New producers populate all required metadata; latency/tail unknown is
+// omitted (tail -1 means infinite) for backward-compatible decoding.
 type InstanceInfo struct {
 	InstanceID  string        `json:"instanceId"`
 	NodeID      string        `json:"nodeId,omitempty"`
@@ -381,6 +399,11 @@ func (e *EndpointRef) validate() *Error {
 }
 
 // ConnectionCreate is the connection.create request payload.
+//
+// PWN-001 adds media (omitted/empty means audio) and independent audioIn/
+// audioOut channels. Omitted differs from explicit zero for one-directional
+// streams; legacy symmetric channels remains supported. MIDI requires audio
+// channels zero and explicit sampleRate/framesPerPacket.
 type ConnectionCreate struct {
 	Source          EndpointRef `json:"source"`
 	Destination     EndpointRef `json:"destination"`
@@ -453,6 +476,11 @@ func (c *ConnectionRemoved) validate() *Error {
 }
 
 // StreamOpen is the stream.open request payload.
+//
+// PWN-001 adds independent audioIn/audioOut with the same omission semantics as
+// ConnectionCreate, keeps legacy channels as the symmetric fallback, permits
+// MIDI with zero audio channels, and validates per-stream framesPerPacket
+// against MTU limits and the instance's real ports.
 type StreamOpen struct {
 	StreamID        uint64       `json:"streamId"`
 	Media           MediaType    `json:"media"`
@@ -631,6 +659,10 @@ func (e *EventStreamState) validate() *Error {
 }
 
 // EventParamChanged is the event.param_changed payload.
+//
+// PWN-001 fixes parameterId encoding (index:<n> for VST2, id:<n> for VST3/CLAP)
+// and the event flow: only plugin-originated output parameter changes are
+// emitted (never host param.set echoes), with optional index/display fields.
 type EventParamChanged struct {
 	InstanceID  string  `json:"instanceId"`
 	ParameterID string  `json:"parameterId"`

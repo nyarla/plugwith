@@ -1,5 +1,10 @@
 // Package audio defines the UDP audio packet format and codec shared by the
 // control client and plugin host processes.
+//
+// PWN-001 fixes the media=midi payload format and validation limits in
+// docs/network/spec.md (section "任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様
+// （PWN-001 で確定）"). This package currently implements the NET-003 audio
+// codec only; PWN-306 adds the MIDI codec without changing the audio format.
 package audio
 
 import (
@@ -62,8 +67,9 @@ type Media uint8
 const (
 	// MediaAudio is float32 planar audio.
 	MediaAudio Media = 1
-	// MediaMIDI is the reserved MIDI media value; the PoC audio codec does
-	// not decode MIDI payloads.
+	// MediaMIDI is the MIDI media value. PWN-001 fixes the MIDI 1.0 event
+	// payload format (u16 frameOffset, u16 length, data[length]); the current
+	// audio codec still rejects MIDI until PWN-306 implements its codec.
 	MediaMIDI Media = 2
 )
 
