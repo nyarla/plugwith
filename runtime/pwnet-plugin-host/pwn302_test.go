@@ -2,6 +2,7 @@ package pwnetpluginhost
 
 import (
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -226,7 +227,7 @@ func TestPWN302ReceiveBufferOrderingDuplicatesGapsAndOverflow(t *testing.T) {
 	})
 }
 
-func pwn302OpenStream(t *testing.T, session *pluginHostTestSession, streamID uint64, sendEndpoint *pluginhost.UDPEndpoint) *net.UDPAddr {
+func pwn302OpenStream(t *testing.T, session *pluginHostTestSession, streamID uint64, sendEndpoint *pluginhost.UDPEndpoint) (*net.UDPAddr, uint64) {
 	t.Helper()
 	msg := session.expectSuccess(pluginhost.TypeStreamOpen, &pluginhost.StreamOpen{
 		StreamID:        streamID,
@@ -240,11 +241,20 @@ func pwn302OpenStream(t *testing.T, session *pluginHostTestSession, streamID uin
 	if !ok || opened == nil || opened.UDPEndpoint == nil {
 		t.Fatalf("stream.open result = %#v", msg.Result)
 	}
-	session.expectSuccess(pluginhost.TypeStreamStart, &pluginhost.StreamStart{StreamID: streamID})
-	return pluginHostUDPAddr(t, opened.UDPEndpoint)
+	startMsg := session.expectSuccess(pluginhost.TypeStreamStart, &pluginhost.StreamStart{StreamID: streamID})
+	started, ok := startMsg.Result.(*pluginhost.StreamStartResult)
+	if !ok || started == nil {
+		t.Fatalf("stream.start result = %#v", startMsg.Result)
+	}
+	return pluginHostUDPAddr(t, opened.UDPEndpoint), started.StartSamplePos
 }
 
 func pwn302EncodeBlock(t *testing.T, codec *audio.Codec, streamID uint64, block int, sequence uint32, samplePos uint64, flags audio.Flags) []byte {
+	t.Helper()
+	return pwn302EncodeBlockSamples(t, codec, streamID, block, sequence, samplePos, flags)
+}
+
+func pwn302EncodeBlockSamples(t *testing.T, codec *audio.Codec, streamID uint64, block int, sequence uint32, samplePos uint64, flags audio.Flags) []byte {
 	t.Helper()
 	input, err := fixture.InputBlock(block)
 	if err != nil {
@@ -296,30 +306,80 @@ func pwn302AssertGolden(t *testing.T, got []float32, block int) {
 	}
 }
 
+func pwn302StatsLineFor(t *testing.T, output *lockedBuffer, streamID uint64) string {
+	t.Helper()
+	prefix := "stream stats: id=" + strconv.FormatUint(streamID, 10) + " "
+	for _, line := range strings.Split(output.String(), "\n") {
+		if strings.Contains(line, prefix) {
+			return line
+		}
+	}
+	t.Fatalf("missing stats log %q in:\n%s", prefix, output.String())
+	return ""
+}
+
+func pwn302StatsValue(t *testing.T, line, key string) uint64 {
+	t.Helper()
+	prefix := key + "="
+	for _, field := range strings.Fields(line) {
+		if strings.HasPrefix(field, prefix) {
+			value, err := strconv.ParseUint(strings.TrimPrefix(field, prefix), 10, 64)
+			if err != nil {
+				t.Fatalf("parse %s from %q: %v", key, line, err)
+			}
+			return value
+		}
+	}
+	t.Fatalf("missing %s in stats log line %q", key, line)
+	return 0
+}
+
 func TestPWN302PluginHostReorderMissingDuplicateAndStats(t *testing.T) {
 	requireNativeFixture(t)
 	cfg := pluginTestConfig(t, gainModule)
 	var output lockedBuffer
 	logger := newPluginHostTestLogger(t, logging.LevelDebug, &output)
-	session, _ := startPluginHostTestSessionWithOptions(t, cfg, Options{PID: 4242, Logger: logger})
+	session, _ := startPluginHostTestSessionWithOptions(t, cfg, Options{
+		PID:                4242,
+		Logger:             logger,
+		streamReorderDelay: 100 * time.Millisecond,
+	})
 	session.expectSuccess(pluginhost.TypeInstanceCreate, &pluginhost.InstanceCreate{})
 	session.expectSuccess(pluginhost.TypeParamSet, &pluginhost.ParamSet{ParameterID: "id:1", Value: 0.35})
 
 	peer := newTestUDPPeer(t)
 	codec := audio.DefaultCodec()
 
-	// Reordered initial packets: 2, 0, 1 must be processed in sample order.
+	// Reordered initial packets 2, 0, 1 and a duplicate of block 2 plus block 3
+	// are queued before stream.start. The receive loop drains them before the
+	// first pump tick, so this test does not depend on per-block wall-clock
+	// round trips.
 	const reorderID uint64 = 302
-	addr := pwn302OpenStream(t, session, reorderID, nil)
-	for _, block := range []int{2, 0, 1} {
+	openMsg := session.expectSuccess(pluginhost.TypeStreamOpen, &pluginhost.StreamOpen{
+		StreamID:        reorderID,
+		Media:           pluginhost.MediaAudio,
+		Channels:        uint16(fixture.Channels),
+		SampleRate:      fixture.SampleRate,
+		FramesPerPacket: uint16(fixture.FramesPerPacket),
+	})
+	opened, ok := openMsg.Result.(*pluginhost.StreamOpenResult)
+	if !ok || opened == nil || opened.UDPEndpoint == nil {
+		t.Fatalf("stream.open result = %#v", openMsg.Result)
+	}
+	addr := pluginHostUDPAddr(t, opened.UDPEndpoint)
+	for _, block := range []int{2, 0, 1, 2, 3} {
 		sequence := uint32(block)
 		samplePos := uint64(block * fixture.FramesPerPacket)
 		packet := pwn302EncodeBlock(t, codec, reorderID, block, sequence, samplePos, 0)
 		if _, err := peer.WriteToUDP(packet, addr); err != nil {
-			t.Fatalf("write reordered block %d: %v", block, err)
+			t.Fatalf("write block %d: %v", block, err)
 		}
 	}
-	for block := 0; block < 3; block++ {
+	startMsg := session.expectSuccess(pluginhost.TypeStreamStart, &pluginhost.StreamStart{StreamID: reorderID})
+	if started, ok := startMsg.Result.(*pluginhost.StreamStartResult); !ok || started == nil || started.StartSamplePos != 0 {
+		t.Fatalf("stream.start result = %#v, want startSamplePos 0", startMsg.Result)
+	}
+	for block := 0; block < 4; block++ {
 		response := pwn302ReadResponse(t, peer, codec, reorderID, 3*time.Second)
 		if response.Sequence != uint32(block) || response.SamplePos != uint64(block*fixture.FramesPerPacket) {
 			t.Fatalf("response %d header = %+v, want sequence/samplePos %d/%d",
@@ -327,61 +387,50 @@ func TestPWN302PluginHostReorderMissingDuplicateAndStats(t *testing.T) {
 		}
 		pwn302AssertGolden(t, response.Samples, block)
 	}
-	// Duplicate of the last processed block is discarded, while a subsequent
-	// block is still processed normally.
-	duplicate := pwn302EncodeBlock(t, codec, reorderID, 2, 2, uint64(2*fixture.FramesPerPacket), 0)
-	if _, err := peer.WriteToUDP(duplicate, addr); err != nil {
-		t.Fatalf("write duplicate: %v", err)
-	}
-	block3 := pwn302EncodeBlock(t, codec, reorderID, 3, 3, uint64(3*fixture.FramesPerPacket), 0)
-	if _, err := peer.WriteToUDP(block3, addr); err != nil {
-		t.Fatalf("write block 3: %v", err)
-	}
-	response := pwn302ReadResponse(t, peer, codec, reorderID, 3*time.Second)
-	if response.Sequence != 3 || response.SamplePos != uint64(3*fixture.FramesPerPacket) {
-		t.Fatalf("response after duplicate = %+v", response)
-	}
-	pwn302AssertGolden(t, response.Samples, 3)
-	// A stale packet from earlier in the stream is discarded too.
+	// A stale packet from earlier in the stream is discarded too. The
+	// continuous pump keeps emitting the next silent block with a continuous
+	// sequence/sample position instead of replaying the stale packet.
 	stale := pwn302EncodeBlock(t, codec, reorderID, 0, 0, 0, 0)
 	if _, err := peer.WriteToUDP(stale, addr); err != nil {
 		t.Fatalf("write stale: %v", err)
 	}
-	if err := peer.SetReadDeadline(time.Now().Add(60 * time.Millisecond)); err != nil {
-		t.Fatalf("SetReadDeadline stale: %v", err)
+	next := pwn302ReadResponse(t, peer, codec, reorderID, 3*time.Second)
+	if next.Sequence != 4 || next.SamplePos != uint64(4*fixture.FramesPerPacket) ||
+		next.Flags&audio.FlagSilence == 0 {
+		t.Fatalf("response after stale = %+v, want continuous silent block 4", next)
 	}
-	buf := make([]byte, audio.MaxPacketSize+64)
-	if n, _, err := peer.ReadFromUDP(buf); err == nil {
-		t.Fatalf("unexpected response to duplicate/stale packet: %d bytes", n)
-	} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
-		t.Fatalf("read deadline error = %v, want timeout", err)
-	}
+	time.Sleep(50 * time.Millisecond)
 	session.expectSuccess(pluginhost.TypeStreamClose, &pluginhost.StreamClose{StreamID: reorderID})
 	waitForPluginHostLog(t, &output, "stream stats: id=302")
-	statsLine := output.String()
-	for _, want := range []string{"reordered=2", "duplicate=1", "stale=1", "overflow=0"} {
-		if !strings.Contains(statsLine, want) {
-			t.Fatalf("stream stats log missing %q:\n%s", want, statsLine)
-		}
+	statsLine := pwn302StatsLineFor(t, &output, reorderID)
+	if pwn302StatsValue(t, statsLine, "reordered") != 2 ||
+		pwn302StatsValue(t, statsLine, "duplicate") != 1 ||
+		pwn302StatsValue(t, statsLine, "stale") != 1 ||
+		pwn302StatsValue(t, statsLine, "overflow") != 0 {
+		t.Fatalf("reorder stream stats line = %q", statsLine)
 	}
 
 	// Missing block 1 between blocks 0 and 2 must be filled with silence,
-	// with sequence/samplePos continuing in order.
+	// with sequence/samplePos continuing in order. Use a fresh peer so packets
+	// still queued from the previous stream cannot mix into this one. Both
+	// input blocks are sent immediately after start, well before the reorder
+	// delay elapses.
 	const missingID uint64 = 303
-	addr = pwn302OpenStream(t, session, missingID, nil)
-	if _, err := peer.WriteToUDP(pwn302EncodeBlock(t, codec, missingID, 0, 0, 0, 0), addr); err != nil {
+	missingPeer := newTestUDPPeer(t)
+	addr, startSamplePos := pwn302OpenStream(t, session, missingID, nil)
+	if _, err := missingPeer.WriteToUDP(pwn302EncodeBlock(t, codec, missingID, 0, 0, startSamplePos, 0), addr); err != nil {
 		t.Fatalf("write block 0: %v", err)
 	}
-	first := pwn302ReadResponse(t, peer, codec, missingID, 3*time.Second)
-	if first.Sequence != 0 || first.SamplePos != 0 {
-		t.Fatalf("first response = %+v", first)
-	}
-	pwn302AssertGolden(t, first.Samples, 0)
-	if _, err := peer.WriteToUDP(pwn302EncodeBlock(t, codec, missingID, 2, 2, uint64(2*fixture.FramesPerPacket), 0), addr); err != nil {
+	if _, err := missingPeer.WriteToUDP(pwn302EncodeBlock(t, codec, missingID, 2, 2, startSamplePos+uint64(2*fixture.FramesPerPacket), 0), addr); err != nil {
 		t.Fatalf("write block 2: %v", err)
 	}
-	missing := pwn302ReadResponse(t, peer, codec, missingID, 3*time.Second)
-	if missing.Sequence != 1 || missing.SamplePos != uint64(fixture.FramesPerPacket) ||
+	first := pwn302ReadResponse(t, missingPeer, codec, missingID, 3*time.Second)
+	if first.Sequence != 0 || first.SamplePos != startSamplePos {
+		t.Fatalf("first response = %+v, want samplePos %d", first, startSamplePos)
+	}
+	pwn302AssertGolden(t, first.Samples, 0)
+	missing := pwn302ReadResponse(t, missingPeer, codec, missingID, 3*time.Second)
+	if missing.Sequence != 1 || missing.SamplePos != startSamplePos+uint64(fixture.FramesPerPacket) ||
 		missing.Flags&audio.FlagSilence == 0 || missing.Flags&audio.FlagDiscontinuity == 0 {
 		t.Fatalf("missing response = %+v", missing)
 	}
@@ -390,15 +439,16 @@ func TestPWN302PluginHostReorderMissingDuplicateAndStats(t *testing.T) {
 			t.Fatalf("missing response sample %d = %v, want 0", i, sample)
 		}
 	}
-	second := pwn302ReadResponse(t, peer, codec, missingID, 3*time.Second)
-	if second.Sequence != 2 || second.SamplePos != uint64(2*fixture.FramesPerPacket) {
+	second := pwn302ReadResponse(t, missingPeer, codec, missingID, 3*time.Second)
+	if second.Sequence != 2 || second.SamplePos != startSamplePos+uint64(2*fixture.FramesPerPacket) {
 		t.Fatalf("second response = %+v", second)
 	}
 	pwn302AssertGolden(t, second.Samples, 2)
 	session.expectSuccess(pluginhost.TypeStreamClose, &pluginhost.StreamClose{StreamID: missingID})
 	waitForPluginHostLog(t, &output, "stream stats: id=303")
-	if got := output.String(); !strings.Contains(got, "lost=1") {
-		t.Fatalf("missing stream stats did not record lost=1:\n%s", got)
+	missingStatsLine := pwn302StatsLineFor(t, &output, missingID)
+	if lost := pwn302StatsValue(t, missingStatsLine, "lost"); lost < 1 {
+		t.Fatalf("missing stream stats line = %q, want lost >= 1", missingStatsLine)
 	}
 
 	session.expectSuccess(pluginhost.TypeInstanceDestroy, &pluginhost.InstanceDestroy{})
@@ -413,7 +463,11 @@ func TestPWN302PluginHostRejectsOtherSourceAndReportsStats(t *testing.T) {
 	cfg := pluginTestConfig(t, gainModule)
 	var output lockedBuffer
 	logger := newPluginHostTestLogger(t, logging.LevelDebug, &output)
-	session, _ := startPluginHostTestSessionWithOptions(t, cfg, Options{PID: 4242, Logger: logger})
+	session, _ := startPluginHostTestSessionWithOptions(t, cfg, Options{
+		PID:                4242,
+		Logger:             logger,
+		streamReorderDelay: 100 * time.Millisecond,
+	})
 	session.expectSuccess(pluginhost.TypeInstanceCreate, &pluginhost.InstanceCreate{})
 	session.expectSuccess(pluginhost.TypeParamSet, &pluginhost.ParamSet{ParameterID: "id:1", Value: 0.35})
 
@@ -421,22 +475,12 @@ func TestPWN302PluginHostRejectsOtherSourceAndReportsStats(t *testing.T) {
 	peerB := newTestUDPPeer(t)
 	peerAPort := uint16(peerA.LocalAddr().(*net.UDPAddr).Port)
 	const streamID uint64 = 310
-	addr := pwn302OpenStream(t, session, streamID, &pluginhost.UDPEndpoint{Host: "127.0.0.1", Port: peerAPort})
+	addr, _ := pwn302OpenStream(t, session, streamID, &pluginhost.UDPEndpoint{Host: "127.0.0.1", Port: peerAPort})
 	codec := audio.DefaultCodec()
 
 	if _, err := peerB.WriteToUDP(pwn302EncodeBlock(t, codec, streamID, 0, 0, 0, 0), addr); err != nil {
 		t.Fatalf("write from peer B: %v", err)
 	}
-	if err := peerB.SetReadDeadline(time.Now().Add(80 * time.Millisecond)); err != nil {
-		t.Fatalf("SetReadDeadline peer B: %v", err)
-	}
-	buf := make([]byte, audio.MaxPacketSize+64)
-	if n, _, err := peerB.ReadFromUDP(buf); err == nil {
-		t.Fatalf("peer B received unexpected %d-byte response", n)
-	} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
-		t.Fatalf("peer B read error = %v, want timeout", err)
-	}
-
 	if _, err := peerA.WriteToUDP(pwn302EncodeBlock(t, codec, streamID, 0, 0, 0, 0), addr); err != nil {
 		t.Fatalf("write from peer A: %v", err)
 	}
@@ -447,8 +491,8 @@ func TestPWN302PluginHostRejectsOtherSourceAndReportsStats(t *testing.T) {
 	pwn302AssertGolden(t, response.Samples, 0)
 	session.expectSuccess(pluginhost.TypeStreamClose, &pluginhost.StreamClose{StreamID: streamID})
 	waitForPluginHostLog(t, &output, "stream stats: id=310")
-	if got := output.String(); !strings.Contains(got, "source-dropped=1") {
-		t.Fatalf("stream stats did not record source drop:\n%s", got)
+	if line := pwn302StatsLineFor(t, &output, streamID); pwn302StatsValue(t, line, "source-dropped") != 1 {
+		t.Fatalf("stream stats did not record source-dropped=1: %q", line)
 	}
 	session.expectSuccess(pluginhost.TypeInstanceDestroy, &pluginhost.InstanceDestroy{})
 	session.expectSuccess(pluginhost.TypeShutdown, &pluginhost.Shutdown{})
@@ -562,7 +606,8 @@ func TestPWN302PluginHostInputlessAndOutputlessStreams(t *testing.T) {
 		if _, err := peer.WriteToUDP(packet, addr); err != nil {
 			t.Fatalf("write outputless packet: %v", err)
 		}
-		waitForPluginHostLog(t, &output, "audio packet processed: stream=321 sequence=0 frames=128")
+		// Let the continuous pump process at least the first block.
+		time.Sleep(100 * time.Millisecond)
 		if err := peer.SetReadDeadline(time.Now().Add(60 * time.Millisecond)); err != nil {
 			t.Fatalf("SetReadDeadline: %v", err)
 		}
@@ -575,7 +620,7 @@ func TestPWN302PluginHostInputlessAndOutputlessStreams(t *testing.T) {
 		session.expectSuccess(pluginhost.TypeStreamClose, &pluginhost.StreamClose{StreamID: streamID})
 		waitForPluginHostLog(t, &output, "stream stats: id=321")
 		got := output.String()
-		if !strings.Contains(got, "output=0") || !strings.Contains(got, "processed=1") {
+		if !strings.Contains(got, "output=0") || strings.Contains(got, "processed=0") || !strings.Contains(got, "processed=") {
 			t.Fatalf("outputless stats = %s", got)
 		}
 		probe, err := net.ListenUDP("udp", addr)

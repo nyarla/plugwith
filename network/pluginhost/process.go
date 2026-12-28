@@ -88,6 +88,9 @@ type ProcessOptions struct {
 	// EventHandler receives pluginHost-originated events asynchronously. It is
 	// never called on the IPC read loop. Nil leaves events for Events().
 	EventHandler func(*EventParamChanged)
+	// StreamEventHandler receives pluginHost-originated stream state events
+	// asynchronously. Nil leaves them for StreamEvents().
+	StreamEventHandler func(*EventStreamState)
 	// EventBuffer bounds the queued events. Zero uses DefaultEventBuffer. When
 	// full, new events are dropped without blocking requests.
 	EventBuffer int
@@ -140,9 +143,12 @@ type Process struct {
 
 	closeStdinOnce sync.Once
 
-	eventCh      chan *EventParamChanged
-	eventHandler func(*EventParamChanged)
-	droppedEvent atomic.Uint64
+	eventCh            chan *EventParamChanged
+	eventHandler       func(*EventParamChanged)
+	streamEventCh      chan *EventStreamState
+	streamEventHandler func(*EventStreamState)
+	droppedEvent       atomic.Uint64
+	droppedStreamEvent atomic.Uint64
 }
 
 // StartProcess starts a pluginHost process with the configured pluginHost CLI flags,
@@ -211,21 +217,23 @@ func StartProcess(ctx context.Context, opts ProcessOptions) (*Process, error) {
 	}
 
 	p := &Process{
-		opts:         opts,
-		cmd:          cmd,
-		stdin:        stdinParent,
-		stdout:       stdoutParent,
-		writer:       NewFrameWriter(stdinParent, opts.MaxFrameBytes),
-		reader:       NewFrameReader(stdoutParent, opts.MaxFrameBytes),
-		stderr:       capture,
-		maxFrame:     opts.MaxFrameBytes,
-		pending:      make(map[string]pendingCall),
-		readyCh:      make(chan readyResult, 1),
-		waitDone:     make(chan struct{}),
-		readDone:     make(chan struct{}),
-		done:         make(chan struct{}),
-		eventCh:      make(chan *EventParamChanged, opts.EventBuffer),
-		eventHandler: opts.EventHandler,
+		opts:               opts,
+		cmd:                cmd,
+		stdin:              stdinParent,
+		stdout:             stdoutParent,
+		writer:             NewFrameWriter(stdinParent, opts.MaxFrameBytes),
+		reader:             NewFrameReader(stdoutParent, opts.MaxFrameBytes),
+		stderr:             capture,
+		maxFrame:           opts.MaxFrameBytes,
+		pending:            make(map[string]pendingCall),
+		readyCh:            make(chan readyResult, 1),
+		waitDone:           make(chan struct{}),
+		readDone:           make(chan struct{}),
+		done:               make(chan struct{}),
+		eventCh:            make(chan *EventParamChanged, opts.EventBuffer),
+		eventHandler:       opts.EventHandler,
+		streamEventCh:      make(chan *EventStreamState, opts.EventBuffer),
+		streamEventHandler: opts.StreamEventHandler,
 	}
 
 	if err := cmd.Start(); err != nil {
@@ -241,6 +249,9 @@ func StartProcess(ctx context.Context, opts ProcessOptions) (*Process, error) {
 	go p.readLoop()
 	if p.eventHandler != nil {
 		go p.dispatchEvents()
+	}
+	if p.streamEventHandler != nil {
+		go p.dispatchStreamEvents()
 	}
 	go func() {
 		err := cmd.Wait()
@@ -411,6 +422,20 @@ func (p *Process) handleMessage(msg *Message) {
 		p.deliverEvent(&copied)
 		return
 	}
+	if msg.Type == TypeEventStreamState {
+		payload, ok := msg.Payload.(*EventStreamState)
+		if !ok || payload == nil {
+			p.recordProtocolError(errors.New("event.stream_state has invalid payload"))
+			return
+		}
+		copied := *payload
+		if payload.Error != nil {
+			errCopy := *payload.Error
+			copied.Error = &errCopy
+		}
+		p.deliverStreamEvent(&copied)
+		return
+	}
 	p.recordProtocolError(fmt.Errorf("unexpected pluginHost event type %s", msg.Type))
 }
 
@@ -483,6 +508,9 @@ func (p *Process) finish() {
 	if p.eventCh != nil {
 		close(p.eventCh)
 	}
+	if p.streamEventCh != nil {
+		close(p.streamEventCh)
+	}
 
 	p.mu.Lock()
 	waitErr := p.waitErr
@@ -542,6 +570,24 @@ func (p *Process) dispatchEvents() {
 	}
 }
 
+func (p *Process) deliverStreamEvent(event *EventStreamState) {
+	if p.streamEventCh == nil {
+		p.droppedStreamEvent.Add(1)
+		return
+	}
+	select {
+	case p.streamEventCh <- event:
+	default:
+		p.droppedStreamEvent.Add(1)
+	}
+}
+
+func (p *Process) dispatchStreamEvents() {
+	for event := range p.streamEventCh {
+		p.streamEventHandler(event)
+	}
+}
+
 // Events returns the channel carrying pluginHost-originated events. Events are
 // dropped instead of blocking requests when the channel is full. When an
 // EventHandler is configured, this channel is consumed by the internal
@@ -551,6 +597,27 @@ func (p *Process) Events() <-chan *EventParamChanged {
 		return nil
 	}
 	return p.eventCh
+}
+
+// StreamEvents returns the channel carrying pluginHost-originated stream
+// state events. Like Events, events are dropped instead of blocking requests
+// when the channel is full. When StreamEventHandler is configured, this
+// channel is consumed by the internal dispatcher and should not be read
+// directly.
+func (p *Process) StreamEvents() <-chan *EventStreamState {
+	if p == nil {
+		return nil
+	}
+	return p.streamEventCh
+}
+
+// DroppedStreamEvents reports how many stream state events were dropped
+// because the event queue was full or unavailable.
+func (p *Process) DroppedStreamEvents() uint64 {
+	if p == nil {
+		return 0
+	}
+	return p.droppedStreamEvent.Load()
 }
 
 // DroppedEvents reports how many asynchronous events were dropped because the

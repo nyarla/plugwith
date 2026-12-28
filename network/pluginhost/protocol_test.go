@@ -746,3 +746,37 @@ func TestLocalIPCPWN003RejectsExplicitNullFields(t *testing.T) {
 		t.Fatalf("nullable latency/tail rejected: %v", err)
 	}
 }
+
+func TestPWN303ProtocolEventStreamState(t *testing.T) {
+	event := mustRequest(t, "evt-stream-1", TypeEventStreamState, &EventStreamState{
+		StreamID: 9,
+		State:    StreamStateFailed,
+		Error:    &proto.Error{Code: proto.ErrorCodePluginLoadFailed, Message: "process failed"},
+	})
+	data, err := Encode(event)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := Decode(data)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	got, ok := decoded.Payload.(*EventStreamState)
+	if !ok || got == nil || got.StreamID != 9 || got.State != StreamStateFailed ||
+		got.Error == nil || got.Error.Code != proto.ErrorCodePluginLoadFailed {
+		t.Fatalf("decoded event = %#v", decoded.Payload)
+	}
+	if !TypeEventStreamState.IsEvent() {
+		t.Fatal("event.stream_state is not classified as an event")
+	}
+	invalid := []*EventStreamState{
+		{State: StreamStateFailed},
+		{StreamID: 1, State: "started"},
+		{StreamID: 1, State: StreamStateFailed, Error: &proto.Error{Code: "bogus", Message: "x"}},
+	}
+	for _, payload := range invalid {
+		if _, err := NewNotification("evt-bad", TypeEventStreamState, payload); err == nil {
+			t.Fatalf("invalid event.stream_state accepted: %+v", payload)
+		}
+	}
+}

@@ -11,7 +11,6 @@ import (
 	"github.com/nyarla/plugwith/internal/clapfixture"
 	"github.com/nyarla/plugwith/internal/vst2fixture"
 	"github.com/nyarla/plugwith/internal/vst3fixture"
-	"github.com/nyarla/plugwith/network/audio"
 	netpluginhost "github.com/nyarla/plugwith/network/pluginhost"
 	"github.com/nyarla/plugwith/runtime/pluginhost"
 )
@@ -272,45 +271,41 @@ func TestPluginHostLocalIPCDeliversParamChangeEvent(t *testing.T) {
 		FramesPerPacket: 128,
 	})
 	const streamID uint64 = 31
-	openMsg := session.expectSuccess(netpluginhost.TypeStreamOpen, &netpluginhost.StreamOpen{
+	session.expectSuccess(netpluginhost.TypeStreamOpen, &netpluginhost.StreamOpen{
 		StreamID:        streamID,
 		Media:           netpluginhost.MediaAudio,
 		Channels:        2,
 		SampleRate:      48000,
 		FramesPerPacket: 128,
 	})
-	opened, ok := openMsg.Result.(*netpluginhost.StreamOpenResult)
-	if !ok || opened == nil || opened.UDPEndpoint == nil {
-		t.Fatalf("stream.open result = %#v", openMsg.Result)
-	}
 	session.expectSuccess(netpluginhost.TypeStreamStart, &netpluginhost.StreamStart{StreamID: streamID})
 
-	peer := newTestUDPPeer(t)
-	pluginHostAddr := pluginHostUDPAddr(t, opened.UDPEndpoint)
-	codec := audio.DefaultCodec()
-	for packetIndex, want := range []float64{0.5, 1.0} {
-		packet, err := codec.EncodeAudio(audio.AudioPacket{
-			StreamID:  streamID,
-			Sequence:  uint32(packetIndex),
-			SamplePos: uint64(packetIndex * 128),
-			Frames:    128,
-			Samples:   make([]float32, 2*128),
-		})
-		if err != nil {
-			t.Fatalf("EncodeAudio %d: %v", packetIndex, err)
-		}
-		if _, err := peer.WriteToUDP(packet, pluginHostAddr); err != nil {
-			t.Fatalf("write audio packet %d: %v", packetIndex, err)
-		}
+	// The continuous pump processes blocks on its own clock, so plugin-originated
+	// changes arrive even without input packets. Ignore unrelated parameters
+	// (timer ticks) and verify the stepped parameter's first two changes.
+	wants := []float64{0.5, 1.0}
+	got := make([]float64, 0, len(wants))
+	for len(got) < len(wants) {
 		msg := session.readMessage()
 		if msg.Type != netpluginhost.TypeEventParamChanged || msg.ReplyTo != "" || msg.ID == "" ||
 			!strings.HasPrefix(msg.ID, "evt-") {
-			t.Fatalf("event message %d = %#v", packetIndex, msg)
+			t.Fatalf("event message = %#v", msg)
 		}
 		event, ok := msg.Payload.(*netpluginhost.EventParamChanged)
-		if !ok || event == nil || event.ParameterID != "id:2" ||
-			math.Abs(event.Value-want) > 1e-6 || event.Index == nil || *event.Index != 1 {
-			t.Fatalf("event payload %d = %#v, want id:2 value %v index 1", packetIndex, msg.Payload, want)
+		if !ok || event == nil || event.ParameterID == "" {
+			t.Fatalf("event payload = %#v", msg.Payload)
+		}
+		if event.ParameterID != "id:2" {
+			continue
+		}
+		if event.Index == nil || *event.Index != 1 {
+			t.Fatalf("event index = %v, want 1", event.Index)
+		}
+		got = append(got, event.Value)
+	}
+	for i, want := range wants {
+		if math.Abs(got[i]-want) > 1e-6 {
+			t.Fatalf("event value %d = %v, want %v", i, got[i], want)
 		}
 	}
 	session.expectSuccess(netpluginhost.TypeStreamClose, &netpluginhost.StreamClose{StreamID: streamID})

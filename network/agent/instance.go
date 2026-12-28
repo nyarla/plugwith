@@ -540,8 +540,9 @@ func (s *Supervisor) handleStreamStart(ctx context.Context, req *proto.Message) 
 	s.stateMu.Unlock()
 	s.logInfof("stream started: session=%s stream=%d", req.SessionID, result.StreamID)
 	return &proto.StreamStartResult{
-		StreamID: result.StreamID,
-		State:    proto.StreamStarted,
+		StreamID:       result.StreamID,
+		State:          proto.StreamStarted,
+		StartSamplePos: result.StartSamplePos,
 	}, nil
 }
 
@@ -919,6 +920,11 @@ func (s *Supervisor) startPluginHostLocked(ctx context.Context, entry proto.Cata
 				s.forwardParamChangedEvent(proc, event)
 			}
 		},
+		StreamEventHandler: func(event *pluginhost.EventStreamState) {
+			if proc := sourceProc.Load(); proc != nil {
+				s.forwardStreamStateEvent(proc, event)
+			}
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -970,6 +976,57 @@ func (s *Supervisor) forwardParamChangedEvent(proc *pluginhost.Process, event *p
 	}
 	s.logDebugf("parameter change event forwarded: session=%s instance=%s parameter=%s value=%v",
 		sessionID, instanceID, event.ParameterID, event.Value)
+}
+
+// forwardStreamStateEvent relays a pluginHost-originated stream failure from
+// the continuous pump to the daemon with the agent-local session and stream
+// IDs. It runs on the Process event dispatcher goroutine, outside the audio
+// processing path. The instance remains active so the control plane can close
+// or destroy it normally.
+func (s *Supervisor) forwardStreamStateEvent(proc *pluginhost.Process, event *pluginhost.EventStreamState) {
+	if event == nil {
+		return
+	}
+	s.stateMu.Lock()
+	inst := s.instance
+	if inst == nil || inst.proc != proc || inst.stopping || s.closing {
+		s.stateMu.Unlock()
+		s.logDebugf("dropping stream state event without active instance: stream=%d state=%s",
+			event.StreamID, event.State)
+		return
+	}
+	if _, exists := inst.streams[event.StreamID]; !exists {
+		s.stateMu.Unlock()
+		s.logDebugf("dropping stream state event for unknown stream: instance=%s stream=%d state=%s",
+			inst.id, event.StreamID, event.State)
+		return
+	}
+	inst.streams[event.StreamID] = proto.StreamState(event.State)
+	instanceID := inst.id
+	sessionID := inst.sessionID
+	conn := s.conn
+	s.stateMu.Unlock()
+	if conn == nil || s.ctx.Err() != nil {
+		return
+	}
+	payload := &proto.EventStreamState{
+		StreamID: event.StreamID,
+		State:    proto.StreamState(event.State),
+	}
+	if event.Error != nil {
+		errCopy := *event.Error
+		payload.Error = &errCopy
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, s.opts.PluginHostRequestTimeout)
+	err := conn.SendEvent(ctx, proto.TypeEventStreamState, sessionID, payload)
+	cancel()
+	if err != nil {
+		s.logWarnf("failed to send stream state event: session=%s instance=%s stream=%d state=%s: %v",
+			sessionID, instanceID, event.StreamID, event.State, err)
+		return
+	}
+	s.logDebugf("stream state event forwarded: session=%s instance=%s stream=%d state=%s",
+		sessionID, instanceID, event.StreamID, event.State)
 }
 
 func pluginHostChannels(base config.AudioConfig, requested proto.AudioPorts) uint16 {

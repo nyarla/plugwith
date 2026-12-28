@@ -42,6 +42,8 @@ const (
 	StreamStateStarted = "started"
 	// StreamStateStopped is the state of a closed stream.
 	StreamStateStopped = "stopped"
+	// StreamStateFailed is the state of a stream stopped by a fatal error.
+	StreamStateFailed = "failed"
 
 	// MediaAudio and MediaMIDI identify local IPC stream media types.
 	MediaAudio = "audio"
@@ -69,6 +71,7 @@ const (
 	TypeParamGet          MessageType = "param.get"
 	TypeParamSet          MessageType = "param.set"
 	TypeEventParamChanged MessageType = "event.param_changed"
+	TypeEventStreamState  MessageType = "event.stream_state"
 	TypeError             MessageType = "error"
 )
 
@@ -85,6 +88,7 @@ var knownMessageTypes = map[MessageType]struct{}{
 	TypeParamGet:          {},
 	TypeParamSet:          {},
 	TypeEventParamChanged: {},
+	TypeEventStreamState:  {},
 	TypeError:             {},
 }
 
@@ -96,7 +100,7 @@ func (t MessageType) Valid() bool {
 
 // IsEvent reports whether t is a pluginHost-originated asynchronous event.
 func (t MessageType) IsEvent() bool {
-	return t == TypeReady || t == TypeEventParamChanged
+	return t == TypeReady || t == TypeEventParamChanged || t == TypeEventStreamState
 }
 
 // Message is one local pluginHost IPC envelope.
@@ -1142,6 +1146,46 @@ func (p *ParamValue) validate() *proto.Error {
 	return validateNormalizedValue(p.Value, "parameter value")
 }
 
+// EventStreamState is the local pluginHost-originated stream failure event.
+// PWN-303 uses it to notify the agent when the continuous pump stops on a
+// fatal plugin processing error.
+type EventStreamState struct {
+	StreamID uint64       `json:"streamId"`
+	State    string       `json:"state"`
+	Error    *proto.Error `json:"error,omitempty"`
+}
+
+func (e *EventStreamState) UnmarshalJSON(data []byte) error {
+	if perr := rejectNullFields(data, "streamId", "state", "error"); perr != nil {
+		return perr
+	}
+	type alias EventStreamState
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*e = EventStreamState(decoded)
+	return nil
+}
+
+func (e *EventStreamState) validate() *proto.Error {
+	if e == nil {
+		return invalid("event.stream_state payload is required")
+	}
+	if e.StreamID == 0 {
+		return invalid("event.stream_state.streamId must be non-zero")
+	}
+	if e.State != StreamStateFailed && e.State != StreamStateStopped {
+		return invalid("event.stream_state.state must be failed or stopped")
+	}
+	if e.Error != nil {
+		if err := validateError(e.Error); err != nil {
+			return invalid("event.stream_state.error: %s", err.Message)
+		}
+	}
+	return nil
+}
+
 // EventParamChanged is the local pluginHost-originated parameter change event.
 type EventParamChanged struct {
 	ParameterID string  `json:"parameterId"`
@@ -1475,6 +1519,8 @@ func decodePayload(typ MessageType, raw json.RawMessage) (any, *proto.Error) {
 		dst = &ParamSet{}
 	case TypeEventParamChanged:
 		dst = &EventParamChanged{}
+	case TypeEventStreamState:
+		dst = &EventStreamState{}
 	default:
 		return nil, invalid("message type %q does not accept a payload", typ)
 	}
@@ -1758,6 +1804,15 @@ func validatePayload(typ MessageType, payload any) *proto.Error {
 			return p.validate()
 		default:
 			return invalid("event.param_changed payload has unexpected type %T", payload)
+		}
+	case TypeEventStreamState:
+		switch p := payload.(type) {
+		case *EventStreamState:
+			return p.validate()
+		case EventStreamState:
+			return p.validate()
+		default:
+			return invalid("event.stream_state payload has unexpected type %T", payload)
 		}
 	default:
 		return invalid("message type %q does not accept a payload", typ)

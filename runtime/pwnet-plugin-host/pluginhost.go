@@ -14,6 +14,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/audio"
@@ -40,6 +42,13 @@ type Options struct {
 	PID int
 	// Logger receives leveled pluginHost diagnostics. Nil discards all output.
 	Logger *logging.Logger
+
+	// streamClock, streamReorderDelay and streamSendHook are test hooks for
+	// the continuous processing pump. Zero values use the real monotonic
+	// clock, DefaultStreamReorderDelay and UDP writes.
+	streamClock        streamClock
+	streamReorderDelay time.Duration
+	streamSendHook     func([]byte, *net.UDPAddr) error
 }
 
 type runtimeState struct {
@@ -48,6 +57,7 @@ type runtimeState struct {
 	writer        *pluginhost.FrameWriter
 	idPrefix      string
 	nextID        uint64
+	eventIDMu     sync.Mutex
 	eventIDPrefix string
 	nextEventID   uint64
 	pid           int
@@ -59,6 +69,11 @@ type runtimeState struct {
 	instance *PluginInstance
 	stream   *pluginHostStream
 
+	frameClock         *instanceFrameClock
+	streamClock        streamClock
+	streamReorderDelay time.Duration
+	streamSendHook     func([]byte, *net.UDPAddr) error
+
 	paramStop chan struct{}
 	paramDone chan struct{}
 }
@@ -69,6 +84,8 @@ func (r *runtimeState) newID() string {
 }
 
 func (r *runtimeState) newEventID() string {
+	r.eventIDMu.Lock()
+	defer r.eventIDMu.Unlock()
 	r.nextEventID++
 	return r.eventIDPrefix + strconv.FormatUint(r.nextEventID, 10)
 }
@@ -156,6 +173,7 @@ func (r *runtimeState) createInstance(payloads ...*pluginhost.InstanceCreate) (*
 		return nil, pluginError(proto.ErrorCodePluginLoadFailed, "load plugin: %v", err)
 	}
 	r.instance = instance
+	r.frameClock = newInstanceFrameClock()
 	r.startParamChangeDispatcher(instance)
 	info := instance.Info()
 	if info != nil && r.endpoint != nil {
@@ -313,14 +331,18 @@ func Run(cfg config.PluginHostConfig, in io.Reader, out io.Writer, opts Options)
 		return err
 	}
 	state := &runtimeState{
-		cfg:           cfg,
-		logger:        opts.Logger,
-		writer:        writer,
-		idPrefix:      idPrefix,
-		eventIDPrefix: eventIDPrefix,
-		pid:           pid,
-		codec:         codec,
-		audioCfg:      audioCfg,
+		cfg:                cfg,
+		logger:             opts.Logger,
+		writer:             writer,
+		idPrefix:           idPrefix,
+		eventIDPrefix:      eventIDPrefix,
+		pid:                pid,
+		codec:              codec,
+		audioCfg:           audioCfg,
+		frameClock:         newInstanceFrameClock(),
+		streamClock:        opts.streamClock,
+		streamReorderDelay: opts.streamReorderDelay,
+		streamSendHook:     opts.streamSendHook,
 	}
 	defer state.closeResources()
 	if err := state.bindSocket(); err != nil {

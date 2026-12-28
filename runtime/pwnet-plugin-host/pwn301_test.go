@@ -83,7 +83,7 @@ func TestPWN301PluginHostDirectionalStreamLifecycleAndProcessing(t *testing.T) {
 				}
 				packet, err := codec.EncodeAudio(audio.AudioPacket{
 					StreamID:  streamID,
-					Sequence:  5,
+					Sequence:  0,
 					SamplePos: 0,
 					Frames:    tc.frames,
 					Samples:   samples,
@@ -109,7 +109,7 @@ func TestPWN301PluginHostDirectionalStreamLifecycleAndProcessing(t *testing.T) {
 				if err != nil {
 					t.Fatalf("DecodeAudio output: %v", err)
 				}
-				if response.Sequence != 5 || response.SamplePos != 0 || response.Frames != tc.frames ||
+				if response.Sequence != 0 || response.SamplePos != 0 || response.Frames != tc.frames ||
 					len(response.Samples) != tc.out*int(tc.frames) {
 					t.Fatalf("response = %+v, want out=%d frames=%d samples=%d",
 						response, tc.out, tc.frames, tc.out*int(tc.frames))

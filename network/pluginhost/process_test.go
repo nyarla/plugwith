@@ -986,3 +986,64 @@ func TestProcessPWN003ConfigDefaultsAndFormatMismatch(t *testing.T) {
 		}
 	})
 }
+
+func TestProcessDeliversStreamStateEvents(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "stream-events-pluginhost.sh")
+	content := `#!/bin/sh
+printf '{"v":1,"type":"ready","id":"r1","payload":{"pid":%s,"udpEndpoint":{"host":"127.0.0.1","port":20001}}}\n' "$$"
+printf '{"v":1,"type":"event.stream_state","id":"evt-stream-1","payload":{"streamId":9,"state":"failed","error":{"code":"plugin_load_failed","message":"process failed"}}}\n'
+IFS= read -r line
+printf '{"v":1,"type":"ping","id":"p1","replyTo":"req-1","ok":true,"result":{"pid":%s}}\n' "$$"
+while IFS= read -r _; do :; done
+`
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	for _, viaCallback := range []bool{false, true} {
+		t.Run(map[bool]string{false: "events channel", true: "callback"}[viaCallback], func(t *testing.T) {
+			events := make(chan *EventStreamState, 1)
+			opts := ProcessOptions{
+				Executable: script,
+				Config:     processTestConfig(t),
+			}
+			if viaCallback {
+				opts.StreamEventHandler = func(event *EventStreamState) {
+					events <- event
+				}
+			}
+			p, err := StartProcess(context.Background(), opts)
+			if err != nil {
+				t.Fatalf("StartProcess: %v", err)
+			}
+			defer p.Close()
+			if !viaCallback {
+				go func() {
+					select {
+					case event := <-p.StreamEvents():
+						if event != nil {
+							events <- event
+						}
+					case <-time.After(2 * time.Second):
+					}
+				}()
+			}
+			select {
+			case event := <-events:
+				if event.StreamID != 9 || event.State != StreamStateFailed ||
+					event.Error == nil || event.Error.Code != proto.ErrorCodePluginLoadFailed ||
+					event.Error.Message != "process failed" {
+					t.Fatalf("event = %#v", event)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for stream state event")
+			}
+			ping, err := p.Ping(context.Background())
+			if err != nil || ping.PID <= 0 {
+				t.Fatalf("Ping after event = %+v, %v", ping, err)
+			}
+			if err := p.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		})
+	}
+}

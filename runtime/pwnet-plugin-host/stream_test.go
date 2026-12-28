@@ -194,7 +194,10 @@ func newTestUDPPeer(t *testing.T) *net.UDPConn {
 func TestPluginHostUDPStreamProcessesGainAndClosesSocket(t *testing.T) {
 	requireNativeFixture(t)
 	cfg := pluginTestConfig(t, gainModule)
-	session, ready := startPluginHostTestSession(t, cfg)
+	session, ready := startPluginHostTestSessionWithOptions(t, cfg, Options{
+		PID:                4242,
+		streamReorderDelay: 100 * time.Millisecond,
+	})
 
 	openWithoutInstance := session.expectError(pluginhost.TypeStreamOpen,
 		&pluginhost.StreamOpen{StreamID: 1}, proto.ErrorCodeUnknownInstance)
@@ -227,12 +230,6 @@ func TestPluginHostUDPStreamProcessesGainAndClosesSocket(t *testing.T) {
 	}
 	if opened.UDPEndpoint.Port != ready.UDPEndpoint.Port {
 		t.Fatalf("stream.open endpoint = %+v, want port %d", opened.UDPEndpoint, ready.UDPEndpoint.Port)
-	}
-
-	startMsg := session.expectSuccess(pluginhost.TypeStreamStart, &pluginhost.StreamStart{StreamID: streamID})
-	if started, ok := startMsg.Result.(*pluginhost.StreamStartResult); !ok || started == nil ||
-		started.StreamID != streamID || started.State != pluginhost.StreamStateStarted {
-		t.Fatalf("stream.start result = %#v", startMsg.Result)
 	}
 
 	peer := newTestUDPPeer(t)
@@ -284,10 +281,8 @@ func TestPluginHostUDPStreamProcessesGainAndClosesSocket(t *testing.T) {
 		}
 	}
 
-	if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatalf("SetDeadline: %v", err)
-	}
-	readBuf := make([]byte, audio.MaxPacketSize+64)
+	// Queue every input block before starting the continuous pump so the
+	// receive loop drains them before the first processing tick.
 	for block := 0; block < fixture.Blocks; block++ {
 		input, err := fixture.InputBlock(block)
 		if err != nil {
@@ -310,6 +305,21 @@ func TestPluginHostUDPStreamProcessesGainAndClosesSocket(t *testing.T) {
 		}
 		if _, err := peer.WriteToUDP(encoded, pluginHostAddr); err != nil {
 			t.Fatalf("write audio block %d: %v", block, err)
+		}
+	}
+	startMsg := session.expectSuccess(pluginhost.TypeStreamStart, &pluginhost.StreamStart{StreamID: streamID})
+	if started, ok := startMsg.Result.(*pluginhost.StreamStartResult); !ok || started == nil ||
+		started.StreamID != streamID || started.State != pluginhost.StreamStateStarted {
+		t.Fatalf("stream.start result = %#v", startMsg.Result)
+	}
+	if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("SetDeadline: %v", err)
+	}
+	readBuf := make([]byte, audio.MaxPacketSize+64)
+	for block := 0; block < fixture.Blocks; block++ {
+		flags := audio.Flags(0)
+		if block == 1 {
+			flags = audio.FlagDiscontinuity
 		}
 		n, from, err := peer.ReadFromUDP(readBuf)
 		if err != nil {
@@ -356,7 +366,16 @@ func TestPluginHostUDPStreamProcessesGainAndClosesSocket(t *testing.T) {
 		reopened.State != pluginhost.StreamStateCreated || reopened.UDPEndpoint == nil {
 		t.Fatalf("reopened stream.open result = %#v", reopenedMsg.Result)
 	}
-	session.expectSuccess(pluginhost.TypeStreamStart, &pluginhost.StreamStart{StreamID: secondStreamID})
+	secondStartMsg := session.expectSuccess(pluginhost.TypeStreamStart, &pluginhost.StreamStart{StreamID: secondStreamID})
+	secondStarted, ok := secondStartMsg.Result.(*pluginhost.StreamStartResult)
+	if !ok || secondStarted == nil {
+		t.Fatalf("reopened stream.start result = %#v", secondStartMsg.Result)
+	}
+	if secondStarted.StartSamplePos < uint64(fixture.Blocks*fixture.FramesPerPacket) ||
+		secondStarted.StartSamplePos%uint64(fixture.FramesPerPacket) != 0 {
+		t.Fatalf("reopened startSamplePos = %d, want advanced multiple of %d",
+			secondStarted.StartSamplePos, fixture.FramesPerPacket)
+	}
 	if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatalf("SetDeadline reopen: %v", err)
 	}
@@ -366,19 +385,23 @@ func TestPluginHostUDPStreamProcessesGainAndClosesSocket(t *testing.T) {
 	}
 	encoded, err := codec.EncodeAudio(audio.AudioPacket{
 		StreamID:  secondStreamID,
-		Sequence:  7,
-		SamplePos: 7 * uint64(fixture.FramesPerPacket),
+		Sequence:  0,
+		SamplePos: secondStarted.StartSamplePos,
 		Frames:    audio.FramesPerPacket,
 		Samples:   input,
 	})
 	if err != nil {
 		t.Fatalf("EncodeAudio reopen: %v", err)
 	}
+	secondPeer := newTestUDPPeer(t)
 	secondAddr := pluginHostUDPAddr(t, reopened.UDPEndpoint)
-	if _, err := peer.WriteToUDP(encoded, secondAddr); err != nil {
+	if _, err := secondPeer.WriteToUDP(encoded, secondAddr); err != nil {
 		t.Fatalf("write reopened audio: %v", err)
 	}
-	n, _, err := peer.ReadFromUDP(readBuf)
+	if err := secondPeer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("SetDeadline reopened peer: %v", err)
+	}
+	n, _, err := secondPeer.ReadFromUDP(readBuf)
 	if err != nil {
 		t.Fatalf("read reopened audio: %v", err)
 	}
@@ -386,8 +409,9 @@ func TestPluginHostUDPStreamProcessesGainAndClosesSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode reopened audio: %v", err)
 	}
-	if response.Sequence != 7 {
-		t.Fatalf("reopened response sequence = %d, want 7", response.Sequence)
+	if response.Sequence != 0 || response.SamplePos != secondStarted.StartSamplePos {
+		t.Fatalf("reopened response = %+v, want sequence 0 samplePos %d",
+			response, secondStarted.StartSamplePos)
 	}
 	want, err := golden.Block(0)
 	if err != nil {

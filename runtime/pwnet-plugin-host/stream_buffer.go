@@ -39,6 +39,8 @@ type StreamStats struct {
 	Processed     uint64
 	OutputPackets uint64
 	SendErrors    uint64
+	ProcessErrors uint64
+	EncodeErrors  uint64
 	Discontinuity uint64
 	Silence       uint64
 }
@@ -104,6 +106,15 @@ type streamReceiveBuffer struct {
 	stats StreamStats
 }
 
+// newStreamReceiveBufferWithOrigin creates a receive buffer anchored at the
+// stream's startSamplePos and sequence 0. The continuous pump synthesizes a
+// missing block at each clock tick instead of waiting for a gap deadline.
+func newStreamReceiveBufferWithOrigin(capacity, frames, sampleCount int, reorderDelay time.Duration, expectedSource *net.UDPAddr, sourceConfigured bool, startSamplePos uint64) *streamReceiveBuffer {
+	b := newStreamReceiveBuffer(capacity, frames, sampleCount, reorderDelay, expectedSource, sourceConfigured)
+	b.setOrigin(startSamplePos)
+	return b
+}
+
 func newStreamReceiveBuffer(capacity, frames, sampleCount int, reorderDelay time.Duration, expectedSource *net.UDPAddr, sourceConfigured bool) *streamReceiveBuffer {
 	if capacity <= 0 {
 		capacity = DefaultStreamReceiveQueueCapacity
@@ -135,6 +146,30 @@ func newStreamReceiveBuffer(capacity, frames, sampleCount int, reorderDelay time
 		b.slots[i].samples = make([]float32, sampleCount)
 	}
 	return b
+}
+
+// setOrigin anchors the receive buffer at startSamplePos with sequence 0.
+// It is called before the receive goroutines start.
+func (b *streamReceiveBuffer) setOrigin(startSamplePos uint64) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.baseSet = true
+	b.baseSamplePos = startSamplePos
+	b.baseSeq = 0
+	b.expectedSamplePos = startSamplePos
+	b.expectedSeq = 0
+	b.anchorConfirmed = true
+	b.anchorDeadline = time.Time{}
+	b.gapDeadline = time.Time{}
+	b.highestSamplePos = startSamplePos
+	b.hasHighest = false
+	for i := range b.slots {
+		b.slots[i].used = false
+		b.slots[i].processing = false
+	}
 }
 
 func cloneUDPAddr(addr *net.UDPAddr) *net.UDPAddr {
@@ -473,6 +508,69 @@ func (b *streamReceiveBuffer) next(now time.Time) (streamDequeue, time.Time, boo
 	}, time.Time{}, false
 }
 
+// nextOrMissing returns the expected block without waiting for a reorder
+// deadline. When no packet is buffered for the expected position it
+// synthesizes a silent block with discontinuity/silence flags so the
+// continuous pump keeps its monotonic sample position. This is used only by
+// the continuous pump; next keeps the PWN-302 deadline-driven semantics used
+// by buffer unit tests.
+func (b *streamReceiveBuffer) nextOrMissing() streamDequeue {
+	if b == nil {
+		return streamDequeue{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.baseSet {
+		return streamDequeue{}
+	}
+	expected := b.expectedSamplePos
+	for i := range b.slots {
+		slot := &b.slots[i]
+		if !slot.used || slot.processing || slot.samplePos != expected {
+			continue
+		}
+		slot.processing = true
+		b.startedProcessing = true
+		b.lastProcessedValid = true
+		b.lastProcessedSamplePos = slot.samplePos
+		b.lastProcessedSeq = slot.sequence
+		if slot.flags&audio.FlagDiscontinuity != 0 {
+			b.stats.Discontinuity++
+		}
+		if slot.flags&audio.FlagSilence != 0 {
+			b.stats.Silence++
+		}
+		b.expectedSamplePos = expected + b.frames
+		b.expectedSeq++
+		b.gapDeadline = time.Time{}
+		return streamDequeue{
+			kind:      streamDequeuePacket,
+			slot:      i,
+			samplePos: slot.samplePos,
+			sequence:  slot.sequence,
+			flags:     slot.flags,
+		}
+	}
+
+	b.startedProcessing = true
+	b.lastProcessedValid = true
+	b.lastProcessedSamplePos = expected
+	b.lastProcessedSeq = b.expectedSeq
+	b.stats.Lost++
+	b.stats.Discontinuity++
+	b.stats.Silence++
+	sequence := b.expectedSeq
+	b.expectedSamplePos = expected + b.frames
+	b.expectedSeq++
+	return streamDequeue{
+		kind:      streamDequeueMissing,
+		slot:      -1,
+		samplePos: expected,
+		sequence:  sequence,
+		flags:     audio.FlagSilence | audio.FlagDiscontinuity,
+	}
+}
+
 // consumeSlot copies a dequeued packet's samples into dst and releases the
 // slot back to the queue.
 func (b *streamReceiveBuffer) consumeSlot(index int, dst []float32) {
@@ -508,6 +606,17 @@ func (b *streamReceiveBuffer) recordProcessError() {
 	}
 	b.mu.Lock()
 	b.stats.Dropped++
+	b.stats.ProcessErrors++
+	b.mu.Unlock()
+}
+
+func (b *streamReceiveBuffer) recordEncodeError() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.stats.Dropped++
+	b.stats.EncodeErrors++
 	b.mu.Unlock()
 }
 
@@ -544,5 +653,7 @@ func (b *streamReceiveBuffer) destination() *net.UDPAddr {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return cloneUDPAddr(b.expectedSource)
+	// expectedSource is immutable after it is configured or learned, so the
+	// processing path can reuse the pointer without allocating a clone.
+	return b.expectedSource
 }
