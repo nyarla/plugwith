@@ -40,6 +40,15 @@
 #ifndef PWCLAP_MULTI_PORT
 #define PWCLAP_MULTI_PORT 0
 #endif
+#ifndef PWCLAP_AUDIO_IN_CHANNELS
+#define PWCLAP_AUDIO_IN_CHANNELS 2
+#endif
+#ifndef PWCLAP_AUDIO_OUT_CHANNELS
+#define PWCLAP_AUDIO_OUT_CHANNELS 2
+#endif
+#ifndef PWCLAP_PARAM_STEP
+#define PWCLAP_PARAM_STEP 0
+#endif
 #ifndef PWCLAP_NO_AUDIO
 #define PWCLAP_NO_AUDIO 0
 #endif
@@ -675,11 +684,13 @@ static const clap_plugin_params_t gain_params_ext = {
 #if !PWCLAP_NO_AUDIO
 static uint32_t gain_audio_ports_count(const clap_plugin_t *plugin, bool is_input) {
 	(void)plugin;
-	(void)is_input;
 #if PWCLAP_MULTI_PORT
+	(void)is_input;
 	return 2;
 #else
-	return 1;
+	const uint32_t channels = is_input ? PWCLAP_AUDIO_IN_CHANNELS
+	                                   : PWCLAP_AUDIO_OUT_CHANNELS;
+	return channels > 0 ? 1 : 0;
 #endif
 }
 
@@ -693,16 +704,29 @@ static bool gain_audio_ports_get(const clap_plugin_t *plugin, uint32_t index,
 	if (index > 1) {
 		return false;
 	}
-#else
-	if (index != 0) {
-		return false;
-	}
-#endif
 	memset(info, 0, sizeof(*info));
 	info->id = (clap_id)((is_input ? 1u : 100u) + index);
 	info->channel_count = index == 0 ? 2 : 1;
 	info->port_type = index == 0 ? CLAP_PORT_STEREO : CLAP_PORT_MONO;
 	info->flags = index == 0 ? CLAP_AUDIO_PORT_IS_MAIN : 0;
+	const char *name = index == 0
+		? (is_input ? "Input" : "Output")
+		: (is_input ? "Mono In" : "Mono Out");
+#else
+	const uint32_t channels = is_input ? PWCLAP_AUDIO_IN_CHANNELS
+	                                   : PWCLAP_AUDIO_OUT_CHANNELS;
+	if (index != 0 || channels == 0) {
+		return false;
+	}
+	memset(info, 0, sizeof(*info));
+	info->id = (clap_id)(is_input ? 1u : 100u);
+	info->channel_count = channels;
+	info->port_type = channels == 2 ? CLAP_PORT_STEREO : CLAP_PORT_MONO;
+	info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+	const char *name = channels == 1
+		? (is_input ? "Mono In" : "Mono Out")
+		: (is_input ? "Input" : "Output");
+#endif
 #if !PWCLAP_NO_64
 #if PWCLAP_PARTIAL_64
 	if (!is_input) {
@@ -713,9 +737,6 @@ static bool gain_audio_ports_get(const clap_plugin_t *plugin, uint32_t index,
 #endif
 #endif
 	info->in_place_pair = CLAP_INVALID_ID;
-	const char *name = index == 0
-		? (is_input ? "Input" : "Output")
-		: (is_input ? "Mono In" : "Mono Out");
 	strncpy(info->name, name, sizeof(info->name) - 1);
 	return true;
 }
@@ -1196,6 +1217,9 @@ static clap_process_status gain_process(const clap_plugin_t *plugin,
 	const uint32_t frames = process->frames_count;
 	const uint32_t in_count = process->audio_inputs_count;
 	const uint32_t out_count = process->audio_outputs_count;
+	/* A plugin with no audio input acts as a deterministic generator: every
+	 * output channel carries the constant 0.25 scaled by the gain parameter. */
+	const bool generator = PWCLAP_AUDIO_IN_CHANNELS == 0;
 	for (uint32_t port = 0; port < out_count; port++) {
 		const clap_audio_buffer_t *out = &process->audio_outputs[port];
 		const clap_audio_buffer_t *in = port < in_count ? &process->audio_inputs[port] : NULL;
@@ -1206,7 +1230,9 @@ static clap_process_status gain_process(const clap_plugin_t *plugin,
 				                   channel < in->channel_count
 					? in->data32[channel] : NULL;
 				for (uint32_t i = 0; i < frames; i++) {
-					dst[i] = (src != NULL ? src[i] : 0.0f) * linear;
+					const float sample = src != NULL
+						? src[i] : (generator ? 0.25f : 0.0f);
+					dst[i] = sample * linear;
 				}
 			}
 			if (out->data64 != NULL && out->data64[channel] != NULL) {
@@ -1215,7 +1241,9 @@ static clap_process_status gain_process(const clap_plugin_t *plugin,
 				                   channel < in->channel_count
 					? in->data64[channel] : NULL;
 				for (uint32_t i = 0; i < frames; i++) {
-					dst[i] = (src != NULL ? src[i] : 0.0) * (double)linear;
+					const double sample = src != NULL
+						? src[i] : (generator ? 0.25 : 0.0);
+					dst[i] = sample * (double)linear;
 				}
 			}
 		}
@@ -1224,6 +1252,12 @@ static clap_process_status gain_process(const clap_plugin_t *plugin,
 	gain_push_param(process->out_events, 0, 1, p->params[0]);
 	gain_push_param(process->out_events, frames > 0 ? frames - 1 : 0, 5,
 	                (double)p->timer_ticks);
+#if PWCLAP_PARAM_STEP
+	/* Parameter 2 (Mode) steps through 0 -> 1 -> 2 -> 0 on every process
+	 * block and is reported as an output parameter change. */
+	p->params[1] = p->params[1] >= 1.5 ? 0.0 : p->params[1] + 1.0;
+	gain_push_param(process->out_events, frames > 0 ? frames / 2 : 0, 2, p->params[1]);
+#endif
 	return (clap_process_status)(PWCLAP_RETURN_STATUS);
 }
 

@@ -14,6 +14,22 @@
 
 #include "vst.h"
 
+#ifndef PW_VST2_FIXTURE_INPUTS
+#define PW_VST2_FIXTURE_INPUTS 2
+#endif
+#ifndef PW_VST2_FIXTURE_OUTPUTS
+#define PW_VST2_FIXTURE_OUTPUTS 2
+#endif
+#ifndef PW_VST2_FIXTURE_PARAM_STEP
+#define PW_VST2_FIXTURE_PARAM_STEP 0
+#endif
+#ifndef PW_VST2_FIXTURE_MIDI_ECHO
+#define PW_VST2_FIXTURE_MIDI_ECHO 0
+#endif
+
+#define PW_VST2_FIXTURE_MAX_EVENTS 16
+#define PW_VST2_FIXTURE_MAX_SYSEX 512
+
 /* Test-only overrides are ignored unless PW_TEST_OVERRIDE=1. */
 static const char *testOverride(const char *name) {
 	const char *enabled = getenv("PW_TEST_OVERRIDE");
@@ -69,6 +85,7 @@ enum {
 	audioMasterGetBufferSize = 17,
 	audioMasterGetCurrentProcessLevel = 23,
 	audioMasterCanDo = 37,
+	audioMasterProcessEvents = 8,
 };
 
 /* Private opcodes used only by the tests. */
@@ -170,8 +187,14 @@ typedef struct {
 	int32_t flags;
 	uint8_t data[3];
 	int32_t sysexLength;
-	uint8_t sysex[16];
+	uint8_t sysex[PW_VST2_FIXTURE_MAX_SYSEX];
 } TestEventRecord;
+
+typedef struct {
+	int32_t numEvents;
+	void *reserved;
+	void *events[PW_VST2_FIXTURE_MAX_EVENTS];
+} TestEventsContainer;
 
 typedef struct {
 	HostCallback host;
@@ -203,7 +226,8 @@ typedef struct {
 	char programNames[2][24];
 
 	int32_t eventCount;
-	TestEventRecord events[8];
+	int32_t echoPending;
+	TestEventRecord events[PW_VST2_FIXTURE_MAX_EVENTS];
 
 	uint8_t chunk[64];
 	int32_t chunkLength;
@@ -236,10 +260,11 @@ static int64_t callHost(CPlugin *plugin, TestState *state, int32_t opcode,
 static void recordEvents(TestState *state, Events *events) {
 	int32_t i;
 	state->eventCount = 0;
+	state->echoPending = 0;
 	if (events == NULL) {
 		return;
 	}
-	for (i = 0; i < events->numEvents && i < 8; i++) {
+	for (i = 0; i < events->numEvents && i < PW_VST2_FIXTURE_MAX_EVENTS; i++) {
 		int32_t type = *(int32_t *)events->events[i];
 		TestEventRecord *record = &state->events[state->eventCount++];
 		memset(record, 0, sizeof(*record));
@@ -271,6 +296,7 @@ static void recordEvents(TestState *state, Events *events) {
 			}
 		}
 	}
+	state->echoPending = state->eventCount > 0;
 }
 
 static int64_t dispatch(CPlugin *plugin, int32_t opcode, int32_t index,
@@ -553,6 +579,70 @@ static int64_t dispatch(CPlugin *plugin, int32_t opcode, int32_t index,
 	return 0;
 }
 
+#if PW_VST2_FIXTURE_MIDI_ECHO
+static void echoRecordedEvents(CPlugin *plugin, TestState *state) {
+	TestMidiEvent midiEvents[PW_VST2_FIXTURE_MAX_EVENTS];
+	TestSysExEvent sysexEvents[PW_VST2_FIXTURE_MAX_EVENTS];
+	TestEventsContainer container;
+	int32_t i;
+	if (state == NULL || !state->echoPending) {
+		return;
+	}
+	state->echoPending = 0;
+	if (state->eventCount <= 0) {
+		return;
+	}
+	memset(&container, 0, sizeof(container));
+	for (i = 0; i < state->eventCount && i < PW_VST2_FIXTURE_MAX_EVENTS; i++) {
+		TestEventRecord *record = &state->events[i];
+		if (record->type == 1) {
+			TestMidiEvent *event = &midiEvents[i];
+			memset(event, 0, sizeof(*event));
+			event->type = 1;
+			event->byteSize = (int32_t)sizeof(*event);
+			event->deltaFrames = record->deltaFrames;
+			event->flags = record->flags;
+			event->data[0] = record->data[0];
+			event->data[1] = record->data[1];
+			event->data[2] = record->data[2];
+			container.events[container.numEvents++] = event;
+		} else if (record->type == 6) {
+			TestSysExEvent *event = &sysexEvents[i];
+			int32_t n = record->sysexLength;
+			if (n <= 0) {
+				continue;
+			}
+			if (n > PW_VST2_FIXTURE_MAX_SYSEX) {
+				n = PW_VST2_FIXTURE_MAX_SYSEX;
+			}
+			memset(event, 0, sizeof(*event));
+			event->type = 6;
+			event->byteSize = (int32_t)sizeof(*event);
+			event->deltaFrames = record->deltaFrames;
+			event->flags = record->flags;
+			event->sysex.length = n;
+			event->sysex.data = (char *)record->sysex;
+			container.events[container.numEvents++] = event;
+		}
+	}
+	if (container.numEvents > 0) {
+		callHost(plugin, state, audioMasterProcessEvents, 0, 0, &container, 0);
+	}
+}
+#endif
+
+#if PW_VST2_FIXTURE_PARAM_STEP
+static void stepParameter(CPlugin *plugin, TestState *state) {
+	if (state == NULL) {
+		return;
+	}
+	/* Toggle Mode (index 1) between 0 and 1 and report it as an automation
+	 * change without touching the audio gain. */
+	state->params[1] = state->params[1] >= 0.5f ? 0.0f : 1.0f;
+	callHost(plugin, state, audioMasterAutomate, 1, 0, NULL, state->params[1]);
+}
+#endif
+
 static void processFloat(CPlugin *plugin, float **inputs, float **outputs,
                          int32_t sampleFrames) {
 	TestState *state = (TestState *)plugin->object;
@@ -564,10 +654,23 @@ static void processFloat(CPlugin *plugin, float **inputs, float **outputs,
 			continue;
 		}
 		for (frame = 0; frame < sampleFrames; frame++) {
-			float value = inputs[channel] != NULL ? inputs[channel][frame] : 0.0f;
+			float value = 0.0f;
+			if (channel < plugin->numInputs && inputs != NULL &&
+			    inputs[channel] != NULL) {
+				value = inputs[channel][frame];
+			} else if (PW_VST2_FIXTURE_INPUTS == 0) {
+				/* No audio input: generate a deterministic constant scaled by Gain. */
+				value = 0.25f;
+			}
 			outputs[channel][frame] = value * gain;
 		}
 	}
+#if PW_VST2_FIXTURE_PARAM_STEP
+	stepParameter(plugin, state);
+#endif
+#if PW_VST2_FIXTURE_MIDI_ECHO
+	echoRecordedEvents(plugin, state);
+#endif
 }
 
 static void processDouble(CPlugin *plugin, double **inputs, double **outputs,
@@ -581,10 +684,22 @@ static void processDouble(CPlugin *plugin, double **inputs, double **outputs,
 			continue;
 		}
 		for (frame = 0; frame < sampleFrames; frame++) {
-			double value = inputs[channel] != NULL ? inputs[channel][frame] : 0.0;
+			double value = 0.0;
+			if (channel < plugin->numInputs && inputs != NULL &&
+			    inputs[channel] != NULL) {
+				value = inputs[channel][frame];
+			} else if (PW_VST2_FIXTURE_INPUTS == 0) {
+				value = 0.25;
+			}
 			outputs[channel][frame] = value * gain;
 		}
 	}
+#if PW_VST2_FIXTURE_PARAM_STEP
+	stepParameter(plugin, state);
+#endif
+#if PW_VST2_FIXTURE_MIDI_ECHO
+	echoRecordedEvents(plugin, state);
+#endif
 }
 
 static void setParameter(CPlugin *plugin, int32_t index, float value) {
@@ -632,8 +747,8 @@ CPlugin *VSTPluginMain(HostCallback host) {
 	const char *badMagic = testOverride("PW_TEST_BAD_MAGIC");
 	if (badMagic != NULL && strcmp(badMagic, "1") == 0)
 		plugin->magic = 0x12345678;
-	plugin->numInputs = 2;
-	plugin->numOutputs = 2;
+	plugin->numInputs = PW_VST2_FIXTURE_INPUTS;
+	plugin->numOutputs = PW_VST2_FIXTURE_OUTPUTS;
 	plugin->flags = (1 << 4) | (1 << 5) | (1 << 12); /* float, chunks, double */
 	if (testOverride("PW_TEST_NO_CHUNKS") != NULL) {
 		plugin->flags &= ~(1 << 5);

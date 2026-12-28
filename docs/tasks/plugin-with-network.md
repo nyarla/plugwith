@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104 完了、PWN-105 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105 完了、PWN-201 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -226,15 +226,16 @@
 
 - **優先度**: Medium
 - **依存**: なし
+- **状態**: 完了
 - **作業**:
-  - [ ] 既存の `lib/clap/testdata/gain.c`、`lib/vst3/testdata/gain.cpp`、`lib/vst2/testdata/plugin.c`（および `format/*/testdata`）の能力を確認し、任意プラグイン検証に足りないフィクスチャを追加する。
-  - [ ] 非対称チャネル（例: 1 in / 2 out、2 in / 1 out、0 in / 2 out）を決定的に処理する小規模フィクスチャを、VST2 / VST3 / CLAP で用意する。必要なら既存フィクスチャにモードを追加する。
-  - [ ] パラメータの ID / index / 正規化値 / 表示値 / 読み取り専用 / ステップ数が分かるフィクスチャと、処理中に output parameter change を発生させるフィクスチャまたはモードを用意する。
-  - [ ] MIDI 入力イベントを既知の規則で出力へ反映するフィクスチャ（例: MIDI パススルー、ノート番号/CC の変換、SysEx のパススルー）を VST2 / VST3 / CLAP で用意する。音声入出力を持たない MIDI 専用モードまたは MIDI と音声を併用できるモードを含める。
-  - [ ] 既存の `network/fixture` の `ramp-pair-v1` ゴールデンを壊さない。新規フィクスチャはテストからのみビルドし、`-short` の扱いを既存に合わせる。
+  - [x] 既存の `lib/clap/testdata/gain.c`、`lib/vst3/testdata/gain.cpp`、`lib/vst2/testdata/plugin.c`（および `format/*/testdata`）の能力を確認し、任意プラグイン検証に足りないフィクスチャを追加する。
+  - [x] 非対称チャネル（例: 1 in / 2 out、2 in / 1 out、0 in / 2 out）を決定的に処理する小規模フィクスチャを、VST2 / VST3 / CLAP で用意する。必要なら既存フィクスチャにモードを追加する。
+  - [x] パラメータの ID / index / 正規化値 / 表示値 / 読み取り専用 / ステップ数が分かるフィクスチャと、処理中に output parameter change を発生させるフィクスチャまたはモードを用意する。
+  - [x] MIDI 入力イベントを既知の規則で出力へ反映するフィクスチャ（例: MIDI パススルー、ノート番号/CC の変換、SysEx のパススルー）を VST2 / VST3 / CLAP で用意する。音声入出力を持たない MIDI 専用モードまたは MIDI と音声を併用できるモードを含める。
+  - [x] 既存の `network/fixture` の `ramp-pair-v1` ゴールデンを壊さない。新規フィクスチャはテストからのみビルドし、`-short` の扱いを既存に合わせる。
 - **完了条件 / テスト**:
-  - [ ] テストビルドが VST2 / VST3 / CLAP の各検証シナリオで再利用できる。
-  - [ ] 追加フィクスチャが既存の `-short` テストを遅くしない。
+  - [x] テストビルドが VST2 / VST3 / CLAP の各検証シナリオで再利用できる。
+  - [x] 追加フィクスチャが既存の `-short` テストを遅くしない。
 
 ---
 

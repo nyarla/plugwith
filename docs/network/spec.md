@@ -562,6 +562,41 @@ planar サンプルを返す。
   `go test ./network/fixture -run TestGainFixtureMatchesGolden -update` を実行し、
   実フィクスチャ出力と固定メタデータを `testdata/gain_golden.json` へ書き出す。
 
+## 任意プラグイン検証用フィクスチャ（PWN-105）
+
+PWN-105 では既存の `lib/clap/testdata/gain.c`、`lib/vst3/testdata/gain.cpp`、
+`lib/vst2/testdata/plugin.c` にコンパイル時モードを追加し、テストからのみ
+ビルドする共有フィクスチャとして再利用できるようにした。既存の音声・
+パラメータのデフォルト挙動と `network/fixture` の `ramp-pair-v1` ゴールデンは
+変更しない。VST2 の `internal/vst2fixture` がビルドする共有バリアントは
+MIDI エコーを有効にし、ソース単体のデフォルトビルドは従来どおり記録のみとする。
+
+| 用途 | CLAP (`internal/clapfixture`) | VST3 (`internal/vst3fixture`) | VST2 (`internal/vst2fixture`) |
+| --- | --- | --- | --- |
+| 基本 2 in / 2 out、パラメータ、MIDI パススルー | `gain` | `gain` | `plugin` |
+| 1 in / 2 out | `gain-asym-1in-2out` | `gain-asym-1in-2out` | `plugin-asym-1in-2out` |
+| 2 in / 1 out | `gain-asym-2in-1out` | `gain-asym-2in-1out` | `plugin-asym-2in-1out` |
+| 0 in / 2 out（ジェネレータ） | `gain-asym-0in-2out` | `gain-asym-0in-2out` | `plugin-asym-0in-2out` |
+| 2 in / 0 out（無出力エフェクト） | `gain-asym-2in-0out` | `gain-asym-2in-0out` | `plugin-asym-2in-0out` |
+| MIDI 専用（音声 0 in / 0 out） | `gain-midi-only`（`gain-noaudio` と同構成） | `gain-midi-only` | `plugin-midi-only` |
+| 処理中の output parameter change | `gain-param-step` | `gain-param-step` | `plugin-param-step` |
+| MIDI CC パススルー（VST3） | デフォルトで raw MIDI をエコー | `gain-midi-cc`（CC 7 / ch 0） | デフォルトで MIDI / SysEx をエコー |
+
+- 非対称構成のうち 0 in / N out は、入力付きチャンネルがない方向として
+  既知の定数 `0.25` に Gain を掛けた値を全出力チャンネルへ出す。N in / 1 out や
+  1 in / 2 out では同じインデックスの入力チャンネルだけを使い、対応する入力が
+  ない出力チャンネルは無音とする。
+- パラメータは既存の `gain` / `plugin` が ID・index・正規化値・表示値・
+  読み取り専用（CLAP / VST3）・ステップ数（整数範囲 / switch / list）を
+  持つ。`*-param-step` は処理ブロックごとにパラメータを変化させて
+  output parameter change を発生させる。
+- MIDI は既存の `gain` / `gain` / `plugin` がノート・CC（VST2 / CLAP）・
+  SysEx を入力イベントのフレーム位置のまま出力へエコーする。VST3 の
+  `gain-midi-cc` は `IMidiMapping` で CC 7（channel 0）をパラメータ ID 1 に
+  割り当て、入力 CC 7 を同じ値の CC 7 出力へ変換する。
+- 新しいフィクスチャはネイティブビルドを伴うテストからのみ使用し、
+  `-short` では既存方針どおりビルドと検証をスキップする。
+
 ## プラグインホストプロセスとローカル制御 IPC（NET-006 で確定）
 
 プラグインホストの実行ファイル `cmd/pwnet-plugin-host`（実行名の既定は

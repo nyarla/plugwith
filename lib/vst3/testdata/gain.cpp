@@ -26,6 +26,7 @@
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivsthostapplication.h"
+#include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstunits.h"
 
 namespace {
@@ -36,6 +37,13 @@ using namespace Steinberg::Vst;
 const TUID kProcessorUID = INLINE_UID(0x11111111, 0x22223333, 0x44445555, 0x66667777);
 const TUID kProcessor2UID = INLINE_UID(0x12345678, 0x9ABCDEF0, 0x0FEDCBA9, 0x87654321);
 const TUID kControllerUID = INLINE_UID(0xAAAAAAAA, 0xBBBBCCCC, 0xDDDDEEEE, 0xFFFF0000);
+
+#ifndef PW_VST3_FIXTURE_AUDIO_IN
+#define PW_VST3_FIXTURE_AUDIO_IN 2
+#endif
+#ifndef PW_VST3_FIXTURE_AUDIO_OUT
+#define PW_VST3_FIXTURE_AUDIO_OUT 2
+#endif
 
 #if defined(PW_VST3_FIXTURE_PROGRAM_CHANGE)
 // The optional fifth parameter is the program change selector for the
@@ -152,9 +160,12 @@ public:
 		if (type == kEvent)
 			return direction == kInput ? 2 : 1;
 #else
-		(void)direction;
 		if (type == kAudio)
-			return 1;
+		{
+			const int32 channels = direction == kInput ? PW_VST3_FIXTURE_AUDIO_IN
+			                                            : PW_VST3_FIXTURE_AUDIO_OUT;
+			return channels > 0 ? 1 : 0;
+		}
 		if (type == kEvent)
 			return 1;
 #endif
@@ -196,8 +207,11 @@ public:
 		bus.busType = kMain;
 		if (type == kAudio)
 		{
-			bus.channelCount = static_cast<int32>(envInt("PW_VST3_FIXTURE_IO_CHANNELS", 2));
-			setString(bus.name, "Stereo");
+			const int32 fallback = direction == kInput ? PW_VST3_FIXTURE_AUDIO_IN
+			                                            : PW_VST3_FIXTURE_AUDIO_OUT;
+			bus.channelCount = static_cast<int32>(envInt("PW_VST3_FIXTURE_IO_CHANNELS", fallback));
+			setString(bus.name, bus.channelCount == 1 ? "Mono"
+			                                          : (bus.channelCount == 2 ? "Stereo" : "Audio"));
 			return kResultOk;
 		}
 		if (type == kEvent)
@@ -328,6 +342,12 @@ public:
 			}
 		}
 		gain_ = gain;
+#ifdef PW_VST3_FIXTURE_PARAM_STEP
+		// Advance Gain on every process block and report the new normalized value
+		// as an output parameter change. The sequence is 0.75 -> 0.25 -> 0.75 ...
+		gain_ = gain_ >= 0.75 ? 0.25 : gain_ + 0.25;
+		gain = gain_;
+#endif
 
 		if (data.symbolicSampleSize == kSample32)
 		{
@@ -345,7 +365,13 @@ public:
 					}
 					else
 					{
+#if PW_VST3_FIXTURE_AUDIO_IN == 0
+						// No audio input: act as a deterministic generator scaled by Gain.
+						for (int32 frame = 0; frame < data.numSamples; frame++)
+							dst[frame] = static_cast<float>(0.25 * gain);
+#else
 						std::memset(dst, 0, sizeof(float) * data.numSamples);
+#endif
 					}
 				}
 			}
@@ -366,7 +392,12 @@ public:
 					}
 					else
 					{
+#if PW_VST3_FIXTURE_AUDIO_IN == 0
+						for (int32 frame = 0; frame < data.numSamples; frame++)
+							dst[frame] = 0.25 * gain;
+#else
 						std::memset(dst, 0, sizeof(double) * data.numSamples);
+#endif
 					}
 				}
 			}
@@ -392,6 +423,39 @@ public:
 					data.outputEvents->addEvent(event);
 			}
 		}
+#ifdef PW_VST3_FIXTURE_MIDI_CC
+		// IMidiMapping maps CC 7 on channel 0 to parameter ID 1. Echo the
+		// resulting input parameter changes back out as MIDI CC 7 events.
+		if (data.inputParameterChanges != nullptr && data.outputEvents != nullptr)
+		{
+			const int32 queueCount = data.inputParameterChanges->getParameterCount();
+			for (int32 i = 0; i < queueCount; i++)
+			{
+				IParamValueQueue* queue = data.inputParameterChanges->getParameterData(i);
+				if (queue == nullptr || queue->getParameterId() != 1)
+					continue;
+				const int32 points = queue->getPointCount();
+				for (int32 point = 0; point < points; point++)
+				{
+					int32 offset = 0;
+					ParamValue value = 0.0;
+					if (queue->getPoint(point, offset, value) != kResultOk)
+						continue;
+					Event event = {};
+					event.busIndex = 0;
+					event.sampleOffset = offset;
+					event.flags = Event::kIsLive;
+					event.type = Event::kLegacyMIDICCOutEvent;
+					event.midiCCOut.controlNumber = kCtrlVolume;
+					event.midiCCOut.channel = 0;
+					event.midiCCOut.value = static_cast<int8>(
+						std::clamp<int>(static_cast<int>(value * 127.0 + 0.5), 0, 127));
+					event.midiCCOut.value2 = 0;
+					data.outputEvents->addEvent(event);
+				}
+			}
+		}
+#endif
 		return kResultOk;
 	}
 
@@ -584,7 +648,11 @@ private:
 	TestTimerHandler timerHandler_;
 };
 
+#ifdef PW_VST3_FIXTURE_MIDI_CC
+class Controller final : public IEditController, public IUnitInfo, public IMidiMapping, public RefCounted
+#else
 class Controller final : public IEditController, public IUnitInfo, public RefCounted
+#endif
 {
 public:
 	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override
@@ -601,6 +669,14 @@ public:
 			addRef();
 			return kResultOk;
 		}
+#ifdef PW_VST3_FIXTURE_MIDI_CC
+		if (sameIID(iid, IMidiMapping_iid))
+		{
+			*obj = static_cast<IMidiMapping*>(this);
+			addRef();
+			return kResultOk;
+		}
+#endif
 		*obj = nullptr;
 		return kNoInterface;
 	}
@@ -868,6 +944,20 @@ public:
 	{
 		return kNotImplemented;
 	}
+
+#ifdef PW_VST3_FIXTURE_MIDI_CC
+	tresult PLUGIN_API getMidiControllerAssignment(int32 busIndex, int16 channel,
+	                                               CtrlNumber midiControllerNumber,
+	                                               ParamID& id) override
+	{
+		if (busIndex == 0 && channel == 0 && midiControllerNumber == kCtrlVolume)
+		{
+			id = 1;
+			return kResultOk;
+		}
+		return kResultFalse;
+	}
+#endif
 
 private:
 	// The macro-enabled fifth element is value-initialized to zero.
