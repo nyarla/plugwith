@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307 完了、PWN-308 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308 完了、PWN-309 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -431,17 +431,17 @@
 - **優先度**: High
 - **依存**: PWN-201, PWN-302, PWN-303, PWN-307
 - **作業**:
-  - [ ] `runtime/pwnet-plugin-host` のストリーム処理に MIDI 入力バッファを追加する。MIDI パケットを `streamId` / `sequence` / `samplePos` / `frames` / `frameOffset` で検証し、到着順の入れ替えを吸収して音声処理ポンプのフレーム位置へ対応付ける。重複・古いイベント・欠落の統計を持つ。
-  - [ ] 音声処理ポンプが `framesPerPacket` のブロックを処理するとき、対応する `samplePos` 区間の MIDI イベントを `[]pluginhost.MIDIEvent` として `Hosted.ProcessFloat` に渡す。`MIDIEvent.Frame` はブロック先頭からのオフセットに変換し、範囲外・順序外のイベントを安全に扱う。
-  - [ ] `ProcessFloat` の戻り値の出力 MIDI イベントを収集し、対応する `samplePos` と `frameOffset` を持つ MIDI 出力パケットへ変換して送信する。出力 MIDI がないブロックでは無駄なパケットを送らないか、空パケットを送るかを PWN-001 の方針に従って実装する。
-  - [ ] 音声入力/出力が 0 チャネルの MIDI 専用プラグインでも処理ポンプが動作するよう、MIDI ストリーム開始時にフレームクロックを進める。音声ストリームと MIDI ストリームの同時実行では、両方を同じサンプル位置軸で処理する。
-  - [ ] MIDI 入力イベントのキュー・出力イベントの送信を、オーディオ/MIDI 処理スレッドから直接ブロックせず行う。容量超過・送信エラー・プラグイン破棄時の扱いを定め、統計として記録する。
-  - [ ] 形式差は `runtime/pluginhost.Hosted` の既存変換に委ね、VST2 の MIDI / SysEx、VST3 の MIDI 1.0 対応範囲と `IMidiMapping` 済み CC、CLAP の raw MIDI / SysEx の制限をログ・統計で確認できるようにする。
+  - [x] `runtime/pwnet-plugin-host` のストリーム処理に MIDI 入力バッファを追加する。MIDI パケットを `streamId` / `sequence` / `samplePos` / `frames` / `frameOffset` で検証し、到着順の入れ替えを吸収して音声処理ポンプのフレーム位置へ対応付ける。重複・古いイベント・欠落の統計を持つ。
+  - [x] 音声処理ポンプが `framesPerPacket` のブロックを処理するとき、対応する `samplePos` 区間の MIDI イベントを `[]pluginhost.MIDIEvent` として `Hosted.ProcessFloat` に渡す。`MIDIEvent.Frame` はブロック先頭からのオフセットに変換し、範囲外・順序外のイベントを安全に扱う。
+  - [x] `ProcessFloat` の戻り値の出力 MIDI イベントを収集し、対応する `samplePos` と `frameOffset` を持つ MIDI 出力パケットへ変換して送信する。出力 MIDI がないブロックでは無駄なパケットを送らないか、空パケットを送るかを PWN-001 の方針に従って実装する。
+  - [x] 音声入力/出力が 0 チャネルの MIDI 専用プラグインでも処理ポンプが動作するよう、MIDI ストリーム開始時にフレームクロックを進める。音声ストリームと MIDI ストリームの同時実行では、両方を同じサンプル位置軸で処理する。
+  - [x] MIDI 入力イベントのキュー・出力イベントの送信を、オーディオ/MIDI 処理スレッドから直接ブロックせず行う。容量超過・送信エラー・プラグイン破棄時の扱いを定め、統計として記録する。
+  - [x] 形式差は `runtime/pluginhost.Hosted` の既存変換に委ね、VST2 の MIDI / SysEx、VST3 の MIDI 1.0 対応範囲と `IMidiMapping` 済み CC、CLAP の raw MIDI / SysEx の制限をログ・統計で確認できるようにする。
 - **完了条件 / テスト**:
-  - [ ] テスト用 MIDI フィクスチャで、入力 MIDI イベントが正しいフレームオフセットでプラグインに渡り、出力イベントが正しい `samplePos` / `frameOffset` の MIDI パケットになる。
-  - [ ] 音声 + MIDI 同時ストリームで両方の `samplePos` が一致し、片方だけのプラグインでも動作する。
-  - [ ] MIDI イベントの順序入れ替え・重複・欠落・キュー溢れ・停止時に、オーディオ処理がブロック・クラッシュしない。
-  - [ ] 3 形式（VST2 / VST3 / CLAP）の MIDI フィクスチャで出力イベントを確認する。
+  - [x] テスト用 MIDI フィクスチャで、入力 MIDI イベントが正しいフレームオフセットでプラグインに渡り、出力イベントが正しい `samplePos` / `frameOffset` の MIDI パケットになる。
+  - [x] 音声 + MIDI 同時ストリームで両方の `samplePos` が一致し、片方だけのプラグインでも動作する。
+  - [x] MIDI イベントの順序入れ替え・重複・欠落・キュー溢れ・停止時に、オーディオ処理がブロック・クラッシュしない。
+  - [x] 3 形式（VST2 / VST3 / CLAP）の MIDI フィクスチャで出力イベントを確認する。
 
 ### PWN-309: ctl の MIDI ストリーム API
 

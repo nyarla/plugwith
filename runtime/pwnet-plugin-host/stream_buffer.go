@@ -43,6 +43,14 @@ type StreamStats struct {
 	EncodeErrors  uint64
 	Discontinuity uint64
 	Silence       uint64
+
+	// MIDI-specific counters. MIDIInputEvents counts events delivered to the
+	// plugin, MIDIOutputEvents counts events accepted from the plugin, and
+	// MIDIDroppedEvents counts individual MIDI events discarded due to stale
+	// timing, invalid data, packet-size limits or output queue overflow.
+	MIDIInputEvents   uint64
+	MIDIOutputEvents  uint64
+	MIDIDroppedEvents uint64
 }
 
 type streamPacketSlot struct {

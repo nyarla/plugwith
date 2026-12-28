@@ -14,6 +14,7 @@ import (
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/pluginhost"
 	"github.com/nyarla/plugwith/network/proto"
+	rpluginhost "github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
 func pluginHostAudioConfig(a config.AudioConfig) (audio.Config, error) {
@@ -145,6 +146,13 @@ func (r *runtimeState) audioStream(streamID uint64) *pluginHostStream {
 	return stream
 }
 
+func (r *runtimeState) midiStream(streamID uint64) *pluginHostMIDIStream {
+	r.streamMu.RLock()
+	defer r.streamMu.RUnlock()
+	stream, _ := r.streams[streamID].(*pluginHostMIDIStream)
+	return stream
+}
+
 func (r *runtimeState) existingStreamConflictLocked(streamID uint64, media string) *proto.Error {
 	if existing, ok := r.streams[streamID]; ok {
 		return pluginError(proto.ErrorCodeConnectionConflict,
@@ -272,6 +280,9 @@ func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.S
 			sendHook:     r.streamSendHook,
 			onFailed:     r.handleStreamFailure,
 			frameClock:   r.frameClockRef(),
+			format:       info.Format,
+			canReceive:   info.MidiIn > 0,
+			canSend:      info.MidiOut > 0,
 		})
 	} else {
 		var reqIn, reqOut uint16
@@ -386,20 +397,28 @@ func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.S
 }
 
 func (r *runtimeState) startStream(streamID uint64) (*pluginhost.StreamStartResult, *proto.Error) {
+	r.pumpOpMu.Lock()
 	r.streamMu.RLock()
 	stream := r.streams[streamID]
 	r.streamMu.RUnlock()
 	if stream == nil {
+		r.pumpOpMu.Unlock()
 		r.logWarnf("stream.start rejected: stream %d is not open", streamID)
 		return nil, invalid("stream %d is not open", streamID)
 	}
 	r.logDebugf("starting stream: id=%d media=%s", streamID, stream.Media())
 	startSamplePos := r.frameClockRef().StartStream()
 	if err := stream.Start(startSamplePos); err != nil {
+		r.pumpOpMu.Unlock()
 		r.logWarnf("stream.start failed: stream=%d: %v", streamID, err)
 		return nil, invalid("%v", err)
 	}
 	r.ensureDispatcher()
+	r.pumpOpMu.Unlock()
+	r.ensurePump()
+	if midi, ok := stream.(*pluginHostMIDIStream); ok {
+		r.logInfof("MIDI stream capabilities: id=%d %s", streamID, midi.description())
+	}
 	r.logInfof("stream started: id=%d media=%s start-sample-pos=%d", streamID, stream.Media(), startSamplePos)
 	return &pluginhost.StreamStartResult{
 		StreamID:       streamID,
@@ -409,10 +428,12 @@ func (r *runtimeState) startStream(streamID uint64) (*pluginhost.StreamStartResu
 }
 
 func (r *runtimeState) closeStreamByID(streamID uint64, reason string) (*pluginhost.StreamCloseResult, *proto.Error) {
+	r.pumpOpMu.Lock()
 	r.streamMu.Lock()
 	stream := r.streams[streamID]
 	if stream == nil {
 		r.streamMu.Unlock()
+		r.pumpOpMu.Unlock()
 		r.logWarnf("stream.close rejected: stream %d is not open", streamID)
 		return nil, invalid("stream %d is not open", streamID)
 	}
@@ -420,12 +441,17 @@ func (r *runtimeState) closeStreamByID(streamID uint64, reason string) (*pluginh
 	remaining := len(r.streams)
 	r.streamMu.Unlock()
 	r.logDebugf("stream.close requested: id=%d reason=%q", streamID, reason)
-	if err := stream.Close(); err != nil {
-		r.logWarnf("stream.close failed: stream=%d: %v", streamID, err)
+	closeErr := stream.Close()
+	r.pumpOpMu.Unlock()
+	if remaining == 0 {
+		r.stopPump()
+	}
+	if closeErr != nil {
+		r.logWarnf("stream.close failed: stream=%d: %v", streamID, closeErr)
 		if remaining == 0 {
 			_ = r.closeSocket()
 		}
-		return nil, pluginError(proto.ErrorCodeUDPUnreachable, "close pluginHost UDP socket: %v", err)
+		return nil, pluginError(proto.ErrorCodeUDPUnreachable, "close pluginHost UDP socket: %v", closeErr)
 	}
 	if remaining == 0 {
 		if err := r.closeSocket(); err != nil {
@@ -443,6 +469,7 @@ func (r *runtimeState) closeStreamByID(streamID uint64, reason string) (*pluginh
 // closeStream stops all open streams and releases the shared UDP socket. It is
 // used for instance.destroy, shutdown and cleanup paths.
 func (r *runtimeState) closeStream() error {
+	r.pumpOpMu.Lock()
 	r.streamMu.Lock()
 	ids := make([]uint64, 0, len(r.streams))
 	for id := range r.streams {
@@ -461,6 +488,8 @@ func (r *runtimeState) closeStream() error {
 			firstErr = err
 		}
 	}
+	r.pumpOpMu.Unlock()
+	r.stopPump()
 	if err := r.closeSocket(); err != nil && firstErr == nil {
 		firstErr = err
 	}
@@ -589,6 +618,12 @@ type pluginHostStreamOptions struct {
 	frameClock   *instanceFrameClock
 }
 
+type hostMIDIOutputRef struct {
+	frame  int32
+	offset int
+	length int
+}
+
 type pluginHostStream struct {
 	streamID uint64
 	logger   *logging.Logger
@@ -615,15 +650,23 @@ type pluginHostStream struct {
 	segmentInputs  [][]float32
 	segmentOutputs [][]float32
 
+	// Preallocated MIDI scratch for splitting pump blocks into plugin-sized
+	// chunks and copying output events before the next process call.
+	chunkEvents   []rpluginhost.MIDIEvent
+	midiRefs      []hostMIDIOutputRef
+	midiOutData   []byte
+	midiOutEvents []rpluginhost.MIDIEvent
+
 	wakeCh chan struct{}
 
 	mu             sync.Mutex
 	started        bool
 	closed         bool
+	failed         bool
 	startSamplePos uint64
-	stopCh         chan struct{}
+	sequence       uint32
 	procDone       chan struct{}
-	stopOnce       sync.Once
+	procOnce       sync.Once
 }
 
 func newPluginHostStream(opts pluginHostStreamOptions) *pluginHostStream {
@@ -659,6 +702,10 @@ func newPluginHostStream(opts pluginHostStreamOptions) *pluginHostStream {
 		outputs:        make([][]float32, sendChannels),
 		segmentInputs:  make([][]float32, receiveChannels),
 		segmentOutputs: make([][]float32, sendChannels),
+		chunkEvents:    make([]rpluginhost.MIDIEvent, 0, 64),
+		midiRefs:       make([]hostMIDIOutputRef, 0, 64),
+		midiOutData:    make([]byte, 0, 1024),
+		midiOutEvents:  make([]rpluginhost.MIDIEvent, 0, 64),
 	}
 	for channel := 0; channel < receiveChannels; channel++ {
 		start := channel * frames
@@ -703,6 +750,37 @@ func (s *pluginHostStream) recordInvalid() {
 	s.buffer.recordInvalid()
 }
 
+func (s *pluginHostStream) isActive() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.started && !s.closed && !s.failed
+}
+
+func (s *pluginHostStream) closeProcDone() {
+	s.procOnce.Do(func() {
+		if s.procDone != nil {
+			close(s.procDone)
+		}
+	})
+}
+
+func (s *pluginHostStream) markFailed() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	if s.closed || s.failed {
+		s.mu.Unlock()
+		return false
+	}
+	s.failed = true
+	s.mu.Unlock()
+	return true
+}
+
 func (s *pluginHostStream) Start(startSamplePos uint64) error {
 	s.mu.Lock()
 	if s.closed {
@@ -715,58 +793,34 @@ func (s *pluginHostStream) Start(startSamplePos uint64) error {
 	}
 	s.started = true
 	s.startSamplePos = startSamplePos
-	s.buffer.setOrigin(startSamplePos)
-	stopCh := make(chan struct{})
-	procDone := make(chan struct{})
-	s.stopCh = stopCh
-	s.procDone = procDone
+	s.sequence = 0
+	s.procDone = make(chan struct{})
 	s.mu.Unlock()
+	s.buffer.setOrigin(startSamplePos)
 	s.logDebugf("stream receive loop starting: id=%d media=%s", s.streamID, pluginhost.MediaAudio)
 	s.logDebugf("stream process loop starting: id=%d media=%s start-sample-pos=%d frames=%d",
 		s.streamID, pluginhost.MediaAudio, startSamplePos, s.audioCfg.FramesPerPacket)
-	go s.processLoop(stopCh, procDone)
 	return nil
-}
-
-func (s *pluginHostStream) signalStop() {
-	s.mu.Lock()
-	stopCh := s.stopCh
-	s.mu.Unlock()
-	if stopCh == nil {
-		return
-	}
-	s.stopOnce.Do(func() { close(stopCh) })
 }
 
 func (s *pluginHostStream) Close() error {
 	s.mu.Lock()
 	if s.closed {
-		procDone := s.procDone
 		s.mu.Unlock()
-		if procDone != nil {
-			<-procDone
-		}
 		return nil
 	}
 	s.closed = true
-	stopCh := s.stopCh
-	procDone := s.procDone
 	s.mu.Unlock()
+	s.closeProcDone()
 	s.logDebugf("stopping stream loops: id=%d media=%s", s.streamID, pluginhost.MediaAudio)
-	if stopCh != nil {
-		s.stopOnce.Do(func() { close(stopCh) })
-	}
-	if procDone != nil {
-		<-procDone
-	}
 	stats := s.buffer.statsSnapshot()
 	s.logDebugf("stream receive loop stopped: id=%d processed=%d dropped=%d",
 		s.streamID, stats.Processed, stats.Dropped)
-	s.logDebugf("stream stats: id=%d received=%d accepted=%d dropped=%d invalid=%d source-dropped=%d stale=%d duplicate=%d reordered=%d lost=%d overflow=%d processed=%d output=%d send-errors=%d process-errors=%d encode-errors=%d discontinuity=%d silence=%d",
+	s.logDebugf("stream stats: id=%d received=%d accepted=%d dropped=%d invalid=%d source-dropped=%d stale=%d duplicate=%d reordered=%d lost=%d overflow=%d processed=%d output=%d send-errors=%d process-errors=%d encode-errors=%d discontinuity=%d silence=%d midi-in-events=%d midi-out-events=%d midi-dropped-events=%d",
 		s.streamID, stats.Received, stats.Accepted, stats.Dropped, stats.Invalid, stats.SourceDropped,
 		stats.Stale, stats.Duplicate, stats.Reordered, stats.Lost, stats.QueueOverflow,
 		stats.Processed, stats.OutputPackets, stats.SendErrors, stats.ProcessErrors, stats.EncodeErrors,
-		stats.Discontinuity, stats.Silence)
+		stats.Discontinuity, stats.Silence, stats.MIDIInputEvents, stats.MIDIOutputEvents, stats.MIDIDroppedEvents)
 	if stats.SendErrors > 0 || stats.ProcessErrors > 0 || stats.EncodeErrors > 0 {
 		s.logWarnf("stream ended with errors: id=%d send-errors=%d process-errors=%d encode-errors=%d",
 			s.streamID, stats.SendErrors, stats.ProcessErrors, stats.EncodeErrors)
@@ -810,72 +864,24 @@ func (s *pluginHostStream) handlePacket(data []byte, from *net.UDPAddr) {
 	s.signal()
 }
 
-func (s *pluginHostStream) processLoop(stopCh <-chan struct{}, doneCh chan<- struct{}) {
-	var fatalErr error
-	defer func() {
-		if fatalErr != nil {
-			s.signalStop()
-			if s.onFailed != nil {
-				s.onFailed(s.streamID, fatalErr)
-			}
+// prepareBlockInput dequeues the next input block (or synthesizes silence)
+// and clears the reusable output buffers for one audio pump block.
+func (s *pluginHostStream) prepareBlockInput() audio.Flags {
+	var flags audio.Flags
+	if len(s.inputs) > 0 {
+		item := s.buffer.nextOrMissing()
+		if item.kind == streamDequeuePacket {
+			s.buffer.consumeSlot(item.slot, s.inputSamples)
+			flags = item.flags
+		} else {
+			clear(s.inputSamples)
+			flags = item.flags
 		}
-		stats := s.buffer.statsSnapshot()
-		s.logDebugf("stream process loop stopped: id=%d processed=%d output=%d",
-			s.streamID, stats.Processed, stats.OutputPackets)
-		close(doneCh)
-	}()
-
-	frames := int(s.audioCfg.FramesPerPacket)
-	sampleRate := s.audioCfg.SampleRate
-	interval := time.Duration(frames) * time.Second / time.Duration(sampleRate)
-	if interval <= 0 {
-		interval = time.Millisecond
 	}
-	clock := s.clock
-	next := clock.Now().Add(interval + s.reorderDelay)
-	timer := clock.NewTimer(next.Sub(clock.Now()))
-	defer timer.Stop()
-
-	samplePos := s.startSamplePos
-	var sequence uint32
-	for {
-		select {
-		case <-stopCh:
-			return
-		default:
-		}
-		if clock.Now().Before(next) {
-			timer.ResetAt(next)
-			select {
-			case <-stopCh:
-				return
-			case <-timer.C():
-			}
-			continue
-		}
-
-		var flags audio.Flags
-		if len(s.inputs) > 0 {
-			item := s.buffer.nextOrMissing()
-			if item.kind == streamDequeuePacket {
-				s.buffer.consumeSlot(item.slot, s.inputSamples)
-				flags = item.flags
-			} else {
-				clear(s.inputSamples)
-				flags = item.flags
-			}
-		}
-		if len(s.outputs) > 0 {
-			clear(s.outputSamples)
-		}
-		if err := s.processBlock(samplePos, sequence, flags); err != nil {
-			fatalErr = err
-			return
-		}
-		samplePos += uint64(frames)
-		sequence++
-		next = next.Add(interval)
+	if len(s.outputs) > 0 {
+		clear(s.outputSamples)
 	}
+	return flags
 }
 
 // processBlock processes one framesPerPacket block at the stream clock
@@ -883,11 +889,23 @@ func (s *pluginHostStream) processLoop(stopCh <-chan struct{}, doneCh chan<- str
 // processing block size: larger stream blocks are split into plugin-sized
 // chunks and combined into one output packet using preallocated buffers.
 func (s *pluginHostStream) processBlock(samplePos uint64, sequence uint32, flags audio.Flags) error {
+	_, err := s.processBlockWithMIDI(samplePos, sequence, flags, nil)
+	return err
+}
+
+// processBlockWithMIDI is processBlock plus MIDI event input/output for the
+// shared audio/MIDI processing pump. Input events use offsets relative to
+// this pump block; returned output events also use offsets relative to this
+// block and point into the stream's pump scratch buffer.
+func (s *pluginHostStream) processBlockWithMIDI(samplePos uint64, sequence uint32, flags audio.Flags, events []rpluginhost.MIDIEvent) ([]rpluginhost.MIDIEvent, error) {
 	frames := int(s.audioCfg.FramesPerPacket)
 	blockFrames := int(s.instance.framesPerPacket)
 	if blockFrames <= 0 || blockFrames > frames {
 		blockFrames = frames
 	}
+	s.midiRefs = s.midiRefs[:0]
+	s.midiOutData = s.midiOutData[:0]
+	s.midiOutEvents = s.midiOutEvents[:0]
 	for offset := 0; offset < frames; {
 		n := frames - offset
 		if n > blockFrames {
@@ -899,23 +917,48 @@ func (s *pluginHostStream) processBlock(samplePos uint64, sequence uint32, flags
 		for channel := range s.outputs {
 			s.segmentOutputs[channel] = s.outputs[channel][offset : offset+n]
 		}
-		if err := s.instance.ProcessFloat(n, s.segmentInputs, s.segmentOutputs); err != nil {
+		chunkEvents := splitMIDIEventsForChunk(s.chunkEvents[:0], events, offset, n)
+		s.chunkEvents = chunkEvents
+		out, err := s.instance.ProcessFloatWithMIDI(n, s.segmentInputs, s.segmentOutputs, chunkEvents)
+		if err != nil {
 			s.buffer.recordProcessError()
-			return fmt.Errorf("process plugin: stream=%d samplePos=%d sequence=%d: %w",
+			return nil, fmt.Errorf("process plugin: stream=%d samplePos=%d sequence=%d: %w",
 				s.streamID, samplePos, sequence, err)
+		}
+		for _, event := range out {
+			if len(event.Data) == 0 || event.Frame < 0 || int(event.Frame) >= n {
+				continue
+			}
+			dataOffset := len(s.midiOutData)
+			s.midiOutData = append(s.midiOutData, event.Data...)
+			s.midiRefs = append(s.midiRefs, hostMIDIOutputRef{
+				frame:  int32(offset) + event.Frame,
+				offset: dataOffset,
+				length: len(event.Data),
+			})
 		}
 		offset += n
 	}
 	s.buffer.recordProcessed()
-	if s.frameClock != nil {
-		s.frameClock.Advance(uint64(frames))
+	if len(s.midiRefs) > 0 {
+		if cap(s.midiOutEvents) < len(s.midiRefs) {
+			s.midiOutEvents = make([]rpluginhost.MIDIEvent, len(s.midiRefs))
+		} else {
+			s.midiOutEvents = s.midiOutEvents[:len(s.midiRefs)]
+		}
+		for i, ref := range s.midiRefs {
+			s.midiOutEvents[i] = rpluginhost.MIDIEvent{
+				Frame: ref.frame,
+				Data:  s.midiOutData[ref.offset : ref.offset+ref.length],
+			}
+		}
 	}
 	if len(s.outputs) == 0 {
-		return nil
+		return s.midiOutEvents, nil
 	}
 	dst := s.buffer.destination()
 	if dst == nil {
-		return nil
+		return s.midiOutEvents, nil
 	}
 	output := audio.AudioPacket{
 		Flags:     flags,
@@ -928,20 +971,30 @@ func (s *pluginHostStream) processBlock(samplePos uint64, sequence uint32, flags
 	encoded, err := s.codec.AppendAudio(s.sendBuf[:0], output)
 	if err != nil {
 		s.buffer.recordEncodeError()
-		return nil
+		return s.midiOutEvents, nil
 	}
 	s.sendBuf = encoded
 	if err := s.sendPacket(encoded, dst); err != nil {
-		select {
-		case <-s.stopCh:
-			return nil
-		default:
-		}
 		s.buffer.recordSendError()
-		return nil
+		return s.midiOutEvents, nil
 	}
 	s.buffer.recordOutput()
-	return nil
+	return s.midiOutEvents, nil
+}
+
+func splitMIDIEventsForChunk(dst []rpluginhost.MIDIEvent, events []rpluginhost.MIDIEvent, offset, frames int) []rpluginhost.MIDIEvent {
+	dst = dst[:0]
+	end := offset + frames
+	for _, event := range events {
+		if int(event.Frame) < offset || int(event.Frame) >= end {
+			continue
+		}
+		dst = append(dst, rpluginhost.MIDIEvent{
+			Frame: event.Frame - int32(offset),
+			Data:  event.Data,
+		})
+	}
+	return dst
 }
 
 func (s *pluginHostStream) sendPacket(data []byte, dst *net.UDPAddr) error {
@@ -973,6 +1026,8 @@ func (r *runtimeState) frameClockRef() *instanceFrameClock {
 	if r == nil {
 		return newInstanceFrameClock()
 	}
+	r.frameClockMu.Lock()
+	defer r.frameClockMu.Unlock()
 	if r.frameClock == nil {
 		r.frameClock = newInstanceFrameClock()
 	}

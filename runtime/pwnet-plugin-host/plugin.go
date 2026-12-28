@@ -236,40 +236,99 @@ func (p *PluginInstance) Info() *netpluginhost.InstanceInfo {
 // ProcessFloat are serialized, so starting a new block while Close is waiting
 // can block on the instance lock.
 func (p *PluginInstance) ProcessFloat(frames int, inputs, outputs [][]float32) error {
+	_, err := p.ProcessFloatWithMIDI(frames, inputs, outputs, nil)
+	return err
+}
+
+// ProcessFloatWithMIDI processes one float32 planar block with MIDI events.
+// Input events use sample offsets relative to the processed block; output
+// events use the same offset convention. Invalid input frames are clamped to
+// the block range and empty payloads are discarded so plugin adapters never
+// see an out-of-range event. The returned output slice is owned by the plugin
+// adapter and is only valid until the next process call, so callers must copy
+// any data they need before processing another block. ProcessFloatWithMIDI
+// holds the instance read lock for the whole plugin call and collects output
+// parameter changes before returning.
+func (p *PluginInstance) ProcessFloatWithMIDI(frames int, inputs, outputs [][]float32, events []pluginhost.MIDIEvent) ([]pluginhost.MIDIEvent, error) {
 	if p == nil {
-		return ErrInstanceClosed
+		return nil, ErrInstanceClosed
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.host == nil {
-		return ErrInstanceClosed
+		return nil, ErrInstanceClosed
 	}
 	if frames <= 0 {
-		return fmt.Errorf("%w: frames must be positive", ErrInvalidAudioBuffer)
+		return nil, fmt.Errorf("%w: frames must be positive", ErrInvalidAudioBuffer)
 	}
 	if len(inputs) != p.inputs {
-		return fmt.Errorf("%w: got %d input channels, want %d", ErrInvalidAudioBuffer, len(inputs), p.inputs)
+		return nil, fmt.Errorf("%w: got %d input channels, want %d", ErrInvalidAudioBuffer, len(inputs), p.inputs)
 	}
 	if len(outputs) != p.outputs {
-		return fmt.Errorf("%w: got %d output channels, want %d", ErrInvalidAudioBuffer, len(outputs), p.outputs)
+		return nil, fmt.Errorf("%w: got %d output channels, want %d", ErrInvalidAudioBuffer, len(outputs), p.outputs)
 	}
 	for channel := 0; channel < p.inputs; channel++ {
 		if len(inputs[channel]) < frames {
-			return fmt.Errorf("%w: input channel %d has %d frames, want %d",
+			return nil, fmt.Errorf("%w: input channel %d has %d frames, want %d",
 				ErrInvalidAudioBuffer, channel, len(inputs[channel]), frames)
 		}
 	}
 	for channel := 0; channel < p.outputs; channel++ {
 		if len(outputs[channel]) < frames {
-			return fmt.Errorf("%w: output channel %d has %d frames, want %d",
+			return nil, fmt.Errorf("%w: output channel %d has %d frames, want %d",
 				ErrInvalidAudioBuffer, channel, len(outputs[channel]), frames)
 		}
 	}
-	if _, err := p.host.ProcessFloat(frames, inputs, outputs, nil); err != nil {
-		return fmt.Errorf("process plugin: %w", err)
+	sanitized := sanitizeMIDIEvents(frames, events)
+	out, err := p.host.ProcessFloat(frames, inputs, outputs, sanitized)
+	if err != nil {
+		return nil, fmt.Errorf("process plugin: %w", err)
 	}
 	p.collectOutputParameterChanges()
-	return nil
+	return out, nil
+}
+
+// sanitizeMIDIEvents clamps out-of-range input event frames and discards
+// empty payloads. It returns the original slice when no adjustment is needed
+// so the normal audio/MIDI path does not allocate.
+func sanitizeMIDIEvents(frames int, events []pluginhost.MIDIEvent) []pluginhost.MIDIEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	needsCopy := false
+	for _, event := range events {
+		if len(event.Data) == 0 || event.Frame < 0 || int(event.Frame) >= frames {
+			needsCopy = true
+			break
+		}
+	}
+	if !needsCopy {
+		return events
+	}
+	out := make([]pluginhost.MIDIEvent, 0, len(events))
+	for _, event := range events {
+		if len(event.Data) == 0 {
+			continue
+		}
+		frame := event.Frame
+		if frame < 0 {
+			frame = 0
+		}
+		if int(frame) >= frames {
+			frame = int32(frames - 1)
+		}
+		out = append(out, pluginhost.MIDIEvent{Frame: frame, Data: event.Data})
+	}
+	return out
+}
+
+func (p *PluginInstance) audioChannelCounts() (inputs, outputs int) {
+	if p == nil {
+		return 0, 0
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.inputs, p.outputs
 }
 
 // Close deactivates and closes the plugin and releases its module resources.

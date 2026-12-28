@@ -22,6 +22,7 @@ import (
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/pluginhost"
 	"github.com/nyarla/plugwith/network/proto"
+	rpluginhost "github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
 // DefaultIDPrefix is the default prefix for pluginHost-originated message IDs.
@@ -75,7 +76,24 @@ type runtimeState struct {
 	recvDone    chan struct{}
 	headerCodec *audio.Codec
 
-	frameClock         *instanceFrameClock
+	pumpMu      sync.Mutex
+	pumpOpMu    sync.Mutex
+	pumpRunning bool
+	pumpStop    chan struct{}
+	pumpDone    chan struct{}
+
+	frameClockMu sync.Mutex
+	frameClock   *instanceFrameClock
+
+	pumpScratchFrames  int
+	pumpScratchInputs  int
+	pumpScratchOutputs int
+	pumpInputSamples   []float32
+	pumpOutputSamples  []float32
+	pumpInputChannels  [][]float32
+	pumpOutputChannels [][]float32
+	pumpChunkEvents    []rpluginhost.MIDIEvent
+
 	streamClock        streamClock
 	streamReorderDelay time.Duration
 	streamSendHook     func([]byte, *net.UDPAddr) error

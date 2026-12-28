@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-307 まで実装済み（PWN-308 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-308 まで実装済み（PWN-309 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -779,10 +779,12 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
 - `PluginInstance.ProcessFloat(frames, inputs, outputs)` は float32 planar
   （チャンネル優先）の入出力スライスを受け取り、`frames > 0`、入出力とも
   実チャネル数ちょうど、各チャンネルが必要フレーム数以上であることを
-  検証して `Hosted.ProcessFloat` に渡す。MIDI イベントは PoC では渡さない。
-  処理はオーディオスレッド上で行われ、失敗時はエラーを返す。呼び出し側が
-  事前に確保したバッファを再利用でき、処理経路で追加のバッファ割り当てを
-  行わない。
+  検証して `Hosted.ProcessFloat` に渡す。PWN-308 で `ProcessFloatWithMIDI` を
+  追加し、ブロック内オフセット付き `[]pluginhost.MIDIEvent` を入力・出力
+  できるようにした。入力イベントの範囲外フレームはクランプし、空データは
+  破棄する。処理はオーディオスレッド上で行われ、失敗時はエラーを返す。
+  呼び出し側が事前に確保したバッファを再利用でき、通常の処理経路で追加の
+  バッファ割り当てを行わない。
 - `instance.destroy`、`shutdown`、stdin EOF のいずれでもアクティブな
   インスタンスを `Hosted.Close` で閉じ、モジュールと関連リソースを解放する。
   `instance.destroy` は破棄後の状態 `stopped` を返し、インスタンスが無い
@@ -2219,6 +2221,19 @@ repeat:
 - 音声ストリームと MIDI ストリームは独立したストリームとして同時使用できる。
   音声なし・MIDI なしのプラグインでは該当するストリームを開かない。MIDI ポートを
   持たないプラグインへの MIDI 接続は `port_not_found` で拒否する。
+- PWN-308 の `runtime/pwnet-plugin-host` 実装では、インスタンス単位の共有処理
+  ポンプが音声ストリーム優先のブロック境界（MIDI のみなら MIDI ストリームの
+  `framesPerPacket`）で `ProcessFloatWithMIDI` を呼び、MIDI 入力は固定容量の
+  パケット再配置バッファに `streamId` / 送信元 / `sequence` / `samplePos` /
+  `frames` を検証して入れ、絶対サンプル位置順のイベントへ変換する。重複・古い
+  パケット/イベント・欠落シーケンス・キュー溢れは統計へ記録し、欠落には合成
+  イベントを入れない。出力イベントは MIDI ストリームのパケット境界へまとめ、
+  イベントがあるブロックだけを送信し、`sequence` は送信パケットごとに進める。
+  出力は事前確保した固定容量キューと専用送信 goroutine を通し、溢れ時は最古の
+  パケットを落とし、送信エラー時は統計を更新してポンプを継続する。停止・破棄時は
+  未送信イベント/パケットを破棄して統計に記録する。形式別の変換制限
+  （VST2 の MIDI / SysEx、VST3 の MIDI 1.0 と `IMidiMapping` 済み CC、CLAP の
+  raw MIDI / SysEx）は開始ログの capability と終了統計で確認できる。
 
 ### スレッド規律・ctl・JACK ブリッジ
 
