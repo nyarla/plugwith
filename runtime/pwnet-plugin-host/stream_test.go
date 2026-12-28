@@ -141,11 +141,17 @@ func (s *pluginHostTestSession) request(typ pluginhost.MessageType, payload any)
 	if err := s.writer.WriteFrame(frame); err != nil {
 		s.t.Fatalf("WriteFrame(%s): %v", typ, err)
 	}
-	msg := s.readMessage()
-	if msg.ReplyTo != id {
+	for {
+		msg := s.readMessage()
+		if msg.ReplyTo == id {
+			return msg
+		}
+		// Plugin-originated events may be interleaved with request responses.
+		if msg.Type == pluginhost.TypeEventParamChanged && msg.ReplyTo == "" {
+			continue
+		}
 		s.t.Fatalf("%s replyTo = %q, want %q: %#v", typ, msg.ReplyTo, id, msg)
 	}
-	return msg
 }
 
 func (s *pluginHostTestSession) expectSuccess(typ pluginhost.MessageType, payload any) *pluginhost.Message {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/audio"
@@ -101,6 +102,17 @@ func (r *runtimeState) closeSocket() error {
 	}
 	r.logDebugf("pluginHost UDP socket closed")
 	return nil
+}
+
+func resolvePluginHostUDPEndpoint(e *pluginhost.UDPEndpoint) (*net.UDPAddr, error) {
+	if e == nil {
+		return nil, nil
+	}
+	addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port))))
+	if err != nil {
+		return nil, fmt.Errorf("resolve UDP %s:%d: %w", e.Host, e.Port, err)
+	}
+	return addr, nil
 }
 
 // openStream validates and prepares one audio stream for the active plugin
@@ -199,13 +211,18 @@ func (r *runtimeState) openStream(payload *pluginhost.StreamOpen) (*pluginhost.S
 		r.logWarnf("stream.open rejected: create stream codec: %v", err)
 		return nil, invalid("stream.open audio configuration: %v", err)
 	}
+	sendAddr, err := resolvePluginHostUDPEndpoint(payload.SendEndpoint)
+	if err != nil {
+		r.logWarnf("stream.open rejected: invalid send endpoint: %v", err)
+		return nil, invalid("stream.open.sendEndpoint: %v", err)
+	}
 	r.logDebugf("opening stream: id=%d media=%q channels=%d/%d sample-rate=%d frames=%d",
 		payload.StreamID, payload.Media, reqIn, reqOut, sampleRate, frames)
 	if err := r.bindSocket(); err != nil {
 		r.logWarnf("stream.open failed: bind pluginHost UDP socket: %v", err)
 		return nil, pluginError(proto.ErrorCodeUDPUnreachable, "bind pluginHost UDP socket: %v", err)
 	}
-	r.stream = newPluginHostStream(payload.StreamID, codec, streamCfg, r.socket, r.instance, r.logger)
+	r.stream = newPluginHostStream(payload.StreamID, codec, streamCfg, r.socket, r.instance, r.logger, sendAddr)
 	r.logInfof("stream opened: id=%d media=%q channels=%d/%d sample-rate=%d frames=%d endpoint=%s:%d",
 		payload.StreamID, media, reqIn, reqOut, sampleRate, frames, r.endpoint.Host, r.endpoint.Port)
 	return &pluginhost.StreamOpenResult{
@@ -271,24 +288,27 @@ type pluginHostStream struct {
 	audioCfg audio.Config
 	conn     *net.UDPConn
 	instance *PluginInstance
+	buffer   *streamReceiveBuffer
 
 	readBuf       []byte
+	decodeSamples []float32
 	sendBuf       []byte
 	inputSamples  []float32
 	outputSamples []float32
 	inputs        [][]float32
 	outputs       [][]float32
 
-	mu        sync.Mutex
-	started   bool
-	closed    bool
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	processed uint64
-	dropped   uint64
+	wakeCh chan struct{}
+
+	mu       sync.Mutex
+	started  bool
+	closed   bool
+	stopCh   chan struct{}
+	recvDone chan struct{}
+	procDone chan struct{}
 }
 
-func newPluginHostStream(streamID uint64, codec *audio.Codec, audioCfg audio.Config, conn *net.UDPConn, instance *PluginInstance, logger *logging.Logger) *pluginHostStream {
+func newPluginHostStream(streamID uint64, codec *audio.Codec, audioCfg audio.Config, conn *net.UDPConn, instance *PluginInstance, logger *logging.Logger, sendAddr *net.UDPAddr) *pluginHostStream {
 	receiveChannels := int(audioCfg.ReceiveChannelCount())
 	sendChannels := int(audioCfg.SendChannelCount())
 	frames := int(audioCfg.FramesPerPacket)
@@ -301,7 +321,10 @@ func newPluginHostStream(streamID uint64, codec *audio.Codec, audioCfg audio.Con
 		audioCfg:      audioCfg,
 		conn:          conn,
 		instance:      instance,
+		buffer:        newStreamReceiveBuffer(DefaultStreamReceiveQueueCapacity, frames, inputCount, DefaultStreamReorderDelay, sendAddr, sendAddr != nil),
+		wakeCh:        make(chan struct{}, 1),
 		readBuf:       make([]byte, audioCfg.MaxPacketSize+1),
+		decodeSamples: make([]float32, inputCount),
 		sendBuf:       make([]byte, 0, audioCfg.SendPacketSize()),
 		inputSamples:  make([]float32, inputCount),
 		outputSamples: make([]float32, outputCount),
@@ -319,6 +342,20 @@ func newPluginHostStream(streamID uint64, codec *audio.Codec, audioCfg audio.Con
 	return s
 }
 
+func (s *pluginHostStream) signal() {
+	select {
+	case s.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *pluginHostStream) Stats() StreamStats {
+	if s == nil {
+		return StreamStats{}
+	}
+	return s.buffer.statsSnapshot()
+}
+
 func (s *pluginHostStream) Start() error {
 	s.mu.Lock()
 	if s.closed {
@@ -331,13 +368,17 @@ func (s *pluginHostStream) Start() error {
 	}
 	s.started = true
 	stopCh := make(chan struct{})
-	doneCh := make(chan struct{})
+	recvDone := make(chan struct{})
+	procDone := make(chan struct{})
 	s.stopCh = stopCh
-	s.doneCh = doneCh
+	s.recvDone = recvDone
+	s.procDone = procDone
 	conn := s.conn
 	s.mu.Unlock()
 	s.logDebugf("stream receive loop starting: id=%d", s.streamID)
-	go s.run(conn, stopCh, doneCh)
+	s.logDebugf("stream process loop starting: id=%d", s.streamID)
+	go s.receiveLoop(conn, stopCh, recvDone)
+	go s.processLoop(stopCh, procDone)
 	return nil
 }
 
@@ -349,11 +390,11 @@ func (s *pluginHostStream) Close() error {
 	}
 	s.closed = true
 	stopCh := s.stopCh
-	doneCh := s.doneCh
+	recvDone := s.recvDone
+	procDone := s.procDone
 	conn := s.conn
-	s.conn = nil
 	s.mu.Unlock()
-	s.logDebugf("stopping stream receive loop: id=%d", s.streamID)
+	s.logDebugf("stopping stream loops: id=%d", s.streamID)
 	if stopCh != nil {
 		close(stopCh)
 	}
@@ -361,19 +402,25 @@ func (s *pluginHostStream) Close() error {
 	if conn != nil {
 		err = conn.Close()
 	}
-	if doneCh != nil {
-		<-doneCh
+	if recvDone != nil {
+		<-recvDone
 	}
+	if procDone != nil {
+		<-procDone
+	}
+	stats := s.buffer.statsSnapshot()
+	s.logDebugf("stream stats: id=%d received=%d accepted=%d dropped=%d invalid=%d source-dropped=%d stale=%d duplicate=%d reordered=%d lost=%d overflow=%d processed=%d output=%d send-errors=%d discontinuity=%d silence=%d",
+		s.streamID, stats.Received, stats.Accepted, stats.Dropped, stats.Invalid, stats.SourceDropped,
+		stats.Stale, stats.Duplicate, stats.Reordered, stats.Lost, stats.QueueOverflow,
+		stats.Processed, stats.OutputPackets, stats.SendErrors, stats.Discontinuity, stats.Silence)
 	return err
 }
 
-func (s *pluginHostStream) run(conn *net.UDPConn, stopCh <-chan struct{}, doneCh chan<- struct{}) {
+func (s *pluginHostStream) receiveLoop(conn *net.UDPConn, stopCh <-chan struct{}, doneCh chan<- struct{}) {
 	defer func() {
-		s.mu.Lock()
-		processed, dropped := s.processed, s.dropped
-		s.mu.Unlock()
+		stats := s.buffer.statsSnapshot()
 		s.logDebugf("stream receive loop stopped: id=%d processed=%d dropped=%d",
-			s.streamID, processed, dropped)
+			s.streamID, stats.Processed, stats.Dropped)
 		close(doneCh)
 	}()
 	for {
@@ -399,75 +446,196 @@ func (s *pluginHostStream) run(conn *net.UDPConn, stopCh <-chan struct{}, doneCh
 		default:
 		}
 		if len(s.inputs) == 0 {
-			// Input-less streams do not receive audio packets. Keep the
-			// socket drained until PWN-303's processing pump drives the
-			// generator clock.
+			// Input-less streams are driven by the processing pump and do
+			// not decode received audio packets.
 			s.logWarnf("dropping audio packet for input-less stream: stream=%d bytes=%d", s.streamID, n)
-			s.mu.Lock()
-			s.dropped++
-			s.mu.Unlock()
+			s.buffer.recordInvalid()
 			continue
 		}
-		packet, err := s.codec.DecodeAudioInto(s.inputSamples, s.readBuf[:n], s.streamID)
+		packet, err := s.codec.DecodeAudioInto(s.decodeSamples, s.readBuf[:n], s.streamID)
 		if err != nil {
 			s.logWarnf("dropping invalid audio packet: stream=%d bytes=%d: %v", s.streamID, n, err)
-			s.mu.Lock()
-			s.dropped++
-			s.mu.Unlock()
+			s.buffer.recordInvalid()
 			continue
 		}
-		if err := s.instance.ProcessFloat(int(packet.Frames), s.inputs, s.outputs); err != nil {
-			s.logWarnf("dropping audio packet after plugin process failed: stream=%d sequence=%d frames=%d: %v",
-				s.streamID, packet.Sequence, packet.Frames, err)
-			s.mu.Lock()
-			s.dropped++
-			s.mu.Unlock()
+		if !s.buffer.insert(packet.SamplePos, packet.Sequence, packet.Flags, packet.Samples, addr, time.Now()) {
+			if s.logEnabled(logging.LevelDebug) {
+				s.logDebugf("dropped received audio packet: stream=%d sequence=%d samplePos=%d",
+					s.streamID, packet.Sequence, packet.SamplePos)
+			}
 			continue
 		}
-		if len(s.outputs) == 0 {
-			s.mu.Lock()
-			s.processed++
-			s.mu.Unlock()
+		s.signal()
+	}
+}
+
+func (s *pluginHostStream) processLoop(stopCh <-chan struct{}, doneCh chan<- struct{}) {
+	defer func() {
+		stats := s.buffer.statsSnapshot()
+		s.logDebugf("stream process loop stopped: id=%d processed=%d output=%d",
+			s.streamID, stats.Processed, stats.OutputPackets)
+		close(doneCh)
+	}()
+	if len(s.inputs) == 0 {
+		s.generatorLoop(stopCh)
+		return
+	}
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		select {
+		case <-stopCh:
+			return
+		default:
+		}
+
+		item, waitUntil, hasWait := s.buffer.next(time.Now())
+		switch item.kind {
+		case streamDequeuePacket:
+			s.buffer.consumeSlot(item.slot, s.inputSamples)
+			s.processBlock(stopCh, item.samplePos, item.sequence, item.flags)
+			continue
+		case streamDequeueMissing:
+			clear(s.inputSamples)
+			if s.logEnabled(logging.LevelDebug) {
+				s.logDebugf("synthesizing missing audio block: stream=%d sequence=%d samplePos=%d",
+					s.streamID, item.sequence, item.samplePos)
+			}
+			s.processBlock(stopCh, item.samplePos, item.sequence, item.flags)
 			continue
 		}
-		output := audio.AudioPacket{
-			Flags:     packet.Flags,
-			StreamID:  packet.StreamID,
-			Sequence:  packet.Sequence,
-			SamplePos: packet.SamplePos,
-			Frames:    packet.Frames,
-			Samples:   s.outputSamples,
-		}
-		encoded, err := s.codec.AppendAudio(s.sendBuf[:0], output)
-		if err != nil {
-			s.logWarnf("dropping audio packet after encode failed: stream=%d sequence=%d: %v",
-				s.streamID, packet.Sequence, err)
-			s.mu.Lock()
-			s.dropped++
-			s.mu.Unlock()
-			continue
-		}
-		s.sendBuf = encoded
-		if _, err := conn.WriteToUDP(encoded, addr); err != nil {
+
+		if hasWait {
+			delay := time.Until(waitUntil)
+			if delay < 0 {
+				delay = 0
+			}
+			if timer == nil {
+				timer = time.NewTimer(delay)
+			} else {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(delay)
+			}
 			select {
 			case <-stopCh:
-				s.logDebugf("stream receive loop stopping: id=%d", s.streamID)
 				return
-			default:
+			case <-timer.C:
+			case <-s.wakeCh:
 			}
-			s.logWarnf("failed to send audio packet: stream=%d sequence=%d destination=%s: %v",
-				s.streamID, packet.Sequence, addr, err)
-			s.mu.Lock()
-			s.dropped++
-			s.mu.Unlock()
 			continue
 		}
-		s.mu.Lock()
-		s.processed++
-		s.mu.Unlock()
-		if s.logEnabled(logging.LevelDebug) {
-			s.logDebugf("audio packet processed: stream=%d sequence=%d frames=%d",
-				s.streamID, packet.Sequence, packet.Frames)
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+		select {
+		case <-stopCh:
+			return
+		case <-s.wakeCh:
 		}
 	}
+}
+
+func (s *pluginHostStream) generatorLoop(stopCh <-chan struct{}) {
+	frames := int(s.audioCfg.FramesPerPacket)
+	sampleRate := s.audioCfg.SampleRate
+	interval := time.Duration(frames) * time.Second / time.Duration(sampleRate)
+	if interval <= 0 {
+		interval = time.Millisecond
+	}
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	var samplePos uint64
+	var sequence uint32
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-timer.C:
+		}
+		select {
+		case <-stopCh:
+			return
+		default:
+		}
+		// Input-less streams do not wait for received audio; synthesize a
+		// silent input block on each packet interval and run the generator.
+		s.processBlock(stopCh, samplePos, sequence, 0)
+		samplePos += uint64(frames)
+		sequence++
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(interval)
+	}
+}
+
+func (s *pluginHostStream) processBlock(stopCh <-chan struct{}, samplePos uint64, sequence uint32, flags audio.Flags) bool {
+	frames := int(s.audioCfg.FramesPerPacket)
+	if err := s.instance.ProcessFloat(frames, s.inputs, s.outputs); err != nil {
+		s.logWarnf("dropping audio packet after plugin process failed: stream=%d sequence=%d samplePos=%d frames=%d: %v",
+			s.streamID, sequence, samplePos, frames, err)
+		s.buffer.recordProcessError()
+		return false
+	}
+	s.buffer.recordProcessed()
+	if len(s.outputs) > 0 {
+		dst := s.buffer.destination()
+		if dst == nil {
+			if s.logEnabled(logging.LevelDebug) {
+				s.logDebugf("audio output dropped without destination: stream=%d sequence=%d samplePos=%d",
+					s.streamID, sequence, samplePos)
+			}
+		} else {
+			output := audio.AudioPacket{
+				Flags:     flags,
+				StreamID:  s.streamID,
+				Sequence:  sequence,
+				SamplePos: samplePos,
+				Frames:    uint16(frames),
+				Samples:   s.outputSamples,
+			}
+			encoded, err := s.codec.AppendAudio(s.sendBuf[:0], output)
+			if err != nil {
+				s.logWarnf("dropping audio packet after encode failed: stream=%d sequence=%d: %v",
+					s.streamID, sequence, err)
+				s.buffer.recordProcessError()
+			} else {
+				s.sendBuf = encoded
+				if _, err := s.conn.WriteToUDP(encoded, dst); err != nil {
+					select {
+					case <-stopCh:
+						return true
+					default:
+					}
+					s.logWarnf("failed to send audio packet: stream=%d sequence=%d destination=%s: %v",
+						s.streamID, sequence, dst, err)
+					s.buffer.recordSendError()
+				} else {
+					s.buffer.recordOutput()
+				}
+			}
+		}
+	}
+	if s.logEnabled(logging.LevelDebug) {
+		s.logDebugf("audio packet processed: stream=%d sequence=%d frames=%d",
+			s.streamID, sequence, frames)
+	}
+	return true
 }
