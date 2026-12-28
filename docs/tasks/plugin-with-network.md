@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304 完了、PWN-305 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305 完了、PWN-306 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -376,16 +376,17 @@
 
 - **優先度**: High
 - **依存**: PWN-302, PWN-303, PWN-304
+- **状態**: 完了
 - **作業**:
-  - [ ] 既存の `network/loopback` ハーネスを拡張し、VST2 / VST3 / CLAP の各プラグインフィクスチャを任意選択して実行できるようにする。
-  - [ ] 非対称チャネル、0 入力、0 出力、異なる `framesPerPacket`、連続処理、パラメータ設定による出力変化を loopback で検証する。
-  - [ ] 不正パケット、重複・順序入れ替え・欠落、ストリーム途中停止、プラグインホストクラッシュ、クライアント切断、タイムアウト、後始末（プロセス・UDP ポート・TCP 待ち受けの残留なし）を確認する。
-  - [ ] 既存の `gain` フィクスチャのゴールデン比較テストを維持し、新規経路でも同じ期待値が得られることを確認する。
-  - [ ] テストは実 JACK サーバ / 実 X11 サーバなしで実行でき、`-short` ではネイティブフィクスチャビルドを既存方針どおり省略する。
+  - [x] 既存の `network/loopback` ハーネスを拡張し、VST2 / VST3 / CLAP の各プラグインフィクスチャを任意選択して実行できるようにする。
+  - [x] 非対称チャネル、0 入力、0 出力、異なる `framesPerPacket`、連続処理、パラメータ設定による出力変化を loopback で検証する。
+  - [x] 不正パケット、重複・順序入れ替え・欠落、ストリーム途中停止、プラグインホストクラッシュ、クライアント切断、タイムアウト、後始末（プロセス・UDP ポート・TCP 待ち受けの残留なし）を確認する。
+  - [x] 既存の `gain` フィクスチャのゴールデン比較テストを維持し、新規経路でも同じ期待値が得られることを確認する。
+  - [x] テストは実 JACK サーバ / 実 X11 サーバなしで実行でき、`-short` ではネイティブフィクスチャビルドを既存方針どおり省略する。
 - **完了条件 / テスト**:
-  - [ ] `CGO_LDFLAGS=-L/lib go test ./network/... ./runtime/pwnet-... ./cmd/pwnet-... -count=1` が成功する。
-  - [ ] `-short` テストと `go vet` が成功する。
-  - [ ] 異常系テストでゾンビプロセス、待ち受けソケット、goroutine リークが残らない。
+  - [x] `CGO_LDFLAGS=-L/lib go test ./network/... ./runtime/pwnet-... ./cmd/pwnet-... -count=1` が成功する。
+  - [x] `-short` テストと `go vet` が成功する。
+  - [x] 異常系テストでゾンビプロセス、待ち受けソケット、goroutine リークが残らない。
 
 ---
 
