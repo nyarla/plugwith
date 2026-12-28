@@ -3,6 +3,7 @@ package clap
 import (
 	"errors"
 	"math"
+	"runtime"
 	"sync"
 	"testing"
 )
@@ -513,6 +514,10 @@ func TestProcessContext(t *testing.T) {
 
 func TestEnterAudioThread(t *testing.T) {
 	t.Parallel()
+	// EnterAudioThread and ProcessFloat must run on the same OS thread so the
+	// plugin's CLAP thread-check observes the audio-thread TLS flag.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	inst := openFixture(t, "gain", OpenOptions{})
 	activateFixture(t, inst)
 	leave := inst.EnterAudioThread()

@@ -195,6 +195,7 @@ typedef struct gain_plugin {
 
 	double params[11];
 	bool   extra_param;
+	bool   drop_last_param;
 	uint32_t host_flags;
 	int      timer_ticks;
 	int      main_thread_calls;
@@ -544,7 +545,11 @@ static double gain_param_value(gain_plugin *p, clap_id id) {
 static uint32_t gain_params_count(const clap_plugin_t *plugin) {
 	gain_plugin *p = gain_of(plugin);
 	GAIN_THREAD_TRACE("params_count", p->host);
-	return p->extra_param ? 11 : 10;
+	uint32_t count = p->extra_param ? 11 : 10;
+	if (p->drop_last_param && count > 0) {
+		count--;
+	}
+	return count;
 }
 
 static bool gain_params_get_info(const clap_plugin_t *plugin, uint32_t index,
@@ -1160,6 +1165,18 @@ static clap_process_status gain_process(const clap_plugin_t *plugin,
 		return CLAP_PROCESS_ERROR;
 	}
 	p->process_count++;
+	if (!p->drop_last_param &&
+	    getenv("PWCLAP_PARAM_DROP_AFTER_PROCESS") != NULL) {
+		p->drop_last_param = true;
+		if (p->host != NULL && p->host->get_extension != NULL) {
+			const clap_host_params_t *params =
+				(const clap_host_params_t *)p->host->get_extension(p->host,
+					CLAP_EXT_PARAMS);
+			if (params != NULL && params->rescan != NULL) {
+				params->rescan(p->host, CLAP_PARAM_RESCAN_ALL);
+			}
+		}
+	}
 #if PWCLAP_PROCESS_ERROR_AFTER
 	if (p->process_count > PWCLAP_PROCESS_ERROR_AFTER) {
 		return CLAP_PROCESS_ERROR;

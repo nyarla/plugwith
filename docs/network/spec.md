@@ -589,7 +589,12 @@ MIDI エコーを有効にし、ソース単体のデフォルトビルドは従
 - パラメータは既存の `gain` / `plugin` が ID・index・正規化値・表示値・
   読み取り専用（CLAP / VST3）・ステップ数（整数範囲 / switch / list）を
   持つ。`*-param-step` は処理ブロックごとにパラメータを変化させて
-  output parameter change を発生させる。
+  output parameter change を発生させる。PWN-204 の再スキャン検証用に、
+  CLAP の `gain` は `PWCLAP_PARAM_DROP_AFTER_PROCESS` が設定されていると
+  最初の処理ブロックで末尾パラメータを隠して `CLAP_PARAM_RESCAN_ALL` を
+  要求し、VST3 の `gain` は `PW_VST3_FIXTURE_DROP_LAST_ON_TRIGGER` が
+  設定されていると Trigger（ID 2）の設定で末尾パラメータを隠して
+  `restartComponent` を要求する。既定ビルドのパラメータ構成は変えない。
 - MIDI は既存の `gain` / `gain` / `plugin` がノート・CC（VST2 / CLAP）・
   SysEx を入力イベントのフレーム位置のまま出力へエコーする。VST3 の
   `gain-midi-cc` は `IMidiMapping` で CC 7（channel 0）をパラメータ ID 1 に

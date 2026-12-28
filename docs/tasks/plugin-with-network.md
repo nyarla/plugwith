@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203 完了、PWN-204 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204 完了、PWN-301 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -293,14 +293,15 @@
 
 - **優先度**: Medium
 - **依存**: PWN-202, PWN-203
+- **状態**: 完了
 - **作業**:
-  - [ ] VST2 の index ベース識別、VST3 / CLAP の安定 ID ベース識別、プログラムチェンジパラメータなどの能力差をテストで固定する。
-  - [ ] 有限値チェック、範囲外、読み取り専用、既定値と現在値の区別、表示値の取得、同時 set/get、再接続後の再取得を検証する。
-  - [ ] CLAP のパラメータ再スキャンや VST3 の restart/rescan 要求があるフィクスチャで、一覧再取得と古い ID の拒否を確認する。
-  - [ ] パラメータ設定中のオーディオ処理結果が破綻しないこと、`go test -race` で競合がないことを確認する。
+  - [x] VST2 の index ベース識別、VST3 / CLAP の安定 ID ベース識別、プログラムチェンジパラメータなどの能力差をテストで固定する。
+  - [x] 有限値チェック、範囲外、読み取り専用、既定値と現在値の区別、表示値の取得、同時 set/get、再接続後の再取得を検証する。
+  - [x] CLAP のパラメータ再スキャンや VST3 の restart/rescan 要求があるフィクスチャで、一覧再取得と古い ID の拒否を確認する。
+  - [x] パラメータ設定中のオーディオ処理結果が破綻しないこと、`go test -race` で競合がないことを確認する。
 - **完了条件 / テスト**:
-  - [ ] 3 形式それぞれのパラメータ API テストが成功する。
-  - [ ] エラーコードとメッセージが利用者にとって区別可能で、テストで固定されている。
+  - [x] 3 形式それぞれのパラメータ API テストが成功する。
+  - [x] エラーコードとメッセージが利用者にとって区別可能で、テストで固定されている。
 
 ---
 

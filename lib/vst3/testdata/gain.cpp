@@ -70,6 +70,20 @@ int32 envInt(const char* name, int32 fallback)
 	return static_cast<int32>(std::strtol(value, nullptr, 0));
 }
 
+// fixtureParameterCount allows tests to hide trailing parameters after a
+// restartComponent request. The default remains kFixtureParameterCount.
+int32 fixtureParameterCount(bool dropLast)
+{
+	int32 count = envInt("PW_VST3_FIXTURE_PARAM_COUNT", kFixtureParameterCount);
+	if (count < 0)
+		count = 0;
+	if (count > kFixtureParameterCount)
+		count = kFixtureParameterCount;
+	if (dropLast && count > 0)
+		count--;
+	return count;
+}
+
 class RefCounted
 {
 public:
@@ -721,11 +735,13 @@ public:
 		return kResultOk;
 	}
 
-	int32 PLUGIN_API getParameterCount() override { return kFixtureParameterCount; }
+	int32 PLUGIN_API getParameterCount() override { return fixtureParameterCount(drop_last_param_); }
 
 	tresult PLUGIN_API getParameterInfo(int32 index, ParameterInfo& info) override
 	{
 		std::memset(&info, 0, sizeof(info));
+		if (index < 0 || index >= fixtureParameterCount(drop_last_param_))
+			return kInvalidArgument;
 		if (index == 0)
 		{
 			info.id = 0;
@@ -849,18 +865,20 @@ public:
 
 	ParamValue PLUGIN_API getParamNormalized(ParamID id) override
 	{
-		if (id < 0 || id >= kFixtureParameterCount)
+		if (id >= static_cast<ParamID>(fixtureParameterCount(drop_last_param_)))
 			return 0.0;
 		return values_[id];
 	}
 
 	tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue value) override
 	{
-		if (id < 0 || id >= kFixtureParameterCount)
+		if (id >= static_cast<ParamID>(fixtureParameterCount(drop_last_param_)))
 			return kInvalidArgument;
 		values_[id] = std::max(0.0, std::min(1.0, value));
 		if (id == 2 && value >= 0.5 && handler_ != nullptr)
 		{
+			if (std::getenv("PW_VST3_FIXTURE_DROP_LAST_ON_TRIGGER") != nullptr)
+				drop_last_param_ = true;
 			handler_->performEdit(0, 0.25);
 			handler_->restartComponent(envInt("PW_VST3_FIXTURE_RESTART_FLAGS", kParamValuesChanged));
 		}
@@ -963,6 +981,7 @@ private:
 	// The macro-enabled fifth element is value-initialized to zero.
 	double values_[kFixtureParameterCount] = {0.5, 1.0, 0.0, 0.5};
 	IComponentHandler* handler_ = nullptr;
+	bool drop_last_param_ = false;
 };
 
 class Factory final : public IPluginFactory2, public RefCounted
