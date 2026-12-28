@@ -474,10 +474,14 @@ func TestPWN204ParameterSetDuringProcessingAllFormats(t *testing.T) {
 
 			stop := make(chan struct{})
 			errCh := make(chan error, 4)
+			started := make(chan struct{})
+			var startOnce sync.Once
+			signalStarted := func() { startOnce.Do(func() { close(started) }) }
 			var wg sync.WaitGroup
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
+				defer signalStarted()
 				blocks := 0
 				for {
 					select {
@@ -495,6 +499,7 @@ func TestPWN204ParameterSetDuringProcessingAllFormats(t *testing.T) {
 						return
 					}
 					blocks++
+					signalStarted()
 					first := float64(outputs[0][0])
 					if math.IsNaN(first) || math.IsInf(first, 0) || !matchesGain(first) {
 						errCh <- fmt.Errorf("block %d output[0][0] = %v, want %v or %v",
@@ -516,6 +521,9 @@ func TestPWN204ParameterSetDuringProcessingAllFormats(t *testing.T) {
 			}()
 			go func() {
 				defer wg.Done()
+				// Ensure at least one audio block has been processed before
+				// the parameter loop can stop the processing goroutine.
+				<-started
 				for iteration := 0; iteration < 30; iteration++ {
 					value := 0.25
 					if iteration%2 == 1 {
@@ -523,14 +531,17 @@ func TestPWN204ParameterSetDuringProcessingAllFormats(t *testing.T) {
 					}
 					if _, perr := instance.SetParam(nil, tc.paramID, value); perr != nil {
 						errCh <- perr
+						close(stop)
 						return
 					}
 					if _, perr := instance.GetParam(nil, tc.paramID); perr != nil {
 						errCh <- perr
+						close(stop)
 						return
 					}
 					if _, perr := instance.ListParams(); perr != nil {
 						errCh <- perr
+						close(stop)
 						return
 					}
 				}
