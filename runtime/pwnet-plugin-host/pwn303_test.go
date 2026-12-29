@@ -173,6 +173,21 @@ func pwn303WaitPacket(t *testing.T, ch <-chan pwn303CapturedPacket) pwn303Captur
 	}
 }
 
+func pwn303WaitStats(t *testing.T, stream *pluginHostStream, what string, cond func(StreamStats) bool) StreamStats {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		stats := stream.Stats()
+		if cond(stats) {
+			return stats
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s; stats = %+v", what, stats)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func pwn303NewState(t *testing.T, path string, frames uint16, clock *fakeStreamClock, hook func([]byte, *net.UDPAddr) error) (*runtimeState, *PluginInstance, *audio.Codec) {
 	t.Helper()
 	cfg := pluginTestConfig(t, path)
@@ -319,7 +334,9 @@ func TestPWN303ContinuousPumpClockOutputAndSilence(t *testing.T) {
 	}
 
 	stream := state.audioStream(streamID)
-	stats := stream.Stats()
+	stats := pwn303WaitStats(t, stream, "continuous pump stats", func(stats StreamStats) bool {
+		return stats.Processed >= 3 && stats.OutputPackets >= 3 && stats.Lost >= 2 && stats.Accepted >= 1
+	})
 	if stats.Processed != 3 || stats.OutputPackets != 3 || stats.Lost != 2 ||
 		stats.Accepted != 1 || stats.ProcessErrors != 0 || stats.SendErrors != 0 {
 		t.Fatalf("stream stats = %+v, want processed=3 output=3 lost=2 accepted=1", stats)
@@ -405,11 +422,10 @@ func TestPWN303SendErrorsDoNotStopPump(t *testing.T) {
 	_ = pwn303WaitPacket(t, captured)
 	clock.advanceToNextTimer(t)
 	_ = pwn303WaitPacket(t, captured)
-	deadline := time.Now().Add(2 * time.Second)
-	for state.audioStream(streamID).Stats().Processed < 3 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	stats := state.audioStream(streamID).Stats()
+	stream := state.audioStream(streamID)
+	stats := pwn303WaitStats(t, stream, "send error pump stats", func(stats StreamStats) bool {
+		return stats.Processed >= 3 && stats.SendErrors >= 1 && stats.OutputPackets >= 2
+	})
 	if stats.Processed != 3 || stats.SendErrors != 1 || stats.OutputPackets != 2 {
 		t.Fatalf("stats after send error = %+v, want processed=3 send-errors=1 output=2", stats)
 	}
