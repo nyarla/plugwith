@@ -596,10 +596,14 @@ func (c *ConnectionCreate) validate() *Error {
 }
 
 // ConnectionInfo is the success result payload for connection.create.
+// StartSamplePos is the instance-wide sample position at which both source and
+// destination streams begin. It is zero for the first stream and may be
+// omitted by older nodes.
 type ConnectionInfo struct {
-	ConnectionID string      `json:"connectionId"`
-	StreamID     uint64      `json:"streamId"`
-	State        StreamState `json:"state,omitempty"`
+	ConnectionID   string      `json:"connectionId"`
+	StreamID       uint64      `json:"streamId"`
+	State          StreamState `json:"state,omitempty"`
+	StartSamplePos uint64      `json:"startSamplePos,omitempty"`
 }
 
 func (c *ConnectionInfo) validate() *Error {
@@ -725,9 +729,13 @@ func (s *StreamOpen) validate() *Error {
 	return nil
 }
 
-// StreamStart is the stream.start request payload.
+// StreamStart is the stream.start request payload. StartSamplePos is an
+// optional instance-wide start position supplied by the daemon to the source
+// endpoint after the destination stream has started. When omitted the source
+// uses its configured start position (zero by default).
 type StreamStart struct {
-	StreamID uint64 `json:"streamId"`
+	StreamID       uint64  `json:"streamId"`
+	StartSamplePos *uint64 `json:"startSamplePos,omitempty"`
 }
 
 func (s *StreamStart) validate() *Error {

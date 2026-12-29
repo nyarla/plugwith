@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309 完了、PWN-310 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310 完了、PWN-401 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -463,16 +463,17 @@
 
 - **優先度**: High
 - **依存**: PWN-105, PWN-308, PWN-309
+- **状態**: 完了
 - **作業**:
-  - [ ] PWN-105 で追加した MIDI フィクスチャを使い、VST2 / VST3 / CLAP の MIDI 入力→プラグイン→MIDI 出力を loopback で検証する。ノートオン/オフ、CC、SysEx のパススルーまたは既知変換を確認する。
-  - [ ] 音声 + MIDI の同時ストリーム、MIDI 専用（音声入出力なし）プラグイン、音声のみで MIDI ポートなしのプラグインを検証する。
-  - [ ] 不正な MIDI ペイロード（切り詰め、frameOffset 範囲外、length 不一致、未知ストリーム、SysEx の上限超過）、イベント順序入れ替え・重複・欠落、ストリーム途中停止、プラグインホストクラッシュ、クライアント切断、後始末（プロセス・UDP ポート・TCP 待ち受けの残留なし）を確認する。
-  - [ ] MIDI イベントの `samplePos` / `frameOffset` が音声ブロックのサンプル位置と一致し、音声と MIDI の同時処理でタイムラインがずれないことを検証する。
-  - [ ] 既存の音声 `gain` ゴールデン比較テストと `-short` の挙動を維持する。
+  - [x] PWN-105 で追加した MIDI フィクスチャを使い、VST2 / VST3 / CLAP の MIDI 入力→プラグイン→MIDI 出力を loopback で検証する。ノートオン/オフ、CC、SysEx のパススルーまたは既知変換を確認する。
+  - [x] 音声 + MIDI の同時ストリーム、MIDI 専用（音声入出力なし）プラグイン、音声のみで MIDI ポートなしのプラグインを検証する。
+  - [x] 不正な MIDI ペイロード（切り詰め、frameOffset 範囲外、length 不一致、未知ストリーム、SysEx の上限超過）、イベント順序入れ替え・重複・欠落、ストリーム途中停止、プラグインホストクラッシュ、クライアント切断、後始末（プロセス・UDP ポート・TCP 待ち受けの残留なし）を確認する。
+  - [x] MIDI イベントの `samplePos` / `frameOffset` が音声ブロックのサンプル位置と一致し、音声と MIDI の同時処理でタイムラインがずれないことを検証する。
+  - [x] 既存の音声 `gain` ゴールデン比較テストと `-short` の挙動を維持する。
 - **完了条件 / テスト**:
-  - [ ] `CGO_LDFLAGS=-L/lib go test ./network/... ./runtime/pwnet-... ./cmd/pwnet-... -count=1` が成功する。
-  - [ ] MIDI を含むループバック・異常系テストが実 JACK / 実 X11 なしで成功する。
-  - [ ] 異常系テストでプロセス・ソケット・goroutine の残留がない。
+  - [x] `CGO_LDFLAGS=-L/lib go test ./network/... ./runtime/pwnet-... ./cmd/pwnet-... -count=1` が成功する。
+  - [x] MIDI を含むループバック・異常系テストが実 JACK / 実 X11 なしで成功する。
+  - [x] 異常系テストでプロセス・ソケット・goroutine の残留がない。
 
 ---
 

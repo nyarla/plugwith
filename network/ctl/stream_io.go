@@ -456,9 +456,25 @@ func (e *audioStreamIO) runGenericSender() {
 	if interval <= 0 {
 		interval = time.Millisecond
 	}
-	next := time.Now().Add(interval)
 	seq := uint32(0)
 	samplePos := e.startSamplePos
+	if e.startSamplePos > 0 {
+		// A stream joining an already running instance must lead the
+		// destination processing pump by one block. Send the first two
+		// blocks immediately; subsequent blocks then run one interval ahead
+		// of the nominal wall-clock schedule.
+		for i := 0; i < 2; i++ {
+			select {
+			case <-e.stopCh:
+				return
+			default:
+			}
+			e.sendGenericPacket(seq, samplePos)
+			seq++
+			samplePos += uint64(frames)
+		}
+	}
+	next := time.Now().Add(interval)
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {

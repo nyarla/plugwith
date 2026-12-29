@@ -219,11 +219,17 @@ func (c *Client) handleStreamStart(req *proto.Message) (any, *proto.Error) {
 		stream.state = proto.StreamStarted
 		if stream.config != nil {
 			cfg := cloneStreamConfig(*stream.config)
+			if payload.StartSamplePos != nil {
+				cfg.StartSamplePos = *payload.StartSamplePos
+			}
 			genericCfg = &cfg
 		}
 	} else if c.pendingStream != nil {
 		original := c.pendingStream
 		cfg := cloneStreamConfig(*original)
+		if payload.StartSamplePos != nil {
+			cfg.StartSamplePos = *payload.StartSamplePos
+		}
 		media := normalizeStreamMedia(cfg.Media)
 		if existing := c.streamForMediaLocked(media); existing != nil {
 			c.mu.Unlock()

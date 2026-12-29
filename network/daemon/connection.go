@@ -34,6 +34,7 @@ type Connection struct {
 	AudioOut            uint16
 	SampleRate          uint32
 	FramesPerPacket     uint16
+	StartSamplePos      uint64
 	State               proto.StreamState
 	Error               *proto.Error
 	CreatedAt           time.Time
@@ -59,6 +60,7 @@ type connectionState struct {
 	audioOut            uint16
 	sampleRate          uint32
 	framesPerPacket     uint16
+	startSamplePos      uint64
 	state               proto.StreamState
 	lastErr             *proto.Error
 	sourceClosed        bool
@@ -128,6 +130,7 @@ func connectionSnapshot(conn *connectionState) Connection {
 		AudioOut:            conn.audioOut,
 		SampleRate:          conn.sampleRate,
 		FramesPerPacket:     conn.framesPerPacket,
+		StartSamplePos:      conn.startSamplePos,
 		State:               conn.state,
 		CreatedAt:           conn.createdAt,
 		UpdatedAt:           conn.updatedAt,
@@ -443,7 +446,11 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 
 	// Prepare the receiving endpoint before the sending endpoint starts
 	// producing audio. The receiver is opened in the created state above and
-	// must be started before the source can send its first UDP packet.
+	// must be started before the source can send its first UDP packet. The
+	// destination's startSamplePos anchors both streams on the instance's
+	// shared sample timeline.
+	var startSamplePos uint64
+	destinationStarted := false
 	if destination.nodeID != source.nodeID {
 		destStartCtx, destStartCancel := s.nodeContext(s.opts.RequestTimeout)
 		msg, err = s.Request(destStartCtx, destination.nodeID, proto.TypeStreamStart, sessionID, &proto.StreamStart{StreamID: streamID})
@@ -468,10 +475,17 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 			return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
 				"stream.start returned state %q, want %q", destStarted.State, proto.StreamStarted)
 		}
+		startSamplePos = destStarted.StartSamplePos
+		destinationStarted = true
 	}
 
+	sourceStart := &proto.StreamStart{StreamID: streamID}
+	if destinationStarted {
+		startPos := startSamplePos
+		sourceStart.StartSamplePos = &startPos
+	}
 	startCtx, startCancel := s.nodeContext(s.opts.RequestTimeout)
-	msg, err = s.Request(startCtx, source.nodeID, proto.TypeStreamStart, sessionID, &proto.StreamStart{StreamID: streamID})
+	msg, err = s.Request(startCtx, source.nodeID, proto.TypeStreamStart, sessionID, sourceStart)
 	startCancel()
 	if err != nil {
 		_, structured := proto.AsError(err)
@@ -493,6 +507,9 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 		return nil, connectionProtoError(proto.ErrorCodeInvalidMessage,
 			"stream.start returned state %q, want %q", started.State, proto.StreamStarted)
 	}
+	if !destinationStarted {
+		startSamplePos = started.StartSamplePos
+	}
 
 	now = time.Now()
 	s.sessionMu.Lock()
@@ -510,6 +527,7 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 		return nil, connectionProtoError(proto.ErrorCodeUnknownSession, "session %q is %s", req.SessionID, state)
 	}
 	current.state = proto.StreamStarted
+	current.startSamplePos = startSamplePos
 	current.updatedAt = now
 	if sess.state == proto.SessionConfiguring {
 		sess.state = proto.SessionRunning
@@ -527,14 +545,15 @@ func (s *Server) handleConnectionCreate(ctx context.Context, node Node, req *pro
 	}
 	sess.updatedAt = now
 	s.sessionMu.Unlock()
-	s.logInfof("connection created: id=%s session=%s stream=%d source=%s/%s destination=%s/%s media=%s channels=%d/%d sample-rate=%d frames=%d",
+	s.logInfof("connection created: id=%s session=%s stream=%d source=%s/%s destination=%s/%s media=%s channels=%d/%d sample-rate=%d frames=%d start-sample-pos=%d",
 		connID, sessionID, streamID, source.nodeID, source.instanceID, destination.nodeID, destination.instanceID,
-		media, audioIn, audioOut, sampleRate, framesPerPacket)
+		media, audioIn, audioOut, sampleRate, framesPerPacket, startSamplePos)
 
 	return &proto.ConnectionInfo{
-		ConnectionID: connID,
-		StreamID:     streamID,
-		State:        proto.StreamStarted,
+		ConnectionID:   connID,
+		StreamID:       streamID,
+		State:          proto.StreamStarted,
+		StartSamplePos: startSamplePos,
 	}, nil
 }
 
