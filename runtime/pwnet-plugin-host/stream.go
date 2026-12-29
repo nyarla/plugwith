@@ -413,6 +413,17 @@ func (r *runtimeState) startStream(streamID uint64) (*pluginhost.StreamStartResu
 		r.logWarnf("stream.start failed: stream=%d: %v", streamID, err)
 		return nil, invalid("%v", err)
 	}
+	holdFrames := 0
+	var holdRate uint32
+	switch typed := stream.(type) {
+	case *pluginHostStream:
+		holdFrames = int(typed.audioCfg.FramesPerPacket)
+		holdRate = typed.audioCfg.SampleRate
+	case *pluginHostMIDIStream:
+		holdFrames = int(typed.config.FramesPerPacket)
+		holdRate = typed.config.SampleRate
+	}
+	r.holdPump(pumpInterval(holdFrames, holdRate) + r.streamReorderDelayOrDefault())
 	r.ensureDispatcher()
 	r.pumpOpMu.Unlock()
 	r.ensurePump()

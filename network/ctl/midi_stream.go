@@ -282,14 +282,6 @@ func (e *midiStreamIO) runSender() {
 	if interval <= 0 {
 		interval = time.Millisecond
 	}
-	if e.startSamplePos > 0 {
-		// A stream joining an already running instance must lead the
-		// destination processing pump by one block. Send the first two
-		// blocks immediately; subsequent blocks then run one interval ahead
-		// of the nominal wall-clock schedule.
-		e.sendNextBlock()
-		e.sendNextBlock()
-	}
 	next := time.Now().Add(interval)
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()

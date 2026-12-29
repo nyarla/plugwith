@@ -82,6 +82,11 @@ type runtimeState struct {
 	pumpStop    chan struct{}
 	pumpDone    chan struct{}
 
+	pumpTimingMu  sync.Mutex
+	pumpReset     chan struct{}
+	pumpHoldUntil time.Time
+	pumpTicks     uint64
+
 	frameClockMu sync.Mutex
 	frameClock   *instanceFrameClock
 

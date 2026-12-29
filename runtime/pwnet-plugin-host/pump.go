@@ -86,11 +86,17 @@ func (r *runtimeState) ensurePump() {
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
+	reset := make(chan struct{}, 1)
+	r.pumpTimingMu.Lock()
+	r.pumpReset = reset
+	r.pumpHoldUntil = time.Time{}
+	r.pumpTicks = 0
+	r.pumpTimingMu.Unlock()
 	r.pumpRunning = true
 	r.pumpStop = stop
 	r.pumpDone = done
 	r.pumpMu.Unlock()
-	go r.runPump(stop, done)
+	go r.runPump(stop, done, reset)
 }
 
 // stopPump stops the shared pump and waits for its goroutine to exit. It is
@@ -112,9 +118,56 @@ func (r *runtimeState) stopPump() {
 	close(stop)
 	r.pumpMu.Unlock()
 	<-done
+	r.pumpTimingMu.Lock()
+	r.pumpReset = nil
+	r.pumpHoldUntil = time.Time{}
+	r.pumpTicks = 0
+	r.pumpTimingMu.Unlock()
 }
 
-func (r *runtimeState) runPump(stop <-chan struct{}, done chan<- struct{}) {
+// holdPump delays the shared processing pump until at least d from now so a
+// stream joining an already ticking instance has time to deliver its first
+// input blocks before the pump advances past them.
+func (r *runtimeState) holdPump(d time.Duration) {
+	if r == nil || d <= 0 {
+		return
+	}
+	deadline := r.streamClockOrDefault().Now().Add(d)
+	r.pumpTimingMu.Lock()
+	if r.pumpTicks == 0 || r.pumpReset == nil {
+		r.pumpTimingMu.Unlock()
+		return
+	}
+	if deadline.After(r.pumpHoldUntil) {
+		r.pumpHoldUntil = deadline
+	}
+	reset := r.pumpReset
+	r.pumpTimingMu.Unlock()
+	select {
+	case reset <- struct{}{}:
+	default:
+	}
+}
+
+func (r *runtimeState) pumpHoldDeadline() time.Time {
+	if r == nil {
+		return time.Time{}
+	}
+	r.pumpTimingMu.Lock()
+	defer r.pumpTimingMu.Unlock()
+	return r.pumpHoldUntil
+}
+
+func (r *runtimeState) recordPumpTick() {
+	if r == nil {
+		return
+	}
+	r.pumpTimingMu.Lock()
+	r.pumpTicks++
+	r.pumpTimingMu.Unlock()
+}
+
+func (r *runtimeState) runPump(stop <-chan struct{}, done chan<- struct{}, reset <-chan struct{}) {
 	defer close(done)
 	clock := r.streamClockOrDefault()
 	reorderDelay := r.streamReorderDelayOrDefault()
@@ -129,11 +182,16 @@ func (r *runtimeState) runPump(stop <-chan struct{}, done chan<- struct{}) {
 			return
 		default:
 		}
+		if hold := r.pumpHoldDeadline(); hold.After(next) {
+			next = hold
+		}
 		if clock.Now().Before(next) {
 			timer.ResetAt(next)
 			select {
 			case <-stop:
 				return
+			case <-reset:
+				continue
 			case <-timer.C():
 			}
 			continue
@@ -168,6 +226,9 @@ func (r *runtimeState) failPumpStreams(audioStream *pluginHostStream, midiStream
 func (r *runtimeState) processPumpTick() (processed bool, frames int, sampleRate uint32) {
 	r.pumpOpMu.Lock()
 	defer r.pumpOpMu.Unlock()
+	if hold := r.pumpHoldDeadline(); !hold.IsZero() && r.streamClockOrDefault().Now().Before(hold) {
+		return false, 0, 0
+	}
 	audioStream, midiStream := r.activePumpStreams()
 	if audioStream == nil && midiStream == nil {
 		return false, 0, 0
@@ -210,6 +271,7 @@ func (r *runtimeState) processPumpTick() (processed bool, frames int, sampleRate
 		midiStream.flushPending(samplePos + uint64(frames))
 	}
 	r.frameClockRef().Advance(uint64(frames))
+	r.recordPumpTick()
 	return true, frames, sampleRate
 }
 
