@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-310 および PWN-401 まで実装済み（PWN-402 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-310、PWN-401、PWN-402 まで実装済み（PWN-403 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -2302,8 +2302,33 @@ repeat:
   ベストエフォートで行う。`SIGINT` / `SIGTERM`、JACK shutdown、制御接続断、
   `event.instance_lost` / `event.stream_state`（failed）を検知して安全に終了する。
   PWN-401 の JACK 実装は接続・ポート登録・activate までの薄いインターフェースと
-  プレースホルダ callback であり、リアルタイムな音声/MIDI ブリッジは PWN-402 で
-  追加する。
+  プレースホルダ callback であった。
+- PWN-402 で `runtime/pwnet-jack` にリアルタイムな音声/MIDI ブリッジを追加した。
+  JACK 依存はポート登録・コールバック・音声バッファ・MIDI バッファ読み書きを
+  含む薄い `Jack` インターフェースに包み、実装は go-jack を使い、テストは偽 JACK
+  で process callback を直接駆動する。process callback は割り当て・ロック・
+  ネットワーク待ち・ログ出力を行わず、事前確保した固定容量リングへ音声フレームと
+  MIDI イベントをコピーする。リングはスロット単位の原子的な状態で producer と
+  consumer を分離し、容量溢れ時は古いデータを上書きして統計を更新する。JACK
+  バッファが `framesPerPacket` より大きい場合は複数のスロットへ分割し、小さい
+  場合は複数サイクル分をリングで結合する。出力音声リングが空のときは無音を書き、
+  MIDI 出力がないサイクルはイベントを書かない。MIDI のみのプラグインでも process
+  callback がフレームクロックを進める。
+- ブリッジのネットワーク goroutine は固定容量リングと ctl の汎用音声/MIDI
+  ストリーム API の間で `framesPerPacket` 単位の送受信を行い、ctl 側の送受信
+  カーソル（`AudioSendSamplePos` / `MIDISendSamplePos`）に JACK のフレーム時計を
+  合わせる。MIDI 入力は JACK サイクル内のフレーム位置をストリームの絶対
+  `samplePos` へ変換し、受信した MIDI イベントは同じ軸から JACK サイクルの
+  `frameOffset` へ逆変換して `midi_out` に書く。音声と MIDI の両ストリームがある
+  場合は、起動時に音声入力リングへリード分の無音を入れて音声フレームと MIDI の
+  `samplePos` の時間関係を揃える。SysEx を含むペイロード上限超過イベントは送信
+  せず警告と統計に記録する。JACK のサンプルレート変更コールバックは再サンプリング
+  せずエラーとしてクライアントを終了させ、buffer-size 変更は受け入れて
+  リング・処理ブロックの分割結合を継続する。xrun・リングのオーバーラン/アンダー
+  ラン・ネットワーク損失・latency / tail はオーディオスレッド外の周期ログと終了
+  ログで確認できる。終了時はブリッジのネットワーク goroutine を停止してから
+  JACK クライアントを deactivate し、ポート登録解除と close を行うため、
+  process callback が解放済みポートへ触れない。
 
 ### 既存 PoC と runbook の互換性
 

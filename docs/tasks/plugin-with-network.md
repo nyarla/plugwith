@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310, PWN-401 完了、PWN-402 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310, PWN-401, PWN-402 完了、PWN-403 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -507,21 +507,22 @@
 
 - **優先度**: High
 - **依存**: PWN-308, PWN-401
+- **状態**: 完了
 - **作業**:
-  - [ ] JACK 依存を薄いインターフェース（ポート登録、process/sample-rate/buffer-size/shutdown コールバック、ポート名、JACK MIDI バッファの読み書きなど）で包み、テストでは偽 JACK 実装を使えるようにする。実装は既存 `github.com/xthexder/go-jack` を利用する。
-  - [ ] インスタンスの実ポート数に応じて `audio_in_N` / `audio_out_N` を登録し、MIDI 入力/出力能力に応じて `midi_in` / `midi_out` を登録する。入力/出力チャネル数が 0 の方向は音声ポートを作らず、MIDI 非対応の方向は MIDI ポートを作らない。音声ポートも MIDI ポートもないプラグインは起動エラーまたは警告として扱う。
-  - [ ] JACK のサンプルレートがセッションと異なる場合は起動を拒否する。サンプルレート変更コールバックでは再サンプリングせず、エラー終了または明示的な停止として扱う（PWN-001 の方針に従う）。
-  - [ ] JACK の process callback をリアルタイム安全にする: 割り当て・ロック・チャネル送信・ログ出力を行わず、事前確保した入出力リングへコピーするだけにする。JACK バッファが `framesPerPacket` より大きい場合は複数パケットへ分割し、小さい場合はリングを介して結合する。出力リングが空のときは無音を書く。
-  - [ ] JACK MIDI の process callback では、`midi_in` のイベントを読み取ってフレーム位置付きで MIDI 入力リングへ積み、MIDI 出力リングのイベントをその JACK サイクルのフレーム位置へスケジュールして `midi_out` へ書く。音声と同じサンプル位置軸を使い、音声バッファと MIDI イベントの時間関係を維持する。MIDI のみのプラグインでも process callback がクロックを進める。
-  - [ ] ネットワーク側の goroutine が入力リングからパケットを生成して送信し、受信パケットを検証して出力リングへ入れる。音声と MIDI の両方で容量溢れ時に古いデータを落として統計を更新し、JACK callback をブロックしない。SysEx のサイズ上限を超える MIDI イベントは送信せず警告・統計とする。
-  - [ ] プラグインの latency / tail を取得できた場合、JACK の対応 API があれば出力ポート遅延へ反映し、なければ起動ログまたは周期統計に含める。
-  - [ ] JACK xrun、リングアンダーラン、ネットワーク損失、プラグイン遅延の統計をログで確認できるようにする（オーディオスレッド外から集計・出力）。
+  - [x] JACK 依存を薄いインターフェース（ポート登録、process/sample-rate/buffer-size/shutdown コールバック、ポート名、JACK MIDI バッファの読み書きなど）で包み、テストでは偽 JACK 実装を使えるようにする。実装は既存 `github.com/xthexder/go-jack` を利用する。
+  - [x] インスタンスの実ポート数に応じて `audio_in_N` / `audio_out_N` を登録し、MIDI 入力/出力能力に応じて `midi_in` / `midi_out` を登録する。入力/出力チャネル数が 0 の方向は音声ポートを作らず、MIDI 非対応の方向は MIDI ポートを作らない。音声ポートも MIDI ポートもないプラグインは起動エラーまたは警告として扱う。
+  - [x] JACK のサンプルレートがセッションと異なる場合は起動を拒否する。サンプルレート変更コールバックでは再サンプリングせず、エラー終了または明示的な停止として扱う（PWN-001 の方針に従う）。
+  - [x] JACK の process callback をリアルタイム安全にする: 割り当て・ロック・チャネル送信・ログ出力を行わず、事前確保した入出力リングへコピーするだけにする。JACK バッファが `framesPerPacket` より大きい場合は複数パケットへ分割し、小さい場合はリングを介して結合する。出力リングが空のときは無音を書く。
+  - [x] JACK MIDI の process callback では、`midi_in` のイベントを読み取ってフレーム位置付きで MIDI 入力リングへ積み、MIDI 出力リングのイベントをその JACK サイクルのフレーム位置へスケジュールして `midi_out` へ書く。音声と同じサンプル位置軸を使い、音声バッファと MIDI イベントの時間関係を維持する。MIDI のみのプラグインでも process callback がクロックを進める。
+  - [x] ネットワーク側の goroutine が入力リングからパケットを生成して送信し、受信パケットを検証して出力リングへ入れる。音声と MIDI の両方で容量溢れ時に古いデータを落として統計を更新し、JACK callback をブロックしない。SysEx のサイズ上限を超える MIDI イベントは送信せず警告・統計とする。
+  - [x] プラグインの latency / tail を取得できた場合、JACK の対応 API があれば出力ポート遅延へ反映し、なければ起動ログまたは周期統計に含める。
+  - [x] JACK xrun、リングアンダーラン、ネットワーク損失、プラグイン遅延の統計をログで確認できるようにする（オーディオスレッド外から集計・出力）。
 - **完了条件 / テスト**:
-  - [ ] 偽 JACK の process callback を連続実行し、既知の入力波形がプラグインを経由して出力リングへ戻ることを検証する。
-  - [ ] JACK の MIDI 入力イベントがプラグインを経由して `midi_out` へ戻り、音声と MIDI のイベントが同じサンプル位置軸で処理されることを検証する。
-  - [ ] JACK バッファサイズと `framesPerPacket` の大小関係、非対称チャネル、0 入力/0 出力、MIDI 専用プラグインでリングとパケット化が破綻しない。
-  - [ ] callback 内でブロッキングや無制限のメモリ確保が起きないことをテストまたはコードレビューで確認する。
-  - [ ] JACK shutdown と制御プレーン失敗の両方から、デッドロックなく終了できる。
+  - [x] 偽 JACK の process callback を連続実行し、既知の入力波形がプラグインを経由して出力リングへ戻ることを検証する。
+  - [x] JACK の MIDI 入力イベントがプラグインを経由して `midi_out` へ戻り、音声と MIDI のイベントが同じサンプル位置軸で処理されることを検証する。
+  - [x] JACK バッファサイズと `framesPerPacket` の大小関係、非対称チャネル、0 入力/0 出力、MIDI 専用プラグインでリングとパケット化が破綻しない。
+  - [x] callback 内でブロッキングや無制限のメモリ確保が起きないことをテストまたはコードレビューで確認する。
+  - [x] JACK shutdown と制御プレーン失敗の両方から、デッドロックなく終了できる。
 
 ### PWN-403: 検証用パラメータ操作（`pwnetctl` / `pwnet-jack`）
 

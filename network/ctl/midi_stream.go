@@ -958,6 +958,26 @@ func (c *Client) startMIDIStreamIO(streamID uint64, cfg StreamConfig) *proto.Err
 	return nil
 }
 
+// MIDISendSamplePos returns the sample position of the next MIDI packet block
+// the stream sender will advance to, or false when no generic MIDI stream is
+// active. The JACK bridge uses it to align its own frame timeline with the
+// stream timeline at startup.
+func (c *Client) MIDISendSamplePos() (uint64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	e := c.midiIO
+	c.mu.Unlock()
+	if e == nil {
+		return 0, false
+	}
+	e.mu.Lock()
+	pos := e.nextSendSamplePos
+	e.mu.Unlock()
+	return pos, true
+}
+
 func (c *Client) resolveMIDIStreamEndpoints(cfg StreamConfig) (sendAddr, receiveAddr *net.UDPAddr, perr *proto.Error) {
 	c.mu.Lock()
 	conn := c.udpConn

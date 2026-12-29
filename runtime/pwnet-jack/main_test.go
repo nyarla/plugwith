@@ -241,29 +241,62 @@ func (ts *testControlServer) handle(_ context.Context, req *proto.Message) (any,
 	}
 }
 
+type fakeMIDIEvent struct {
+	Port  string
+	Frame uint32
+	Data  []byte
+}
+
+const (
+	fakeAudioBufferFrames = 8192
+	fakeMaxMIDIEventBytes = 4096
+	fakeMaxMIDIOutEvents  = 256
+)
+
 type fakeJack struct {
 	recorder *recorder
 
-	mu           sync.Mutex
-	sampleRate   uint32
-	bufferSize   uint32
-	failRegister string
-	failActivate bool
-	ports        map[string]JackPort
-	activated    bool
-	closed       bool
-	shutdown     chan struct{}
-	shutdownOnce sync.Once
+	mu            sync.Mutex
+	sampleRate    uint32
+	bufferSize    uint32
+	failRegister  string
+	failActivate  bool
+	ports         map[string]JackPort
+	activated     bool
+	closed        bool
+	shutdown      chan struct{}
+	shutdownOnce  sync.Once
+	callbacks     JackCallbacks
+	failMIDIWrite bool
+
+	audioBuffers map[string][]float32
+
+	midiIn       []fakeMIDIInputEvent
+	midiOut      []fakeMIDIEvent
+	midiOutData  [][]byte
+	midiOutCount int
+}
+
+type fakeMIDIInputEvent struct {
+	Time uint32
+	Data []byte
 }
 
 func newFakeJack(rec *recorder, sampleRate uint32) *fakeJack {
-	return &fakeJack{
-		recorder:   rec,
-		sampleRate: sampleRate,
-		bufferSize: 256,
-		ports:      make(map[string]JackPort),
-		shutdown:   make(chan struct{}),
+	f := &fakeJack{
+		recorder:     rec,
+		sampleRate:   sampleRate,
+		bufferSize:   256,
+		ports:        make(map[string]JackPort),
+		audioBuffers: make(map[string][]float32),
+		shutdown:     make(chan struct{}),
 	}
+	f.midiOut = make([]fakeMIDIEvent, 0, fakeMaxMIDIOutEvents)
+	f.midiOutData = make([][]byte, fakeMaxMIDIOutEvents)
+	for i := range f.midiOutData {
+		f.midiOutData[i] = make([]byte, fakeMaxMIDIEventBytes)
+	}
+	return f
 }
 
 func (f *fakeJack) SampleRate() uint32 { return f.sampleRate }
@@ -278,6 +311,11 @@ func (f *fakeJack) RegisterPort(name, portType string, input bool) (JackPort, er
 	}
 	port := JackPort{Name: name, Type: portType, Input: input}
 	f.ports[name] = port
+	if portType == JackPortTypeAudio {
+		if _, ok := f.audioBuffers[name]; !ok {
+			f.audioBuffers[name] = make([]float32, fakeAudioBufferFrames)
+		}
+	}
 	return port, nil
 }
 
@@ -286,6 +324,14 @@ func (f *fakeJack) UnregisterPort(port JackPort) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.ports, port.Name)
+	delete(f.audioBuffers, port.Name)
+	return nil
+}
+
+func (f *fakeJack) SetCallbacks(callbacks JackCallbacks) error {
+	f.mu.Lock()
+	f.callbacks = callbacks
+	f.mu.Unlock()
 	return nil
 }
 
@@ -297,6 +343,14 @@ func (f *fakeJack) Activate() error {
 		return errors.New("injected activate failure")
 	}
 	f.activated = true
+	return nil
+}
+
+func (f *fakeJack) Deactivate() error {
+	f.recorder.addJack("jack.deactivate")
+	f.mu.Lock()
+	f.activated = false
+	f.mu.Unlock()
 	return nil
 }
 
@@ -312,6 +366,120 @@ func (f *fakeJack) Shutdown() <-chan struct{} { return f.shutdown }
 
 func (f *fakeJack) triggerShutdown() {
 	f.shutdownOnce.Do(func() { close(f.shutdown) })
+}
+
+func (f *fakeJack) AudioBuffer(port JackPort, nframes uint32) []float32 {
+	buf := f.audioBuffers[port.Name]
+	if uint32(len(buf)) < nframes {
+		return nil
+	}
+	return buf[:nframes]
+}
+
+func (f *fakeJack) ClearMIDI(port JackPort, nframes uint32) {
+	f.midiOutCount = 0
+	f.midiOut = f.midiOut[:0]
+}
+
+func (f *fakeJack) ReadMIDI(port JackPort, nframes uint32, dst []JackMIDIEvent) (int, int) {
+	total := len(f.midiIn)
+	n := total
+	if n > len(dst) {
+		n = len(dst)
+	}
+	for i := 0; i < n; i++ {
+		ev := f.midiIn[i]
+		out := &dst[i]
+		out.Time = ev.Time
+		out.Overflow = false
+		if len(ev.Data) > cap(out.Data) {
+			out.Overflow = true
+			out.Data = out.Data[:cap(out.Data)]
+			continue
+		}
+		buf := out.Data[:len(ev.Data)]
+		copy(buf, ev.Data)
+		out.Data = buf
+	}
+	f.midiIn = f.midiIn[:0]
+	return n, total
+}
+
+var errFakeMIDIWrite = errors.New("injected fake JACK MIDI write failure")
+
+func (f *fakeJack) WriteMIDI(port JackPort, frame uint32, data []byte) error {
+	if f.failMIDIWrite {
+		return errFakeMIDIWrite
+	}
+	if f.midiOutCount >= len(f.midiOutData) {
+		return errors.New("fake JACK MIDI output queue is full")
+	}
+	if len(data) > fakeMaxMIDIEventBytes {
+		return errors.New("fake JACK MIDI event is too large")
+	}
+	backing := f.midiOutData[f.midiOutCount]
+	copy(backing, data)
+	f.midiOutCount++
+	f.midiOut = append(f.midiOut, fakeMIDIEvent{
+		Port:  port.Name,
+		Frame: frame,
+		Data:  backing[:len(data)],
+	})
+	return nil
+}
+
+func (f *fakeJack) process(frames uint32) int {
+	f.mu.Lock()
+	cb := f.callbacks.Process
+	f.mu.Unlock()
+	if cb == nil {
+		return 0
+	}
+	return cb(frames)
+}
+
+func (f *fakeJack) triggerBufferSize(frames uint32) int {
+	f.mu.Lock()
+	cb := f.callbacks.BufferSize
+	f.mu.Unlock()
+	if cb == nil {
+		return 0
+	}
+	return cb(frames)
+}
+
+func (f *fakeJack) triggerSampleRate(rate uint32) int {
+	f.mu.Lock()
+	cb := f.callbacks.SampleRate
+	f.mu.Unlock()
+	if cb == nil {
+		return 0
+	}
+	return cb(rate)
+}
+
+func (f *fakeJack) triggerXRun() int {
+	f.mu.Lock()
+	cb := f.callbacks.XRun
+	f.mu.Unlock()
+	if cb == nil {
+		return 0
+	}
+	return cb()
+}
+
+func (f *fakeJack) queueMIDIIn(time uint32, data []byte) {
+	copied := append([]byte(nil), data...)
+	f.midiIn = append(f.midiIn, fakeMIDIInputEvent{Time: time, Data: copied})
+}
+
+func (f *fakeJack) takeMIDIOut() []fakeMIDIEvent {
+	out := make([]fakeMIDIEvent, len(f.midiOut))
+	for i, ev := range f.midiOut {
+		data := append([]byte(nil), ev.Data...)
+		out[i] = fakeMIDIEvent{Port: ev.Port, Frame: ev.Frame, Data: data}
+	}
+	return out
 }
 
 func freeUDPPort(t *testing.T) uint16 {
@@ -471,6 +639,7 @@ func TestPWN401ControlSequencePortsAndCleanup(t *testing.T) {
 		"jack.register:midi_in",
 		"jack.register:midi_out",
 		"jack.activate",
+		"jack.deactivate",
 		"jack.unregister:midi_out",
 		"jack.unregister:midi_in",
 		"jack.unregister:audio_out_2",

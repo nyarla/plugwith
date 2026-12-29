@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nyarla/plugwith/network/audio"
@@ -162,6 +163,7 @@ type audioStreamIO struct {
 	sendAddr        *net.UDPAddr
 	expectedSource  *net.UDPAddr
 	startSamplePos  uint64
+	sendSamplePos   atomic.Uint64
 	frameCount      uint16
 	sendChannels    int
 	receiveChannels int
@@ -322,6 +324,7 @@ func newAudioStreamIO(opts audioStreamOptions) *audioStreamIO {
 		sendSamples:       make([]float32, sendChannels*frames),
 		expectedSamplePos: opts.startSamplePos,
 	}
+	e.sendSamplePos.Store(opts.startSamplePos)
 	if opts.mode == streamModeGeneric {
 		e.inputRing = newAudioRing(sendChannels, opts.inputCapacity)
 		e.outputRing = newAudioRing(receiveChannels, opts.outputCapacity)
@@ -482,6 +485,7 @@ func (e *audioStreamIO) runGenericSender() {
 			return
 		default:
 		}
+		e.sendSamplePos.Store(samplePos + uint64(frames))
 		e.sendGenericPacket(seq, samplePos)
 		seq++
 		samplePos += uint64(frames)
@@ -933,6 +937,23 @@ func (c *Client) AudioStreamStats() AudioStreamStats {
 		return last
 	}
 	return AudioStreamStats{}
+}
+
+// AudioSendSamplePos returns the sample position of the next generic audio
+// packet the stream sender will build, or false when no generic audio stream
+// is active. The JACK bridge uses it to align its own frame timeline with the
+// stream timeline at startup.
+func (c *Client) AudioSendSamplePos() (uint64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	e := c.streamIO
+	c.mu.Unlock()
+	if e == nil || e.mode != streamModeGeneric {
+		return 0, false
+	}
+	return e.sendSamplePos.Load(), true
 }
 
 func (c *Client) resolveStreamEndpoints(cfg StreamConfig) (sendAddr, receiveAddr *net.UDPAddr, perr *proto.Error) {

@@ -81,44 +81,77 @@ func planPorts(info *proto.InstanceInfo) (portPlan, error) {
 	return plan, nil
 }
 
-func registerJackPorts(jack Jack, plan portPlan) ([]JackPort, error) {
-	ports := make([]JackPort, 0, plan.audioIn+plan.audioOut+2)
-	cleanup := func() {
-		for i := len(ports) - 1; i >= 0; i-- {
-			_ = jack.UnregisterPort(ports[i])
+type jackPorts struct {
+	all        []JackPort
+	audioIn    []JackPort
+	audioOut   []JackPort
+	midiIn     JackPort
+	midiOut    JackPort
+	hasMidiIn  bool
+	hasMidiOut bool
+}
+
+func (p jackPorts) unregister(jack Jack) error {
+	var firstErr error
+	for i := len(p.all) - 1; i >= 0; i-- {
+		if err := jack.UnregisterPort(p.all[i]); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
-	register := func(name, portType string, input bool) error {
+	return firstErr
+}
+
+func registerJackPorts(jack Jack, plan portPlan) (jackPorts, error) {
+	var ports jackPorts
+	ports.all = make([]JackPort, 0, plan.audioIn+plan.audioOut+2)
+	ports.audioIn = make([]JackPort, 0, plan.audioIn)
+	ports.audioOut = make([]JackPort, 0, plan.audioOut)
+	cleanup := func() {
+		for i := len(ports.all) - 1; i >= 0; i-- {
+			_ = jack.UnregisterPort(ports.all[i])
+		}
+	}
+	register := func(name, portType string, input bool) (JackPort, error) {
 		port, err := jack.RegisterPort(name, portType, input)
 		if err != nil {
-			return fmt.Errorf("register JACK port %s: %w", name, err)
+			return JackPort{}, fmt.Errorf("register JACK port %s: %w", name, err)
 		}
-		ports = append(ports, port)
-		return nil
+		ports.all = append(ports.all, port)
+		return port, nil
 	}
 	for i := 1; i <= plan.audioIn; i++ {
-		if err := register(fmt.Sprintf("audio_in_%d", i), JackPortTypeAudio, true); err != nil {
+		port, err := register(fmt.Sprintf("audio_in_%d", i), JackPortTypeAudio, true)
+		if err != nil {
 			cleanup()
-			return nil, err
+			return jackPorts{}, err
 		}
+		ports.audioIn = append(ports.audioIn, port)
 	}
 	for i := 1; i <= plan.audioOut; i++ {
-		if err := register(fmt.Sprintf("audio_out_%d", i), JackPortTypeAudio, false); err != nil {
+		port, err := register(fmt.Sprintf("audio_out_%d", i), JackPortTypeAudio, false)
+		if err != nil {
 			cleanup()
-			return nil, err
+			return jackPorts{}, err
 		}
+		ports.audioOut = append(ports.audioOut, port)
 	}
 	if plan.midiIn {
-		if err := register("midi_in", JackPortTypeMIDI, true); err != nil {
+		port, err := register("midi_in", JackPortTypeMIDI, true)
+		if err != nil {
 			cleanup()
-			return nil, err
+			return jackPorts{}, err
 		}
+		ports.midiIn = port
+		ports.hasMidiIn = true
 	}
 	if plan.midiOut {
-		if err := register("midi_out", JackPortTypeMIDI, false); err != nil {
+		port, err := register("midi_out", JackPortTypeMIDI, false)
+		if err != nil {
 			cleanup()
-			return nil, err
+			return jackPorts{}, err
 		}
+		ports.midiOut = port
+		ports.hasMidiOut = true
 	}
 	return ports, nil
 }

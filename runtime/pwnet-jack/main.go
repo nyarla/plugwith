@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/nyarla/plugwith/format"
 	"github.com/nyarla/plugwith/logging"
@@ -179,12 +180,16 @@ func run(ctx context.Context, cfg config.JackConfig, opts Options) (retErr error
 	if err != nil {
 		return fmt.Errorf("JACK connect: %w", err)
 	}
-	var registered []JackPort
+	var registered jackPorts
+	activated := false
 	defer func() {
-		for i := len(registered) - 1; i >= 0; i-- {
-			if unregErr := jack.UnregisterPort(registered[i]); unregErr != nil {
-				logger.Warnf("cannot unregister JACK port %s: %v", registered[i].Name, unregErr)
+		if activated {
+			if deactivateErr := jack.Deactivate(); deactivateErr != nil {
+				logger.Warnf("cannot deactivate JACK client: %v", deactivateErr)
 			}
+		}
+		if unregErr := registered.unregister(jack); unregErr != nil {
+			logger.Warnf("cannot unregister JACK ports: %v", unregErr)
 		}
 		if closeErr := jack.Close(); closeErr != nil {
 			logger.Warnf("cannot close JACK client: %v", closeErr)
@@ -270,42 +275,96 @@ func run(ctx context.Context, cfg config.JackConfig, opts Options) (retErr error
 		return err
 	}
 	registered = ports
+	streamConfigs := buildStreamConfigs(info, sampleRate, cfg.FramesPerPacket)
+	bridge, err := newBridge(jack, ctlStreamBackend{client: c}, bridgeConfig{
+		sampleRate:      sampleRate,
+		framesPerPacket: cfg.FramesPerPacket,
+		audioIn:         plan.audioIn,
+		audioOut:        plan.audioOut,
+		midiIn:          plan.midiIn,
+		midiOut:         plan.midiOut,
+		ports:           ports,
+		logger:          logger,
+		latencySamples:  info.LatencySamples,
+		tailSamples:     info.TailSamples,
+	})
+	if err != nil {
+		return fmt.Errorf("JACK bridge: %w", err)
+	}
+	defer func() {
+		bridge.Stop()
+		logger.Infof("bridge stats: %s", bridge.Stats().String())
+	}()
+	if err := jack.SetCallbacks(bridge.Callbacks()); err != nil {
+		return fmt.Errorf("JACK callbacks: %w", err)
+	}
 	if err := jack.Activate(); err != nil {
 		return fmt.Errorf("JACK activate: %w", err)
 	}
+	activated = true
 
-	for _, streamCfg := range buildStreamConfigs(info, sampleRate, cfg.FramesPerPacket) {
-		conn, err := c.CreateConnection(ctx, streamCfg)
+	var audioStartPos, midiStartPos uint64
+	for _, streamCfg := range streamConfigs {
+		if ctx.Err() != nil {
+			break
+		}
+		// Let an in-flight create finish so a connection the daemon already
+		// created is registered and removed by cleanup when cancellation races
+		// the response.
+		conn, err := c.CreateConnection(context.WithoutCancel(ctx), streamCfg)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
 			return fmt.Errorf("connection.create (%s): %w", streamCfg.Media, err)
 		}
-		logger.Infof("connection created: id=%s stream=%d media=%s sample-rate=%d frames=%d",
-			conn.ConnectionID, conn.StreamID, streamCfg.Media, streamCfg.SampleRate, streamCfg.FramesPerPacket)
-	}
-
-	select {
-	case <-ctx.Done():
-		logger.Info("shutting down")
-		return nil
-	case <-jack.Shutdown():
-		logger.Info("JACK server shut down")
-		return nil
-	case <-c.Done():
 		if ctx.Err() != nil {
+			break
+		}
+		if streamCfg.Media == proto.MediaMIDI {
+			midiStartPos = conn.StartSamplePos
+		} else {
+			audioStartPos = conn.StartSamplePos
+		}
+		logger.Infof("connection created: id=%s stream=%d media=%s sample-rate=%d frames=%d start-sample-pos=%d",
+			conn.ConnectionID, conn.StreamID, streamCfg.Media, streamCfg.SampleRate, streamCfg.FramesPerPacket, conn.StartSamplePos)
+	}
+	bridge.Start(audioStartPos, midiStartPos)
+
+	statsTicker := time.NewTicker(5 * time.Second)
+	defer statsTicker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			logger.Info("shutting down")
 			return nil
+		case <-jack.Shutdown():
+			logger.Info("JACK server shut down")
+			return nil
+		case <-c.Done():
+			if ctx.Err() != nil {
+				return nil
+			}
+			if err := c.Err(); err != nil {
+				return fmt.Errorf("control connection: %w", err)
+			}
+			return errors.New("control connection closed")
+		case err := <-c.Failures():
+			if err == nil {
+				return errors.New("control connection failure")
+			}
+			return fmt.Errorf("control event: %w", err)
+		case err := <-bridge.Failures():
+			if err == nil {
+				return errors.New("JACK bridge failure")
+			}
+			if errors.Is(err, errJACKSampleRateChanged) {
+				return fmt.Errorf("%w from %d to %d", err, sampleRate, bridge.sampleRateChange.Load())
+			}
+			return fmt.Errorf("JACK bridge: %w", err)
+		case <-statsTicker.C:
+			logger.Infof("bridge stats: %s", bridge.Stats().String())
 		}
-		if err := c.Err(); err != nil {
-			return fmt.Errorf("control connection: %w", err)
-		}
-		return errors.New("control connection closed")
-	case err := <-c.Failures():
-		if err == nil {
-			return errors.New("control connection failure")
-		}
-		return fmt.Errorf("control event: %w", err)
 	}
 }
 

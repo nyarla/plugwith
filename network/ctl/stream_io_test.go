@@ -2,6 +2,7 @@ package ctl
 
 import (
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -252,5 +253,100 @@ func TestPWN304ResolveStreamConfigValidation(t *testing.T) {
 				t.Fatalf("resolveStreamConfig error = %v, want %s", perr, tt.code)
 			}
 		})
+	}
+}
+
+func TestPWN402AudioSendSamplePosReportsNextBlock(t *testing.T) {
+	receiver, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("listen receiver: %v", err)
+	}
+	defer receiver.Close()
+	sender, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("listen sender: %v", err)
+	}
+	defer sender.Close()
+	base := audio.DefaultConfig()
+	base.SampleRate = 20
+	base.FramesPerPacket = 4
+	base.Channels = 1
+	cfg := streamAudioConfig(base, base.SampleRate, base.FramesPerPacket, 1, 1)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	codec, err := audio.NewCodec(cfg)
+	if err != nil {
+		t.Fatalf("NewCodec: %v", err)
+	}
+	engine := newAudioStreamIO(audioStreamOptions{
+		streamID:       7,
+		codec:          codec,
+		cfg:            cfg,
+		conn:           sender,
+		sendAddr:       receiver.LocalAddr().(*net.UDPAddr),
+		mode:           streamModeGeneric,
+		inputCapacity:  8,
+		outputCapacity: 8,
+	})
+	c := &Client{streamIO: engine, audioConfig: base}
+	engine.start()
+	defer engine.stop()
+	if err := receiver.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	buf := make([]byte, audio.MaxPacketSize)
+	n, _, err := receiver.ReadFromUDP(buf)
+	if err != nil {
+		t.Fatalf("ReadFromUDP: %v", err)
+	}
+	header, err := codec.DecodeHeader(buf[:n])
+	if err != nil {
+		t.Fatalf("DecodeHeader: %v", err)
+	}
+	next, ok := c.AudioSendSamplePos()
+	if !ok {
+		t.Fatal("AudioSendSamplePos reported no active stream")
+	}
+	want := header.SamplePos + uint64(cfg.FramesPerPacket)
+	if next != want {
+		t.Fatalf("AudioSendSamplePos = %d, want next block %d (sent %d)", next, want, header.SamplePos)
+	}
+}
+
+func TestPWN402MIDISendSamplePosReportsNextBlock(t *testing.T) {
+	base := audio.DefaultConfig()
+	base.SampleRate = 20
+	base.FramesPerPacket = 4
+	cfg := midiCodecConfig(base, base.SampleRate, base.FramesPerPacket)
+	codec, err := audio.NewCodec(cfg)
+	if err != nil {
+		t.Fatalf("NewCodec: %v", err)
+	}
+	engine := newMIDIStreamIO(midiStreamOptions{
+		streamID:        7,
+		codec:           codec,
+		cfg:             cfg,
+		reorderTimeout:  10 * time.Millisecond,
+		inputCapacity:   4,
+		outputCapacity:  4,
+		reorderCapacity: 4,
+	})
+	c := &Client{midiIO: engine}
+	next, ok := c.MIDISendSamplePos()
+	if !ok || next != 0 {
+		t.Fatalf("initial MIDISendSamplePos = (%d, %v), want (0, true)", next, ok)
+	}
+	engine.sendNextBlock()
+	next, ok = c.MIDISendSamplePos()
+	if !ok || next != uint64(cfg.FramesPerPacket) {
+		t.Fatalf("MIDISendSamplePos after tick = (%d, %v), want (%d, true)",
+			next, ok, cfg.FramesPerPacket)
+	}
+	engine.sendNextBlock()
+	next, ok = c.MIDISendSamplePos()
+	if !ok || next != 2*uint64(cfg.FramesPerPacket) {
+		t.Fatalf("MIDISendSamplePos after second tick = (%d, %v), want (%d, true)",
+			next, ok, 2*cfg.FramesPerPacket)
 	}
 }
