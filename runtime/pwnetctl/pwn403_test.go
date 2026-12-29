@@ -262,7 +262,7 @@ func TestPWN403ParamErrorsAndListFailure(t *testing.T) {
 func TestPWN403ParamChangeEventDuringStream(t *testing.T) {
 	tc := startTestDaemon(t, daemon.Options{})
 	agent := startFakeAgent(t, tc.url)
-	args := pwn403ClientArgs(t, tc.url, "ctl-pwn403-event", testPluginPath, "-duration", "10s")
+	args := pwn403ClientArgs(t, tc.url, "ctl-pwn403-event", testPluginPath, "-duration", "10s", "-log-param-changes")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var stdout lockedTestBuffer
@@ -306,5 +306,49 @@ func TestPWN403ParamChangeEventDuringStream(t *testing.T) {
 	}
 	if len(tc.srv.Connections()) != 0 {
 		t.Fatalf("connections after cancel = %+v", tc.srv.Connections())
+	}
+}
+
+func TestPWN403ParamChangeEventsSilentByDefault(t *testing.T) {
+	tc := startTestDaemon(t, daemon.Options{})
+	agent := startFakeAgent(t, tc.url)
+	args := pwn403ClientArgs(t, tc.url, "ctl-pwn403-silent", testPluginPath, "-duration", "10s")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout lockedTestBuffer
+	var stderr lockedTestBuffer
+	codeCh := make(chan int, 1)
+	go func() {
+		codeCh <- runCLIWithWriters(ctx, args, ctl.Options{}, &stdout, &stderr)
+	}()
+	waitUntil(t, "stream started at agent", func() bool {
+		for _, typ := range agent.callTypes() {
+			if typ == proto.TypeStreamStart {
+				return true
+			}
+		}
+		return false
+	})
+	sessionID := agent.lastSession()
+	index := 0
+	if err := agent.conn.SendEvent(context.Background(), proto.TypeEventParamChanged, sessionID,
+		&proto.EventParamChanged{
+			InstanceID: "agent-inst-1", ParameterID: "id:1", Value: 0.25,
+			Index: &index, Display: "-6 dB",
+		}); err != nil {
+		t.Fatalf("send param_changed event: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if strings.Contains(stderr.String(), "param_changed") {
+		t.Fatalf("stderr unexpectedly contains param_changed: %s", stderr.String())
+	}
+	cancel()
+	select {
+	case code := <-codeCh:
+		if code != 0 {
+			t.Fatalf("runCLI code after cancel = %d, stderr = %s", code, stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runCLI hung after cancel")
 	}
 }

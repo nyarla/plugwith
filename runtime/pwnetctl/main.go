@@ -229,7 +229,7 @@ func run(ctx context.Context, cfg config.CtlConfig, opts ctl.Options, stdout, st
 	}
 
 	if cfg.Duration > 0 {
-		if err := waitActiveStream(ctx, c, cfg.Duration, stderr); err != nil {
+		if err := waitActiveStream(ctx, c, cfg.Duration, stderr, cfg.LogParamChanges); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -282,7 +282,7 @@ func writePseudoOutput(path string, out ctl.PseudoOutput) error {
 	return nil
 }
 
-func waitActiveStream(ctx context.Context, c *ctl.Client, duration time.Duration, stderr io.Writer) error {
+func waitActiveStream(ctx context.Context, c *ctl.Client, duration time.Duration, stderr io.Writer, logParamChanges bool) error {
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
 	for {
@@ -299,7 +299,7 @@ func waitActiveStream(ctx context.Context, c *ctl.Client, duration time.Duration
 			}
 			return fmt.Errorf("ctl connection: %w", context.Canceled)
 		case event := <-c.ParamChanges():
-			if event == nil {
+			if event == nil || !logParamChanges {
 				continue
 			}
 			index := ""

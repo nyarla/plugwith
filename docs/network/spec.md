@@ -462,9 +462,9 @@ PoC のコントロールクライアントは NET-004 時点では接続先・�
 追加した（`-duration` はストリーム開始から停止までの待ち時間、既定 `0`）。
 NET-016 で疑似出力 JSON の保存先を指定する `-output` を追加した。
 `-plugin` / `-plugin-id` はコントロールクライアント実行時に少なくとも一方が必要である。
-PWN-403 で `-format vst2|vst3|clap`、`-list-params`、`-param <parameterId|index:n>=<value>` を
-追加し、形式省略時はローカルで `format.Detect` できればその形式、できなければデーモンが
-エージェントカタログから解決する。
+PWN-403 で `-format vst2|vst3|clap`、`-list-params`、`-param <parameterId|index:n>=<value>`、
+`-log-param-changes` を追加し、形式省略時はローカルで `format.Detect` できればその形式、
+できなければデーモンがエージェントカタログから解決する。
 ログ設定はコマンド別の環境変数（`PWNET_DAEMON_LOG_*` / `PWNET_AGENT_LOG_*` /
 `PWNET_PLUGIN_HOST_LOG_*`）を最初に読み、未指定の項目はグループ共通の
 `PWNET_LOG_LEVEL` / `PWNET_LOG_FILE`、さらに共通の `PLUGWITH_LOG_LEVEL` /
@@ -1377,7 +1377,8 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
   `-target-node-id`（エージェント ID または `hello.name`）、`-duration`
   （ストリーム維持時間、既定 `0`、負値は検証エラー）、`-output`（疑似出力 JSON の
   保存先、既定空）、`-list-params`（パラメータ一覧の読み取り専用表示）、
-  `-param`（正規化値設定、複数指定可）を受け付ける。`CtlConfig` の該当フィールドは
+  `-param`（正規化値設定、複数指定可）、`-log-param-changes`
+  （`-duration` 中の `event.param_changed` を stderr へ表示、既定無効）を受け付ける。`CtlConfig` の該当フィールドは
   空または `0` を既定とし、`Validate` は指定された値の形式、明示的な VST2 指定での
   `-plugin-id` 禁止、負の `Duration`、空でない `OutputPath` の妥当性を検証する。
   ローカル検出で VST2 と判定された場合の `-plugin-id` 併用も実行開始前に拒否する。
@@ -1454,8 +1455,10 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
   6. `connection.create`（デーモンが受信側へ `stream.open`、コントロールクライアントへ
      `stream.start` を送る）
   7. `-duration` が正ならストリーム状態を維持し、イベント失敗・接続断・
-     キャンセルを監視する。`event.param_changed` を受けた場合は
-     `pwnetctl: param_changed id=... [index=...] value=... display=...` を stderr へ出す
+     キャンセルを監視する。`-log-param-changes` が有効な場合だけ、受けた
+     `event.param_changed` を
+     `pwnetctl: param_changed id=... [index=...] value=... display=...` として stderr へ出す
+     （既定では成功時の stderr を空に保つ）
   8. `connection.remove`（ストリーム停止）
   9. `session.close`（インスタンス・プラグインホストの破棄を含む）
   10. `-output` が指定されている場合は、クリーンアップ後に疑似出力 JSON を
@@ -2357,9 +2360,10 @@ repeat:
   抑止せず `duplicate=true` を付けて明示する。`pwnetctl` は固定 CLAP 選択を廃止し、
   `-format` / ローカル検出 / カタログ解決と `-plugin-id` を任意プラグインに使える。
   `-list-params` は `param.list` の結果を JSON 配列で標準出力へ出し、`-param` は
-  `connection.create` より前に適用する。`event.param_changed` は `-duration` 中の
-  監視で stderr に出力する。既存の疑似入出力・`-output` ゴールデンはフラグ未指定時の
-  同じ制御シーケンスを維持する。
+  `connection.create` より前に適用する。`event.param_changed` は既定では出力せず、
+  `-log-param-changes` を指定した場合だけ `-duration` 中の監視で stderr に出力する。
+  既存の疑似入出力・`-output` ゴールデンはフラグ未指定時の同じ制御シーケンスと空の
+  stderr を維持する。
 
 ### 既存 PoC と runbook の互換性
 

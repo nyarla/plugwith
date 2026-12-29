@@ -807,11 +807,13 @@ func TestCtlFormatAndListParamsFlags(t *testing.T) {
 		"-plugin-id", "com.example.test",
 		"-format", "vst3",
 		"-list-params",
+		"-log-param-changes",
 	}, io.Discard)
 	if err != nil {
 		t.Fatalf("ParseCtl(format/list): %v", err)
 	}
-	if cfg.PluginFormat != "vst3" || cfg.PluginID != "com.example.test" || !cfg.ListParams {
+	if cfg.PluginFormat != "vst3" || cfg.PluginID != "com.example.test" ||
+		!cfg.ListParams || !cfg.LogParamChanges {
 		t.Fatalf("ParseCtl(format/list) = %+v", cfg)
 	}
 	for _, args := range [][]string{

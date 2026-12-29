@@ -262,6 +262,10 @@ type CtlConfig struct {
 	// ListParams requests the instance parameter list and prints it to stdout
 	// after instance.create and before applying Params.
 	ListParams bool
+	// LogParamChanges writes event.param_changed notifications to stderr
+	// while a stream is kept open. The default is false so successful PoC runs
+	// keep stderr empty even when the plugin emits parameter changes.
+	LogParamChanges bool
 	// OutputPath, when non-empty, is the file to write the final control client
 	// pseudo output JSON snapshot to.
 	OutputPath string

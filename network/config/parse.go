@@ -345,6 +345,7 @@ func ParseCtl(args []string, output io.Writer) (CtlConfig, error) {
 	fs.DurationVar(&cfg.Duration, "duration", cfg.Duration, "time to keep the stream running before stopping")
 	fs.StringVar(&cfg.OutputPath, "output", cfg.OutputPath, "path to write the final pseudo output JSON snapshot")
 	fs.BoolVar(&cfg.ListParams, "list-params", false, "fetch and print the instance parameter list as JSON")
+	fs.BoolVar(&cfg.LogParamChanges, "log-param-changes", false, "write event.param_changed notifications to stderr")
 	var params stringListFlag
 	fs.Var(&params, "param", "parameter assignment <parameterId|index:n>=<normalizedValue> (repeatable)")
 	udp := registerUDPFlags(fs, cfg.UDP)
