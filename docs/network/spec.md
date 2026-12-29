@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-310、PWN-401、PWN-402、PWN-403 まで実装済み（PWN-404 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-310、PWN-401、PWN-402、PWN-403、PWN-404 まで実装済み（PWN-405 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -2364,6 +2364,17 @@ repeat:
   `-log-param-changes` を指定した場合だけ `-duration` 中の監視で stderr に出力する。
   既存の疑似入出力・`-output` ゴールデンはフラグ未指定時の同じ制御シーケンスと空の
   stderr を維持する。
+- PWN-404 で `pwnet-jack` の自動結合テストと手動 runbook を追加した。
+  `network/loopback/pwn404_test.go` は実 JACK サーバを使わず、偽 JACK と実
+  `pwnet-daemon` / `pwnet-agent` / `pwnet-plugin-host` を loopback ハーネスで起動し、
+  VST2 / VST3 / CLAP の各フィクスチャに対して JACK process callback を定期実行する。
+  `-param` 設定が音声出力へ反映されること、音声と MIDI が往復すること、終了後に
+  JACK ポート・プラグインホスト・UDP ポートが解放されプロセスが残留しないことを
+  確認する。`docs/network/runbook.md` には `pwnet-jack` のビルド、デーモン /
+  エージェント / `pwnet-jack` の起動例、`jack_lsp` / `jack_connect` による非自動接続の
+  音声・MIDI ポート確認、VST2 / VST3 / CLAP と非対称・無入力・MIDI 専用の例、
+  MIDI 1.0 / SysEx の制限、サンプルレート不一致、終了後の残留確認、`pwnetctl`
+  疑似入出力との使い分けを記載した。
 
 ### 既存 PoC と runbook の互換性
 

@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310, PWN-401, PWN-402, PWN-403 完了、PWN-404 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310, PWN-401, PWN-402, PWN-403, PWN-404 完了、PWN-405 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -543,17 +543,18 @@
 
 - **優先度**: Medium
 - **依存**: PWN-402, PWN-403, PWN-310
+- **状態**: 完了
 - **作業**:
-  - [ ] 実 JACK サーバなしで、偽 JACK + 実デーモン/エージェント/プラグインホスト（または loopback ハーネス）を使う結合テストを追加する。JACK の process callback を定期的に呼び、音声と MIDI が往復し、パラメータ設定が音声結果へ反映されることを確認する。
-  - [ ] 実 JACK での手動確認手順を `docs/network/runbook.md` に追記する:
+  - [x] 実 JACK サーバなしで、偽 JACK + 実デーモン/エージェント/プラグインホスト（または loopback ハーネス）を使う結合テストを追加する。JACK の process callback を定期的に呼び、音声と MIDI が往復し、パラメータ設定が音声結果へ反映されることを確認する。
+  - [x] 実 JACK での手動確認手順を `docs/network/runbook.md` に追記する:
     - `CGO_LDFLAGS=-L/lib go build -o pwnet-jack ./cmd/pwnet-jack`
     - `pwnet-daemon` / `pwnet-agent -plugin ...` / `pwnet-jack ...` の起動例
     - `jack_lsp` / `jack_connect` で音声ポートと `midi_in` / `midi_out` を確認・接続する手順（自動接続しない前提）
     - VST2 / VST3 / CLAP の各例、非対称/無入力プラグイン、MIDI 専用プラグイン、SysEx・MIDI 1.0 の制限、サンプルレート不一致時のエラー、終了後の残留確認
-  - [ ] 既存の `pwnetctl` 疑似入出力手順と新経路の使い分けを記載する。
+  - [x] 既存の `pwnetctl` 疑似入出力手順と新経路の使い分けを記載する。
 - **完了条件 / テスト**:
-  - [ ] 自動テストは実 JACK / 実 X11 なしで成功する。
-  - [ ] runbook のコマンド例と実際のフラグ名・出力が一致している。
+  - [x] 自動テストは実 JACK / 実 X11 なしで成功する。
+  - [x] runbook のコマンド例と実際のフラグ名・出力が一致している。
 
 ### PWN-405: ドキュメント・ビルド・最終受け入れ確認
 
