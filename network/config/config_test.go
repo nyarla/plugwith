@@ -801,6 +801,34 @@ func TestCtlParamFlagsAndValidation(t *testing.T) {
 	}
 }
 
+func TestCtlFormatAndListParamsFlags(t *testing.T) {
+	cfg, err := ParseCtl([]string{
+		"-plugin", "/plugins/test.vst3",
+		"-plugin-id", "com.example.test",
+		"-format", "vst3",
+		"-list-params",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParseCtl(format/list): %v", err)
+	}
+	if cfg.PluginFormat != "vst3" || cfg.PluginID != "com.example.test" || !cfg.ListParams {
+		t.Fatalf("ParseCtl(format/list) = %+v", cfg)
+	}
+	for _, args := range [][]string{
+		{"-plugin", "/a.clap", "-format", "au"},
+		{"-plugin", "/a.so", "-format", "vst2", "-plugin-id", "x"},
+	} {
+		if _, err := ParseCtl(args, io.Discard); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("ParseCtl(%q) error = %v, want ErrInvalidConfig", args, err)
+		}
+	}
+	bad := DefaultCtlConfig()
+	bad.PluginFormat = "au"
+	if err := bad.Validate(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("Validate() with bad format = %v, want ErrInvalidConfig", err)
+	}
+}
+
 func TestCtlControlFlagsAndValidation(t *testing.T) {
 	cfg, err := ParseCtl([]string{
 		"-plugin", "/plugins/gain.clap",

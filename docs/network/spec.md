@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-310、PWN-401、PWN-402 まで実装済み（PWN-403 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-310、PWN-401、PWN-402、PWN-403 まで実装済み（PWN-404 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -461,8 +461,10 @@ PoC のコントロールクライアントは NET-004 時点では接続先・�
 制御用の任意フラグ `-plugin` / `-plugin-id` / `-target-node-id` / `-duration` を
 追加した（`-duration` はストリーム開始から停止までの待ち時間、既定 `0`）。
 NET-016 で疑似出力 JSON の保存先を指定する `-output` を追加した。
-`-plugin` / `-plugin-id` はコントロールクライアント実行時に少なくとも一方が必要で、PoC の
-プラグイン形式は CLAP 固定とする。
+`-plugin` / `-plugin-id` はコントロールクライアント実行時に少なくとも一方が必要である。
+PWN-403 で `-format vst2|vst3|clap`、`-list-params`、`-param <parameterId|index:n>=<value>` を
+追加し、形式省略時はローカルで `format.Detect` できればその形式、できなければデーモンが
+エージェントカタログから解決する。
 ログ設定はコマンド別の環境変数（`PWNET_DAEMON_LOG_*` / `PWNET_AGENT_LOG_*` /
 `PWNET_PLUGIN_HOST_LOG_*`）を最初に読み、未指定の項目はグループ共通の
 `PWNET_LOG_LEVEL` / `PWNET_LOG_FILE`、さらに共通の `PLUGWITH_LOG_LEVEL` /
@@ -1370,13 +1372,17 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
 ### 接続・ライフサイクル・ハンドラ
 
 - `config.ParseCtl` は既存の接続先・ノード ID・UDP・音声フラグに加え、
-  任意の `-plugin`（選択パス）、`-plugin-id`（選択 ID）、`-target-node-id`
-  （エージェント ID または `hello.name`）、`-duration`（ストリーム維持時間、
-  既定 `0`、負値は検証エラー）、`-output`（疑似出力 JSON の保存先、既定空）を
-  受け付ける。`CtlConfig` の該当フィールドは空または `0` を既定とし、
-  `Validate` は指定された値の形式、負の `Duration`、空でない `OutputPath` の
-  妥当性を検証する。コントロールクライアント実行時は `-plugin` / `-plugin-id` の
-  少なくとも一方を必須とし、形式は CLAP 固定とする。
+  任意の `-plugin`（選択パス）、`-plugin-id`（選択 ID）、`-format`
+  （`vst2` / `vst3` / `clap`、空はローカル検出またはカタログ解決）、
+  `-target-node-id`（エージェント ID または `hello.name`）、`-duration`
+  （ストリーム維持時間、既定 `0`、負値は検証エラー）、`-output`（疑似出力 JSON の
+  保存先、既定空）、`-list-params`（パラメータ一覧の読み取り専用表示）、
+  `-param`（正規化値設定、複数指定可）を受け付ける。`CtlConfig` の該当フィールドは
+  空または `0` を既定とし、`Validate` は指定された値の形式、明示的な VST2 指定での
+  `-plugin-id` 禁止、負の `Duration`、空でない `OutputPath` の妥当性を検証する。
+  ローカル検出で VST2 と判定された場合の `-plugin-id` 併用も実行開始前に拒否する。
+  コントロールクライアント実行時は `-plugin` / `-plugin-id` の少なくとも一方を
+  必須とする。
 - `ctl.Start(ctx, cfg, opts)` は設定検証後、`cfg.UDP` の範囲から空き UDP
   ソケットを 1 つバインドしてローカルエンドポイントとし、デーモンへ
   `network/transport` で接続して最初の要求 `hello`（`role: ctl`、
@@ -1436,16 +1442,24 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
   制御シーケンスを実行する。
   1. `hello` 登録（UDP エンドポイント報告を含む）
   2. `session.create`
-  3. `instance.create`（CLAP、`-plugin` / `-plugin-id`、任意で
-     `-target-node-id`）
-  4. `connection.create`（デーモンが受信側へ `stream.open`、コントロールクライアントへ
+  3. `instance.create`（`-format` / `-plugin` / `-plugin-id`、任意で
+     `-target-node-id`。形式省略時はローカル検出またはエージェントカタログで
+     解決する）
+  4. `-list-params` が指定されている場合は `param.list` を取得し、`ParamInfo`
+     配列を JSON として標準出力へ出す（`instance.create` 直後、`-param` 適用前）
+  5. `-param <parameterId|index:n>=<value>` が指定されている場合は指定順に
+     `param.set` を送る。設定はすべてストリーム開始より前（音声・MIDI 処理開始前）に
+     反映し、失敗時は操作名・セレクタ・構造化エラーを stderr に出して終了コード 1 で
+     クリーンアップする
+  6. `connection.create`（デーモンが受信側へ `stream.open`、コントロールクライアントへ
      `stream.start` を送る）
-  5. `-duration` が正ならストリーム状態を維持し、イベント失敗・接続断・
-     キャンセルを監視する
-  6. `connection.remove`（ストリーム停止）
-  7. `session.close`（インスタンス・プラグインホストの破棄を含む）
-  8. `-output` が指定されている場合は、クリーンアップ後に疑似出力 JSON を
-     保存してから制御接続を閉じる
+  7. `-duration` が正ならストリーム状態を維持し、イベント失敗・接続断・
+     キャンセルを監視する。`event.param_changed` を受けた場合は
+     `pwnetctl: param_changed id=... [index=...] value=... display=...` を stderr へ出す
+  8. `connection.remove`（ストリーム停止）
+  9. `session.close`（インスタンス・プラグインホストの破棄を含む）
+  10. `-output` が指定されている場合は、クリーンアップ後に疑似出力 JSON を
+      保存してから制御接続を閉じる
 - 通常終了・異常終了のどちらでも、残っている接続とセッションをクリーンアップ
   してから制御接続と UDP ソケットを閉じる。親コンテキストのキャンセル
   （SIGINT / SIGTERM を含む）時はクリーンアップ後に正常終了する。
@@ -1700,8 +1714,9 @@ PoC のビルド方法、4 プロセスの起動方法、コントロールク�
 - 複数デーモンのフェデレーション、IPC 共有グループは対象外。
 - 1 プラグインインスタンス（音声 1 ストリーム・MIDI 1 ストリームまで）で、
   複数インスタンス・汎用の複数ストリーム・fan-out・循環グラフは対象外。
-  コントロールクライアントのプラグイン形式は CLAP 固定で、プラグインホストは
-  Gain パラメータ ID `1` を `-6 dB` 相当に設定する PoC 契約に依存する。
+  PoC 当時のコントロールクライアントはプラグイン形式が CLAP 固定で、プラグインホストは
+  Gain パラメータ ID `1` を `-6 dB` 相当に設定する契約に依存していた
+  （PWN-102 / PWN-403 で形式指定・カタログ解決・明示パラメータ設定へ一般化済み）。
 - 認証・暗号化・NAT 越え・永続化・自動再起動・プラグインへの MIDI イベント処理・
   パラメータ・state・GUI・JACK ブリッジ・ジッタ調整・クロックドリフト補正・再送・
   パケット損失や順序入れ替えの補正は対象外。信頼できる LAN 上での利用に限定する。
@@ -2329,6 +2344,22 @@ repeat:
   ログで確認できる。終了時はブリッジのネットワーク goroutine を停止してから
   JACK クライアントを deactivate し、ポート登録解除と close を行うため、
   process callback が解放済みポートへ触れない。
+- PWN-403 で検証用パラメータ操作を追加した。`pwnet-jack` は
+  `instance.create` と実ポート検証の後、ストリーム開始前に必ず `param.list` を取得し、
+  `info` で件数、`debug` で各パラメータの index / parameterId / 名前 / 短縮名 /
+  モジュール / 単位 / 正規化値 / 表示値 / 既定値 / ステップ数 / 自動化可否 /
+  読み取り専用をログへ出す。続いて `-param` の `param.set` を指定順に適用し、
+  失敗（未知 ID、読み取り専用、範囲外など）は起動エラーとしてクリーンアップする。
+  パラメータ設定は音声・MIDI ストリームの開始前（処理ポンプ開始前）に反映される。
+  実行中の `event.param_changed` は `parameter changed: index=... id=... value=...
+  display=...` を `info` でログへ出し、`display` がイベントに無い場合は
+  `param.get` または既知の一覧値で補う。最後に既知の正規化値と同じ値のイベントは
+  抑止せず `duplicate=true` を付けて明示する。`pwnetctl` は固定 CLAP 選択を廃止し、
+  `-format` / ローカル検出 / カタログ解決と `-plugin-id` を任意プラグインに使える。
+  `-list-params` は `param.list` の結果を JSON 配列で標準出力へ出し、`-param` は
+  `connection.create` より前に適用する。`event.param_changed` は `-duration` 中の
+  監視で stderr に出力する。既存の疑似入出力・`-output` ゴールデンはフラグ未指定時の
+  同じ制御シーケンスを維持する。
 
 ### 既存 PoC と runbook の互換性
 

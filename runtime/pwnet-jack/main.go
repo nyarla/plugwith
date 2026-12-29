@@ -253,22 +253,32 @@ func run(ctx context.Context, cfg config.JackConfig, opts Options) (retErr error
 	if err := validateInstanceStreamConfigs(info, sampleRate, cfg.FramesPerPacket); err != nil {
 		return err
 	}
+	plan, err := planPorts(info)
+	if err != nil {
+		return err
+	}
 	logger.Infof("instance created: id=%s name=%s format=%s ports=audio:%d/%d midi:%d/%d latency=%s tail=%s",
 		info.InstanceID, info.Name, info.Format, info.Ports.AudioIn, info.Ports.AudioOut,
 		info.Ports.MidiIn, info.Ports.MidiOut, formatOptionalInt(info.LatencySamples), formatOptionalInt(info.TailSamples))
 
+	params, err := c.ListParams(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("param.list: %w", err)
+	}
+	paramLog := newParameterLog(logger)
+	paramLog.observeList(params.Parameters)
 	for _, param := range cfg.Params {
-		if _, err := c.SetParam(ctx, param.Index, param.ParameterID, param.Value); err != nil {
+		value, err := c.SetParam(ctx, param.Index, param.ParameterID, param.Value)
+		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("param.set: %w", err)
+			return fmt.Errorf("param.set %s: %w", parameterSelector(param.Index, param.ParameterID), err)
 		}
-	}
-
-	plan, err := planPorts(info)
-	if err != nil {
-		return err
+		paramLog.recordSet(value)
 	}
 	ports, err := registerJackPorts(jack, plan)
 	if err != nil {
@@ -362,6 +372,8 @@ func run(ctx context.Context, cfg config.JackConfig, opts Options) (retErr error
 				return fmt.Errorf("%w from %d to %d", err, sampleRate, bridge.sampleRateChange.Load())
 			}
 			return fmt.Errorf("JACK bridge: %w", err)
+		case event := <-c.ParamChanges():
+			paramLog.observeChange(ctx, c, event)
 		case <-statsTicker.C:
 			logger.Infof("bridge stats: %s", bridge.Stats().String())
 		}

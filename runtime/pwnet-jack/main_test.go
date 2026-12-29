@@ -79,6 +79,10 @@ type controlServerOptions struct {
 	ports              *proto.AudioPorts
 	failMedia          proto.MediaType
 	failMessage        string
+	paramList          []proto.ParamInfo
+	paramListErr       *proto.Error
+	paramGetErr        *proto.Error
+	paramSetErr        map[string]*proto.Error
 }
 
 type testControlServer struct {
@@ -92,6 +96,24 @@ type testControlServer struct {
 	connCount  int
 	sessionID  string
 	instanceID string
+	params     []proto.ParamInfo
+}
+
+func defaultTestParamList() []proto.ParamInfo {
+	return []proto.ParamInfo{
+		{
+			Index: 0, ParameterID: "id:1", Name: "Gain", ShortName: "Gain", Unit: "dB",
+			Value: 0.5, Display: "0.00 dB", DefaultValue: 0.5, Automatable: true,
+		},
+		{
+			Index: 1, ParameterID: "id:2", Name: "Mode", ShortName: "Mode", Unit: "",
+			Value: 0, Display: "Off", DefaultValue: 0, StepCount: 2, Automatable: true,
+		},
+		{
+			Index: 2, ParameterID: "id:3", Name: "Status", ShortName: "Status", Unit: "",
+			Value: 0, Display: "Locked", DefaultValue: 0, ReadOnly: true,
+		},
+	}
 }
 
 func startTestControlServer(t *testing.T, opts controlServerOptions) *testControlServer {
@@ -100,6 +122,10 @@ func startTestControlServer(t *testing.T, opts controlServerOptions) *testContro
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	paramList := opts.paramList
+	if paramList == nil {
+		paramList = defaultTestParamList()
+	}
 	ts := &testControlServer{
 		url:        "ws://" + ln.Addr().String() + transport.DefaultPath,
 		recorder:   &recorder{},
@@ -107,6 +133,7 @@ func startTestControlServer(t *testing.T, opts controlServerOptions) *testContro
 		opts:       opts,
 		sessionID:  "sess-1",
 		instanceID: "inst-1",
+		params:     append([]proto.ParamInfo(nil), paramList...),
 	}
 	ts.server = transport.NewServer(transport.ServerOptions{
 		Handler: ts.handle,
@@ -132,6 +159,38 @@ func startTestControlServer(t *testing.T, opts controlServerOptions) *testContro
 		}
 	})
 	return ts
+}
+
+func findTestParam(params []proto.ParamInfo, index *int, parameterID string) (int, proto.ParamInfo, bool) {
+	indexResolved := -1
+	if index != nil {
+		if *index < 0 || *index >= len(params) {
+			return 0, proto.ParamInfo{}, false
+		}
+		indexResolved = *index
+	}
+	idResolved := -1
+	if parameterID != "" {
+		for i := range params {
+			if params[i].ParameterID == parameterID {
+				idResolved = i
+				break
+			}
+		}
+		if idResolved < 0 {
+			return 0, proto.ParamInfo{}, false
+		}
+	}
+	if indexResolved >= 0 && idResolved >= 0 && indexResolved != idResolved {
+		return 0, proto.ParamInfo{}, false
+	}
+	if indexResolved < 0 {
+		indexResolved = idResolved
+	}
+	if indexResolved < 0 {
+		return 0, proto.ParamInfo{}, false
+	}
+	return indexResolved, params[indexResolved], true
 }
 
 func (ts *testControlServer) handle(_ context.Context, req *proto.Message) (any, *proto.Error) {
@@ -179,22 +238,60 @@ func (ts *testControlServer) handle(_ context.Context, req *proto.Message) (any,
 			FramesPerPacket: frames,
 			State:           proto.InstanceCreated,
 		}, nil
+	case proto.TypeParamList:
+		if ts.opts.paramListErr != nil {
+			return nil, ts.opts.paramListErr
+		}
+		ts.mu.Lock()
+		params := append([]proto.ParamInfo(nil), ts.params...)
+		ts.mu.Unlock()
+		return &proto.ParamListResult{InstanceID: ts.instanceID, Parameters: params}, nil
+	case proto.TypeParamGet:
+		payload, ok := req.Payload.(*proto.ParamGet)
+		if !ok || payload == nil {
+			return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "param payload required"}
+		}
+		if ts.opts.paramGetErr != nil {
+			return nil, ts.opts.paramGetErr
+		}
+		ts.mu.Lock()
+		index, param, found := findTestParam(ts.params, payload.Index, payload.ParameterID)
+		ts.mu.Unlock()
+		if !found {
+			return nil, &proto.Error{Code: proto.ErrorCodeParameterNotFound, Message: "parameter not found"}
+		}
+		return &proto.ParamValue{
+			InstanceID: ts.instanceID, Index: index, ParameterID: param.ParameterID,
+			Value: param.Value, Display: param.Display,
+		}, nil
 	case proto.TypeParamSet:
 		payload, ok := req.Payload.(*proto.ParamSet)
 		if !ok || payload == nil {
 			return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "param payload required"}
 		}
-		result := &proto.ParamValue{InstanceID: ts.instanceID, Value: payload.Value, Display: fmt.Sprintf("%.3f", payload.Value)}
-		if payload.ParameterID != "" {
-			result.ParameterID = payload.ParameterID
-			if payload.Index != nil {
-				result.Index = *payload.Index
-			}
-		} else if payload.Index != nil {
-			result.Index = *payload.Index
-			result.ParameterID = fmt.Sprintf("index:%d", *payload.Index)
+		selector := payload.ParameterID
+		if selector == "" && payload.Index != nil {
+			selector = fmt.Sprintf("index:%d", *payload.Index)
 		}
-		return result, nil
+		if err := ts.opts.paramSetErr[selector]; err != nil {
+			return nil, err
+		}
+		ts.mu.Lock()
+		defer ts.mu.Unlock()
+		index, param, found := findTestParam(ts.params, payload.Index, payload.ParameterID)
+		if !found {
+			return nil, &proto.Error{Code: proto.ErrorCodeParameterNotFound, Message: "parameter not found"}
+		}
+		if param.ReadOnly {
+			return nil, &proto.Error{Code: proto.ErrorCodeParameterReadOnly, Message: "parameter is read only"}
+		}
+		param.Value = payload.Value
+		param.Display = fmt.Sprintf("%.3f", payload.Value)
+		ts.params[index] = param
+		return &proto.ParamValue{
+			InstanceID: ts.instanceID, Index: index, ParameterID: param.ParameterID,
+			Value: param.Value, Display: param.Display,
+		}, nil
 	case proto.TypeConnectionCreate:
 		payload, ok := req.Payload.(*proto.ConnectionCreate)
 		if !ok || payload == nil {
@@ -591,6 +688,7 @@ func TestPWN401ControlSequencePortsAndCleanup(t *testing.T) {
 		proto.TypeHello,
 		proto.TypeSessionCreate,
 		proto.TypeInstanceCreate,
+		proto.TypeParamList,
 		proto.TypeParamSet,
 		proto.TypeConnectionCreate,
 		proto.TypeConnectionCreate,
@@ -890,6 +988,7 @@ func TestPWN401StartupFailureRollbacks(t *testing.T) {
 				proto.TypeHello,
 				proto.TypeSessionCreate,
 				proto.TypeInstanceCreate,
+				proto.TypeParamList,
 				proto.TypeInstanceDestroy,
 				proto.TypeSessionClose,
 			},
@@ -903,6 +1002,7 @@ func TestPWN401StartupFailureRollbacks(t *testing.T) {
 				proto.TypeHello,
 				proto.TypeSessionCreate,
 				proto.TypeInstanceCreate,
+				proto.TypeParamList,
 				proto.TypeInstanceDestroy,
 				proto.TypeSessionClose,
 			},
@@ -916,6 +1016,7 @@ func TestPWN401StartupFailureRollbacks(t *testing.T) {
 				proto.TypeHello,
 				proto.TypeSessionCreate,
 				proto.TypeInstanceCreate,
+				proto.TypeParamList,
 				proto.TypeConnectionCreate,
 				proto.TypeConnectionCreate,
 				proto.TypeConnectionRemove,

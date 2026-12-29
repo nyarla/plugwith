@@ -240,19 +240,28 @@ func maxIntValue() int {
 }
 
 // CtlConfig configures the control client process. The control-selection fields
-// (PluginPath, PluginID, TargetNodeID, Duration) are optional in the base
-// configuration and are consumed by the NET-014 control client control sequence.
+// (PluginPath, PluginID, PluginFormat, TargetNodeID, Duration) are optional in
+// the base configuration and are consumed by the control client control
+// sequence.
 type CtlConfig struct {
-	DaemonURL    string
-	NodeID       string
-	UDP          UDPConfig
-	Audio        AudioConfig
-	PluginPath   string
-	PluginID     string
+	DaemonURL  string
+	NodeID     string
+	UDP        UDPConfig
+	Audio      AudioConfig
+	PluginPath string
+	PluginID   string
+	// PluginFormat optionally specifies the plugin format (vst2, vst3, or
+	// clap). Empty lets the daemon resolve it from the agent catalog after
+	// local format detection when possible.
+	PluginFormat string
 	TargetNodeID string
 	Duration     time.Duration
-	// Params are explicit parameter assignments applied before stream start.
+	// Params are explicit parameter assignments applied after instance.create
+	// and before the stream starts.
 	Params []ParamSetting
+	// ListParams requests the instance parameter list and prints it to stdout
+	// after instance.create and before applying Params.
+	ListParams bool
 	// OutputPath, when non-empty, is the file to write the final control client
 	// pseudo output JSON snapshot to.
 	OutputPath string
@@ -535,6 +544,14 @@ func (c CtlConfig) Validate() error {
 		if err := validateRequiredID("plugin-id", c.PluginID); err != nil {
 			return err
 		}
+	}
+	switch c.PluginFormat {
+	case "", "vst2", "vst3", "clap":
+	default:
+		return fmt.Errorf("%w: format %q must be vst2, vst3, or clap", ErrInvalidConfig, c.PluginFormat)
+	}
+	if c.PluginFormat == "vst2" && c.PluginID != "" {
+		return fmt.Errorf("%w: plugin-id is not allowed for vst2", ErrInvalidConfig)
 	}
 	if c.TargetNodeID != "" {
 		if err := validateRequiredID("target-node-id", c.TargetNodeID); err != nil {

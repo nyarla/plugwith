@@ -68,20 +68,52 @@ func startTestDaemon(t *testing.T, opts daemon.Options) *testDaemon {
 }
 
 type fakeAgent struct {
-	mu          sync.Mutex
-	conn        *transport.Conn
-	nodeID      string
-	endpoint    *proto.UDPEndpoint
-	calls       []proto.MessageType
-	instanceErr *proto.Error
-	sessionSeen chan struct{}
-	sessionOnce sync.Once
+	mu            sync.Mutex
+	conn          *transport.Conn
+	nodeID        string
+	endpoint      *proto.UDPEndpoint
+	calls         []proto.MessageType
+	instanceErr   *proto.Error
+	params        []proto.ParamInfo
+	paramErrors   map[proto.MessageType]*proto.Error
+	instanceReqs  []*proto.InstanceCreate
+	paramSetReqs  []*proto.ParamSet
+	lastSessionID string
+	sessionSeen   chan struct{}
+	sessionOnce   sync.Once
+}
+
+func defaultCtlTestParams() []proto.ParamInfo {
+	return []proto.ParamInfo{
+		{
+			Index: 0, ParameterID: "id:1", Name: "Gain", ShortName: "Gain", Unit: "dB",
+			Value: 0.5, Display: "0.00 dB", DefaultValue: 0.5, Automatable: true,
+		},
+		{
+			Index: 1, ParameterID: "id:2", Name: "Mode", ShortName: "Mode",
+			Value: 0, Display: "Off", DefaultValue: 0, StepCount: 2, Automatable: true,
+		},
+		{
+			Index: 2, ParameterID: "id:3", Name: "Status", ShortName: "Status",
+			Value: 0, Display: "Locked", DefaultValue: 0, ReadOnly: true,
+		},
+	}
 }
 
 func startFakeAgent(t *testing.T, url string) *fakeAgent {
 	t.Helper()
+	return startFakeAgentWithCatalog(t, url, []proto.CatalogEntry{{
+		Format: proto.FormatCLAP,
+		Name:   "gain",
+		Path:   testPluginPath,
+	}})
+}
+
+func startFakeAgentWithCatalog(t *testing.T, url string, catalog []proto.CatalogEntry) *fakeAgent {
+	t.Helper()
 	f := &fakeAgent{
 		endpoint:    &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
+		params:      defaultCtlTestParams(),
 		sessionSeen: make(chan struct{}),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -94,12 +126,8 @@ func startFakeAgent(t *testing.T, url string) *fakeAgent {
 	msg, err := conn.Request(ctx, proto.TypeHello, "", &proto.Hello{
 		Role:         proto.RoleAgent,
 		Name:         "agent-1",
-		Capabilities: []string{"clap"},
-		Catalog: []proto.CatalogEntry{{
-			Format: proto.FormatCLAP,
-			Name:   "gain",
-			Path:   testPluginPath,
-		}},
+		Capabilities: []string{"vst2", "vst3", "clap"},
+		Catalog:      catalog,
 	})
 	if err != nil {
 		t.Fatalf("agent hello: %v", err)
@@ -113,30 +141,151 @@ func startFakeAgent(t *testing.T, url string) *fakeAgent {
 	return f
 }
 
+func findCtlTestParam(params []proto.ParamInfo, index *int, parameterID string) (int, proto.ParamInfo, *proto.Error) {
+	indexResolved := -1
+	if index != nil {
+		if *index < 0 || *index >= len(params) {
+			return 0, proto.ParamInfo{}, &proto.Error{Code: proto.ErrorCodeParameterNotFound, Message: "parameter index not found"}
+		}
+		indexResolved = *index
+	}
+	idResolved := -1
+	if parameterID != "" {
+		for i := range params {
+			if params[i].ParameterID == parameterID {
+				idResolved = i
+				break
+			}
+		}
+		if idResolved < 0 {
+			return 0, proto.ParamInfo{}, &proto.Error{Code: proto.ErrorCodeParameterNotFound, Message: "parameter not found"}
+		}
+	}
+	if indexResolved >= 0 && idResolved >= 0 && indexResolved != idResolved {
+		return 0, proto.ParamInfo{}, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "parameter selectors refer to different parameters"}
+	}
+	if indexResolved < 0 {
+		indexResolved = idResolved
+	}
+	if indexResolved < 0 {
+		return 0, proto.ParamInfo{}, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "parameter selector is required"}
+	}
+	return indexResolved, params[indexResolved], nil
+}
+
 func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.Error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, req.Type)
+	if req.SessionID != "" {
+		f.lastSessionID = req.SessionID
+	}
 	instanceErr := f.instanceErr
 	nodeID := f.nodeID
 	endpoint := cloneTestEndpoint(f.endpoint)
+	paramErrs := make(map[proto.MessageType]*proto.Error, len(f.paramErrors))
+	for typ, err := range f.paramErrors {
+		paramErrs[typ] = err
+	}
 	f.mu.Unlock()
 	switch req.Type {
 	case proto.TypeInstanceCreate:
 		if instanceErr != nil {
 			return nil, instanceErr
 		}
+		payload, ok := req.Payload.(*proto.InstanceCreate)
+		if !ok || payload == nil {
+			return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "instance payload required"}
+		}
+		copied := *payload
+		f.mu.Lock()
+		f.instanceReqs = append(f.instanceReqs, &copied)
+		f.mu.Unlock()
+		format := payload.Plugin.Format
+		if format == "" {
+			format = proto.FormatCLAP
+		}
+		pluginID := payload.Plugin.ID
+		if format != proto.FormatVST2 && pluginID == "" {
+			pluginID = "jp.nyarla.plugwith.gain"
+		}
 		return &proto.InstanceInfo{
 			InstanceID:      "agent-inst-1",
 			NodeID:          nodeID,
 			UDPEndpoint:     endpoint,
 			Ports:           proto.AudioPorts{AudioIn: 2, AudioOut: 2},
-			Format:          proto.FormatCLAP,
+			Format:          format,
 			Name:            "Gain",
 			Vendor:          "nyarla",
-			PluginID:        "jp.nyarla.plugwith.gain",
+			PluginID:        pluginID,
 			SampleRate:      48000,
 			FramesPerPacket: 128,
 			State:           proto.InstanceCreated,
+		}, nil
+	case proto.TypeParamList:
+		if err := paramErrs[proto.TypeParamList]; err != nil {
+			return nil, err
+		}
+		payload, ok := req.Payload.(*proto.ParamList)
+		if !ok || payload == nil {
+			return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "param.list payload required"}
+		}
+		f.mu.Lock()
+		params := append([]proto.ParamInfo(nil), f.params...)
+		f.mu.Unlock()
+		return &proto.ParamListResult{InstanceID: payload.InstanceID, Parameters: params}, nil
+	case proto.TypeParamGet:
+		if err := paramErrs[proto.TypeParamGet]; err != nil {
+			return nil, err
+		}
+		payload, ok := req.Payload.(*proto.ParamGet)
+		if !ok || payload == nil {
+			return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "param.get payload required"}
+		}
+		f.mu.Lock()
+		index, param, perr := findCtlTestParam(f.params, payload.Index, payload.ParameterID)
+		f.mu.Unlock()
+		if perr != nil {
+			return nil, perr
+		}
+		return &proto.ParamValue{
+			InstanceID: payload.InstanceID, Index: index, ParameterID: param.ParameterID,
+			Value: param.Value, Display: param.Display,
+		}, nil
+	case proto.TypeParamSet:
+		if err := paramErrs[proto.TypeParamSet]; err != nil {
+			return nil, err
+		}
+		payload, ok := req.Payload.(*proto.ParamSet)
+		if !ok || payload == nil {
+			return nil, &proto.Error{Code: proto.ErrorCodeInvalidMessage, Message: "param.set payload required"}
+		}
+		f.mu.Lock()
+		copied := *payload
+		if payload.Index != nil {
+			index := *payload.Index
+			copied.Index = &index
+		}
+		f.paramSetReqs = append(f.paramSetReqs, &copied)
+		index, param, perr := findCtlTestParam(f.params, payload.Index, payload.ParameterID)
+		if perr != nil {
+			f.mu.Unlock()
+			return nil, perr
+		}
+		if param.ReadOnly {
+			f.mu.Unlock()
+			return nil, &proto.Error{Code: proto.ErrorCodeParameterReadOnly, Message: "parameter is read only"}
+		}
+		param.Value = payload.Value
+		if param.Unit != "" {
+			param.Display = fmt.Sprintf("%.3f %s", payload.Value, param.Unit)
+		} else {
+			param.Display = fmt.Sprintf("%.3f", payload.Value)
+		}
+		f.params[index] = param
+		f.mu.Unlock()
+		return &proto.ParamValue{
+			InstanceID: payload.InstanceID, Index: index, ParameterID: param.ParameterID,
+			Value: param.Value, Display: param.Display,
 		}, nil
 	case proto.TypeStreamOpen:
 		payload, _ := req.Payload.(*proto.StreamOpen)
@@ -160,6 +309,53 @@ func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.E
 	default:
 		return nil, &proto.Error{Code: proto.ErrorCodeUnsupportedMessage, Message: "unsupported"}
 	}
+}
+
+func (f *fakeAgent) setParams(params []proto.ParamInfo) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.params = append([]proto.ParamInfo(nil), params...)
+}
+
+func (f *fakeAgent) setParamError(typ proto.MessageType, err *proto.Error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.paramErrors == nil {
+		f.paramErrors = make(map[proto.MessageType]*proto.Error)
+	}
+	f.paramErrors[typ] = err
+}
+
+func (f *fakeAgent) instanceRequests() []*proto.InstanceCreate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]*proto.InstanceCreate, len(f.instanceReqs))
+	for i, req := range f.instanceReqs {
+		copied := *req
+		out[i] = &copied
+	}
+	return out
+}
+
+func (f *fakeAgent) paramSetRequests() []*proto.ParamSet {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]*proto.ParamSet, len(f.paramSetReqs))
+	for i, req := range f.paramSetReqs {
+		copied := *req
+		if req.Index != nil {
+			index := *req.Index
+			copied.Index = &index
+		}
+		out[i] = &copied
+	}
+	return out
+}
+
+func (f *fakeAgent) lastSession() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastSessionID
 }
 
 func (f *fakeAgent) setEndpoint(endpoint *proto.UDPEndpoint) {

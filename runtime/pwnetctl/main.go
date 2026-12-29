@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nyarla/plugwith/format"
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/ctl"
 	"github.com/nyarla/plugwith/network/proto"
@@ -37,6 +38,13 @@ func runCLI(ctx context.Context, args []string, stderr io.Writer) int {
 }
 
 func runCLIWithOptions(ctx context.Context, args []string, opts ctl.Options, stderr io.Writer) int {
+	return runCLIWithWriters(ctx, args, opts, os.Stdout, stderr)
+}
+
+func runCLIWithWriters(ctx context.Context, args []string, opts ctl.Options, stdout, stderr io.Writer) int {
+	if stdout == nil {
+		stdout = io.Discard
+	}
 	if stderr == nil {
 		stderr = io.Discard
 	}
@@ -55,7 +63,7 @@ func runCLIWithOptions(ctx context.Context, args []string, opts ctl.Options, std
 		fmt.Fprintf(stderr, "pwnetctl: %v\n", err)
 		return 2
 	}
-	if err := run(ctx, cfg, opts); err != nil {
+	if err := run(ctx, cfg, opts, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "pwnetctl: %v\n", err)
 		return 1
 	}
@@ -79,7 +87,7 @@ func Run(ctx context.Context, args []string, opts Options, stderr io.Writer) err
 	if err := validateRunConfig(cfg); err != nil {
 		return err
 	}
-	return run(ctx, cfg, opts)
+	return run(ctx, cfg, opts, os.Stdout, stderr)
 }
 
 func validateRunConfig(cfg config.CtlConfig) error {
@@ -98,11 +106,53 @@ func validateRunConfig(cfg config.CtlConfig) error {
 	return nil
 }
 
-func run(ctx context.Context, cfg config.CtlConfig, opts ctl.Options) (retErr error) {
+func resolveSelection(cfg config.CtlConfig) proto.PluginSelection {
 	selection := proto.PluginSelection{
-		Format: proto.FormatCLAP,
+		Format: proto.PluginFormat(cfg.PluginFormat),
 		Path:   cfg.PluginPath,
 		ID:     cfg.PluginID,
+	}
+	if selection.Format != "" || selection.Path == "" {
+		return selection
+	}
+	// Resolve omitted formats from local file information when available.
+	// Remote paths that cannot be inspected locally are left empty so the
+	// daemon resolves them from the agent catalog.
+	detected, err := format.Detect(selection.Path)
+	if err != nil {
+		return selection
+	}
+	switch detected.Format {
+	case format.VST2:
+		selection.Format = proto.FormatVST2
+	case format.VST3:
+		selection.Format = proto.FormatVST3
+	case format.CLAP:
+		selection.Format = proto.FormatCLAP
+	}
+	return selection
+}
+
+func parameterSelector(index *int, parameterID string) string {
+	if parameterID != "" {
+		return parameterID
+	}
+	if index != nil {
+		return fmt.Sprintf("index:%d", *index)
+	}
+	return "<unknown>"
+}
+
+func run(ctx context.Context, cfg config.CtlConfig, opts ctl.Options, stdout, stderr io.Writer) (retErr error) {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	selection := resolveSelection(cfg)
+	if selection.Format == proto.FormatVST2 && selection.ID != "" {
+		return fmt.Errorf("%w: plugin-id is not allowed for vst2", config.ErrInvalidConfig)
 	}
 	var target *proto.InstanceTarget
 	if strings.TrimSpace(cfg.TargetNodeID) != "" {
@@ -151,12 +201,24 @@ func run(ctx context.Context, cfg config.CtlConfig, opts ctl.Options) (retErr er
 		}
 		return fmt.Errorf("instance.create: %w", err)
 	}
+	if cfg.ListParams {
+		list, err := c.ListParams(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("param.list: %w", err)
+		}
+		if err := writeParamList(stdout, list.Parameters); err != nil {
+			return fmt.Errorf("param.list: %w", err)
+		}
+	}
 	for _, param := range cfg.Params {
 		if _, err := c.SetParam(ctx, param.Index, param.ParameterID, param.Value); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("param.set: %w", err)
+			return fmt.Errorf("param.set %s: %w", parameterSelector(param.Index, param.ParameterID), err)
 		}
 	}
 	if _, err := c.CreateConnection(ctx); err != nil {
@@ -167,7 +229,7 @@ func run(ctx context.Context, cfg config.CtlConfig, opts ctl.Options) (retErr er
 	}
 
 	if cfg.Duration > 0 {
-		if err := waitActiveStream(ctx, c, cfg.Duration); err != nil {
+		if err := waitActiveStream(ctx, c, cfg.Duration, stderr); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -193,6 +255,21 @@ func run(ctx context.Context, cfg config.CtlConfig, opts ctl.Options) (retErr er
 	return nil
 }
 
+func writeParamList(w io.Writer, parameters []proto.ParamInfo) error {
+	if w == nil {
+		w = io.Discard
+	}
+	if parameters == nil {
+		parameters = []proto.ParamInfo{}
+	}
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(parameters); err != nil {
+		return fmt.Errorf("encode parameter list: %w", err)
+	}
+	return nil
+}
+
 func writePseudoOutput(path string, out ctl.PseudoOutput) error {
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
@@ -205,20 +282,34 @@ func writePseudoOutput(path string, out ctl.PseudoOutput) error {
 	return nil
 }
 
-func waitActiveStream(ctx context.Context, c *ctl.Client, duration time.Duration) error {
+func waitActiveStream(ctx context.Context, c *ctl.Client, duration time.Duration, stderr io.Writer) error {
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	case err := <-c.Failures():
-		return fmt.Errorf("stream: %w", err)
-	case <-c.Done():
-		if err := c.Err(); err != nil {
-			return fmt.Errorf("ctl connection: %w", err)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		case err := <-c.Failures():
+			return fmt.Errorf("stream: %w", err)
+		case <-c.Done():
+			if err := c.Err(); err != nil {
+				return fmt.Errorf("ctl connection: %w", err)
+			}
+			return fmt.Errorf("ctl connection: %w", context.Canceled)
+		case event := <-c.ParamChanges():
+			if event == nil {
+				continue
+			}
+			index := ""
+			if event.Index != nil {
+				index = fmt.Sprintf(" index=%d", *event.Index)
+			}
+			if stderr != nil {
+				fmt.Fprintf(stderr, "pwnetctl: param_changed id=%s%s value=%g display=%q\n",
+					event.ParameterID, index, event.Value, event.Display)
+			}
 		}
-		return fmt.Errorf("ctl connection: %w", context.Canceled)
 	}
 }

@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310, PWN-401, PWN-402 完了、PWN-403 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310, PWN-401, PWN-402, PWN-403 完了、PWN-404 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -528,15 +528,16 @@
 
 - **優先度**: Medium
 - **依存**: PWN-202, PWN-401
+- **状態**: 完了
 - **作業**:
-  - [ ] `pwnet-jack` の起動時にインスタンスのパラメータ一覧を取得し、名前・ID・値・単位などをログへ出せるようにする（過剰な出力はログレベルで抑制）。`-param <id>=<value>` で起動時に正規化値を設定し、設定失敗は起動エラーにする。
-  - [ ] `pwnet-jack` 実行中に `event.param_changed` を受け取ったら、ID・値・表示値をログへ出す。ホストからの設定との重複通知を抑止または明示する。
-  - [ ] `runtime/pwnetctl` の固定 `Format: FormatCLAP` を廃止し、`-format` / カタログ解決 / `-plugin-id` を任意プラグインで使えるようにする。検証用に `-param <id>=<value>` と `-list-params`（または同等の読み取り専用表示）を追加する場合は、既存の疑似入出力シーケンスを壊さない。
-  - [ ] パラメータ設定を音声処理開始前と開始後のどちらで反映するかを文書化し、テストで固定する。
+  - [x] `pwnet-jack` の起動時にインスタンスのパラメータ一覧を取得し、名前・ID・値・単位などをログへ出せるようにする（過剰な出力はログレベルで抑制）。`-param <id>=<value>` で起動時に正規化値を設定し、設定失敗は起動エラーにする。
+  - [x] `pwnet-jack` 実行中に `event.param_changed` を受け取ったら、ID・値・表示値をログへ出す。ホストからの設定との重複通知を抑止または明示する。
+  - [x] `runtime/pwnetctl` の固定 `Format: FormatCLAP` を廃止し、`-format` / カタログ解決 / `-plugin-id` を任意プラグインで使えるようにする。検証用に `-param <id>=<value>` と `-list-params`（または同等の読み取り専用表示）を追加する場合は、既存の疑似入出力シーケンスを壊さない。
+  - [x] パラメータ設定を音声処理開始前と開始後のどちらで反映するかを文書化し、テストで固定する。
 - **完了条件 / テスト**:
-  - [ ] `pwnetctl` と `pwnet-jack` の両方で、3 形式のプラグインに対して一覧取得・値設定・変更イベント確認ができる。
-  - [ ] 起動時設定失敗、未知 ID、読み取り専用パラメータで明確なエラー終了になる。
-  - [ ] `pwnetctl` の既存フラグと疑似入出力ゴールデンが壊れない。
+  - [x] `pwnetctl` と `pwnet-jack` の両方で、3 形式のプラグインに対して一覧取得・値設定・変更イベント確認ができる。
+  - [x] 起動時設定失敗、未知 ID、読み取り専用パラメータで明確なエラー終了になる。
+  - [x] `pwnetctl` の既存フラグと疑似入出力ゴールデンが壊れない。
 
 ### PWN-404: `pwnet-jack` の自動テストと手動 runbook
 
