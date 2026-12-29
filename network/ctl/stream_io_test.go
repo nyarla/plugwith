@@ -237,7 +237,7 @@ func TestPWN304ResolveStreamConfigValidation(t *testing.T) {
 		{name: "zero channels", cfg: StreamConfig{FramesPerPacket: 128}, code: proto.ErrorCodeInvalidMessage},
 		{name: "zero frames", cfg: StreamConfig{AudioIn: 2, AudioOut: 2}, code: proto.ErrorCodeInvalidMessage},
 		{name: "sample rate mismatch", cfg: StreamConfig{AudioIn: 2, AudioOut: 2, FramesPerPacket: 128, SampleRate: 44100}, code: proto.ErrorCodeSampleRateMismatch},
-		{name: "midi unsupported", cfg: StreamConfig{Media: proto.MediaMIDI, FramesPerPacket: 128, SampleRate: 48000}, code: proto.ErrorCodeInvalidMessage},
+		{name: "midi audio channels", cfg: StreamConfig{Media: proto.MediaMIDI, AudioIn: 1, FramesPerPacket: 128, SampleRate: 48000}, code: proto.ErrorCodeInvalidMessage},
 		{name: "mtu", cfg: StreamConfig{AudioIn: 2, AudioOut: 2, FramesPerPacket: 147}, code: proto.ErrorCodeInvalidMessage},
 		{name: "small input ring", cfg: StreamConfig{AudioIn: 2, AudioOut: 2, FramesPerPacket: 128, InputRingFrames: 64}, code: proto.ErrorCodeInvalidMessage},
 		{name: "small output ring", cfg: StreamConfig{AudioIn: 2, AudioOut: 2, FramesPerPacket: 128, OutputRingFrames: 64}, code: proto.ErrorCodeInvalidMessage},

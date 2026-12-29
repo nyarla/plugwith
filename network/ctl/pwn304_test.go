@@ -556,8 +556,8 @@ func TestPWN304CtlAudioStreamConfigValidationOverWire(t *testing.T) {
 			code: proto.ErrorCodeInvalidMessage,
 		},
 		{
-			name: "midi unsupported",
-			cfg:  ctl.StreamConfig{Media: proto.MediaMIDI, FramesPerPacket: 128, SampleRate: 48000},
+			name: "midi audio channels",
+			cfg:  ctl.StreamConfig{Media: proto.MediaMIDI, AudioIn: 1, FramesPerPacket: 128, SampleRate: 48000},
 			code: proto.ErrorCodeInvalidMessage,
 		},
 	}

@@ -217,6 +217,15 @@ func (c *Client) startPseudoIO(streamID uint64) *proto.Error {
 	c.pseudoMu.Unlock()
 
 	engine.start()
+	if perr := c.registerUDPHandler(streamID, proto.MediaAudio, engine.handleUDPPacket, engine.failFromIO); perr != nil {
+		c.mu.Lock()
+		if c.streamIO == engine {
+			c.streamIO = nil
+		}
+		c.mu.Unlock()
+		engine.stop()
+		return perr
+	}
 	return nil
 }
 

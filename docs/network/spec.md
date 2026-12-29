@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-308 まで実装済み（PWN-309 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-309 まで実装済み（PWN-310 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -2250,6 +2250,19 @@ repeat:
   ある場合だけパケットを送る。受信側は送信元・`streamId`・`sequence`・
   `samplePos`・`frameOffset`・`length` を検証し、順序外・重複・古いパケットを破棄して
   統計を持つ。停止・切断時は読み書き API が安全に失敗値を返す。
+- PWN-309 の `network/ctl` は `StreamConfig.Media` で音声/MIDI を選び、音声と
+  MIDI を同時に 1 ストリームずつ保持できる共有 UDP 受信ディスパッチャを備える。
+  MIDI は `WriteMIDI([]MIDIEvent)` / `ReadMIDI([]MIDIEvent)` と
+  `MIDIStreamStats()` を提供し、`MIDIEvent` は絶対 `SamplePos`・ブロック内
+  `FrameOffset`・生 MIDI データを持つ。送信側は固定容量のサンプル位置順リングから
+  `framesPerPacket` ブロックごとにイベントをまとめ、イベントがあるブロックだけを
+  送信する。送信イベントは事前に MIDI データ・`FrameOffset`・ブロックのペイロード
+  上限を検証し、範囲外や上限超過は `ErrMIDIEventOutOfRange` /
+  `ErrMIDIPacketTooLarge`、不正データは `ErrInvalidMIDIEvents` としてエラーにする。
+  受信側は固定容量のパケット再配置バッファとイベント出力リングを使い、順序入れ替え・
+  重複・古いパケット・欠落・キュー溢れを統計へ記録する。`connection.remove` や
+  `stream.close` で片方のメディアだけを停止でき、最後のストリームを閉じたときに
+  共有 UDP ソケットと受信 goroutine を解放する。
 - JACK ブリッジ（`cmd/pwnet-jack`）の process callback はリアルタイム安全にする。
   callback 内で割り当て・ロック・チャネル送信・ネットワーク待ち・ログ出力を行わず、
   事前確保した固定容量リングへコピーするだけにする。JACK バッファが

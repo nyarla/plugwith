@@ -77,6 +77,16 @@ type StreamConfig struct {
 	// a missing-packet gap. Zero uses DefaultStreamReorderTimeout.
 	ReorderTimeout time.Duration
 
+	// MIDIInputEvents and MIDIOutputEvents are optional fixed event-ring
+	// capacities for a MIDI stream. Zero uses DefaultMIDIRingEvents. They are
+	// rejected for audio streams.
+	MIDIInputEvents  int
+	MIDIOutputEvents int
+
+	// MIDIReorderPackets is the number of out-of-order MIDI packets buffered
+	// while waiting for a missing sequence. Zero uses DefaultMIDIReorderPackets.
+	MIDIReorderPackets int
+
 	// StartSamplePos is the stream's initial sample position. It defaults to 0.
 	StartSamplePos uint64
 }
@@ -220,9 +230,16 @@ func (c *Client) resolveStreamConfig(cfg StreamConfig) (StreamConfig, *proto.Err
 	if out.Media == "" {
 		out.Media = proto.MediaAudio
 	}
+	if out.Media == proto.MediaMIDI {
+		return c.resolveMIDIStreamConfig(out)
+	}
 	if out.Media != proto.MediaAudio {
 		return StreamConfig{}, protoError(proto.ErrorCodeInvalidMessage,
 			"stream media %q is not supported", out.Media)
+	}
+	if out.MIDIInputEvents != 0 || out.MIDIOutputEvents != 0 || out.MIDIReorderPackets != 0 {
+		return StreamConfig{}, protoError(proto.ErrorCodeInvalidMessage,
+			"MIDI ring fields are not valid for an audio stream")
 	}
 	if out.FramesPerPacket == 0 {
 		return StreamConfig{}, protoError(proto.ErrorCodeInvalidMessage,
@@ -321,20 +338,12 @@ func (e *audioStreamIO) start() {
 			e.wg.Add(1)
 			go e.runPseudoSender()
 		}
-		if e.receiveChannels > 0 {
-			e.wg.Add(1)
-			go e.runReceiver()
-		}
-	} else {
-		if e.sendChannels > 0 {
-			e.wg.Add(1)
-			go e.runGenericSender()
-		}
-		if e.receiveChannels > 0 {
-			e.wg.Add(1)
-			go e.runReceiver()
-		}
+	} else if e.sendChannels > 0 {
+		e.wg.Add(1)
+		go e.runGenericSender()
 	}
+	// Incoming UDP packets are dispatched by the client's shared UDP receiver
+	// to handleUDPPacket so audio and MIDI streams can share one socket.
 	go func() {
 		e.wg.Wait()
 		close(e.stopDone)
@@ -349,9 +358,6 @@ func (e *audioStreamIO) stop() {
 	e.closed = true
 	e.mu.Unlock()
 	e.stopOnce.Do(func() { close(e.stopCh) })
-	if e.client != nil {
-		e.client.closeUDP()
-	}
 	<-e.stopDone
 }
 
@@ -365,9 +371,6 @@ func (e *audioStreamIO) failFromIO() {
 	e.closed = true
 	e.mu.Unlock()
 	e.stopOnce.Do(func() { close(e.stopCh) })
-	if e.client != nil {
-		e.client.closeUDP()
-	}
 }
 
 func (e *audioStreamIO) addSendError() {
@@ -540,44 +543,38 @@ func (e *audioStreamIO) sendGenericPacket(seq uint32, samplePos uint64) {
 	e.mu.Unlock()
 }
 
-func (e *audioStreamIO) runReceiver() {
-	defer e.wg.Done()
-	for {
-		select {
-		case <-e.stopCh:
-			return
-		default:
-		}
-		n, from, err := e.conn.ReadFromUDP(e.readBuf)
-		if err != nil {
-			select {
-			case <-e.stopCh:
-				return
-			default:
-			}
-			e.failFromIO()
-			return
-		}
-		select {
-		case <-e.stopCh:
-			return
-		default:
-		}
-		if e.receiveChannels == 0 {
-			e.recordRejected("invalid")
-			continue
-		}
-		if !udpAddrMatches(e.expectedSource, from) {
-			e.recordRejected("source")
-			continue
-		}
-		packet, err := e.codec.DecodeAudioInto(e.decodeSamples, e.readBuf[:n], e.streamID)
-		if err != nil {
-			e.recordRejected("invalid")
-			continue
-		}
-		e.processIncoming(packet, time.Now())
+// handleUDPPacket validates and processes one raw audio packet delivered by the
+// client's shared UDP receiver. It runs on the receiver goroutine and never
+// blocks on plugin or caller work.
+func (e *audioStreamIO) handleUDPPacket(data []byte, from *net.UDPAddr) {
+	if e == nil {
+		return
 	}
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return
+	}
+	if len(data) > len(e.readBuf) {
+		e.recordRejected("invalid")
+		return
+	}
+	copy(e.readBuf, data)
+	if e.receiveChannels == 0 {
+		e.recordRejected("invalid")
+		return
+	}
+	if !udpAddrMatches(e.expectedSource, from) {
+		e.recordRejected("source")
+		return
+	}
+	packet, err := e.codec.DecodeAudioInto(e.decodeSamples, e.readBuf[:len(data)], e.streamID)
+	if err != nil {
+		e.recordRejected("invalid")
+		return
+	}
+	e.processIncoming(packet, time.Now())
 }
 
 func udpAddrMatches(expected, actual *net.UDPAddr) bool {
@@ -1038,6 +1035,15 @@ func (c *Client) startAudioStreamIO(streamID uint64, cfg StreamConfig) *proto.Er
 	c.lastAudioStats = AudioStreamStats{}
 	c.mu.Unlock()
 	engine.start()
+	if perr := c.registerUDPHandler(streamID, proto.MediaAudio, engine.handleUDPPacket, engine.failFromIO); perr != nil {
+		c.mu.Lock()
+		if c.streamIO == engine {
+			c.streamIO = nil
+		}
+		c.mu.Unlock()
+		engine.stop()
+		return perr
+	}
 	return nil
 }
 
@@ -1050,6 +1056,9 @@ func (c *Client) stopStreamIO() {
 	c.mu.Lock()
 	engine := c.streamIO
 	c.streamIO = nil
+	if engine != nil {
+		delete(c.udpHandlers, engine.streamID)
+	}
 	c.mu.Unlock()
 	if engine == nil {
 		return

@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308 完了、PWN-309 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309 完了、PWN-310 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -447,16 +447,17 @@
 
 - **優先度**: High
 - **依存**: PWN-304, PWN-306, PWN-307
+- **状態**: 完了
 - **作業**:
-  - [ ] `network/ctl` の汎用ストリーム API をメディア種別に対応させ、MIDI の送受信 API を追加する。イベントは `samplePos`（または送信時のフレーム位置）とブロック内 `frameOffset`、MIDI データを持ち、事前確保したバッファ・リングで JACK の process callback から非ブロッキングに読み書きできるようにする。
-  - [ ] MIDI 送信側で、入力されたイベントをサンプル位置順に並べ、`framesPerPacket` ごとの MIDI パケットへエンコードして送る。1 パケットの上限を超える SysEx や範囲外オフセットをエラーにし、送信失敗を統計化する。
-  - [ ] MIDI 受信側で送信元・`streamId`・`sequence`・`samplePos`・`frameOffset`・`length` を検証し、順序入れ替え・重複・古いイベントを破棄または並べ替えて出力キューへ渡す。
-  - [ ] `connection.create` / `stream.start` / `stream.close` のライフサイクルを MIDI ストリームでも統一し、既存の疑似入出力・音声ストリーム API と競合しないようにする。
-  - [ ] MIDI 統計（送信/受信イベント数、破棄数、順序入れ替え数、SysEx 数、送信エラー数）を取得できるようにする。
+  - [x] `network/ctl` の汎用ストリーム API をメディア種別に対応させ、MIDI の送受信 API を追加する。イベントは `samplePos`（または送信時のフレーム位置）とブロック内 `frameOffset`、MIDI データを持ち、事前確保したバッファ・リングで JACK の process callback から非ブロッキングに読み書きできるようにする。
+  - [x] MIDI 送信側で、入力されたイベントをサンプル位置順に並べ、`framesPerPacket` ごとの MIDI パケットへエンコードして送る。1 パケットの上限を超える SysEx や範囲外オフセットをエラーにし、送信失敗を統計化する。
+  - [x] MIDI 受信側で送信元・`streamId`・`sequence`・`samplePos`・`frameOffset`・`length` を検証し、順序入れ替え・重複・古いイベントを破棄または並べ替えて出力キューへ渡す。
+  - [x] `connection.create` / `stream.start` / `stream.close` のライフサイクルを MIDI ストリームでも統一し、既存の疑似入出力・音声ストリーム API と競合しないようにする。
+  - [x] MIDI 統計（送信/受信イベント数、破棄数、順序入れ替え数、SysEx 数、送信エラー数）を取得できるようにする。
 - **完了条件 / テスト**:
-  - [ ] MIDI ストリーム API の単体テストで、複数イベントのパケット化・分割、`frameOffset` の境界、SysEx、順序入れ替え・重複・欠落・上限超過を検証する。
-  - [ ] 音声と MIDI の両ストリームを同時に開いて送受信でき、切断時に両方の UDP/goroutine が解放される。
-  - [ ] `-race` で MIDI 送受信 API と切断処理に競合がない。
+  - [x] MIDI ストリーム API の単体テストで、複数イベントのパケット化・分割、`frameOffset` の境界、SysEx、順序入れ替え・重複・欠落・上限超過を検証する。
+  - [x] 音声と MIDI の両ストリームを同時に開いて送受信でき、切断時に両方の UDP/goroutine が解放される。
+  - [x] `-race` で MIDI 送受信 API と切断処理に競合がない。
 
 ### PWN-310: MIDI ストリームのフィクスチャ・ループバック結合テスト・異常系
 
