@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-310 まで実装済み（PWN-401 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-310 および PWN-401 まで実装済み（PWN-402 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -2290,6 +2290,20 @@ repeat:
   自動接続は行わない。latency / tail が取得できた場合は JACK の対応 API へ反映し、
   なければログまたは周期統計に含める。xrun・リングのアンダーラン/オーバーラン・
   ネットワーク損失はオーディオスレッド外で集計してログに出す。
+- PWN-401 で `cmd/pwnet-jack` / `runtime/pwnet-jack` の CLI・設定・制御シーケンスを
+  実装した。起動時は JACK クライアントを開いてサンプルレートを取得し、
+  `session.create`（JACK のサンプルレート）→ `instance.create`（`-frames-per-packet`
+  を含む）→ 実ポート/SampleRate/framesPerPacket/MTU 検証 → `-param` の
+  `param.set` → 実ポートに応じた `audio_in_N` / `audio_out_N` / `midi_in` /
+  `midi_out` 登録と activate → 音声と MIDI の `connection.create` の順に進む。
+  `-format` 省略時はローカルで `format.Detect` できればその形式を使い、それ以外は
+  デーモンのカタログ解決に委ねる。起動途中の失敗では作成済み接続の削除、
+  `instance.destroy`、`session.close`、JACK ポート解除とクライアント close を
+  ベストエフォートで行う。`SIGINT` / `SIGTERM`、JACK shutdown、制御接続断、
+  `event.instance_lost` / `event.stream_state`（failed）を検知して安全に終了する。
+  PWN-401 の JACK 実装は接続・ポート登録・activate までの薄いインターフェースと
+  プレースホルダ callback であり、リアルタイムな音声/MIDI ブリッジは PWN-402 で
+  追加する。
 
 ### 既存 PoC と runbook の互換性
 

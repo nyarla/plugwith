@@ -13,6 +13,7 @@ const (
 	daemonLogEnvPrefix     = "PWNET_DAEMON"
 	agentLogEnvPrefix      = "PWNET_AGENT"
 	pluginHostLogEnvPrefix = "PWNET_PLUGIN_HOST"
+	jackLogEnvPrefix       = "PWNET_JACK"
 	pwnetLogEnvPrefix      = "PWNET"
 )
 
@@ -262,6 +263,72 @@ func ParsePluginHost(args []string, output io.Writer) (PluginHostConfig, error) 
 		return PluginHostConfig{}, err
 	}
 	return cfg, nil
+}
+
+// ParseJack parses pwnet-jack command-line flags and validates the resulting
+// configuration. Help requests return flag.ErrHelp.
+func ParseJack(args []string, output io.Writer) (JackConfig, error) {
+	cfg := DefaultJackConfig()
+	logCfg, envErr := logging.ConfigFromEnvFor(nil, loggingEnvPrefixes(jackLogEnvPrefix)...)
+	cfg.Logging = logCfg
+	fs := newFlagSet("pwnet-jack", output)
+	fs.StringVar(&cfg.DaemonURL, "daemon-url", cfg.DaemonURL, "daemon WebSocket URL")
+	fs.StringVar(&cfg.NodeID, "node-id", cfg.NodeID, "control client node ID")
+	fs.StringVar(&cfg.TargetNodeID, "target-node-id", cfg.TargetNodeID, "target agent node ID or name")
+	fs.StringVar(&cfg.PluginPath, "plugin", cfg.PluginPath, "plugin path to select for instance.create")
+	fs.StringVar(&cfg.PluginID, "plugin-id", cfg.PluginID, "plugin ID to select for instance.create")
+	fs.StringVar(&cfg.PluginFormat, "format", cfg.PluginFormat, "plugin format: vst2, vst3, or clap (empty resolves from catalog/local info)")
+	fs.StringVar(&cfg.Name, "name", cfg.Name, "JACK client name")
+	var framesPerPacket uint64
+	fs.Uint64Var(&framesPerPacket, "frames-per-packet", uint64(cfg.FramesPerPacket), "audio/MIDI frames per UDP packet")
+	var params stringListFlag
+	fs.Var(&params, "param", "parameter assignment <parameterId|index:n>=<normalizedValue> (repeatable)")
+	fs.BoolVar(&cfg.Debug, "debug", false, "enable debug logging")
+	fs.BoolVar(&cfg.Version, "version", false, "print the version")
+	logging.RegisterFlags(fs, &cfg.Logging)
+	udp := registerUDPFlags(fs, cfg.UDP)
+	if err := fs.Parse(args); err != nil {
+		return JackConfig{}, err
+	}
+	if err := resolveJackLoggingEnvError(fs, envErr, cfg.Debug); err != nil {
+		return JackConfig{}, err
+	}
+	if cfg.Debug {
+		cfg.Logging.Level = logging.LevelDebug
+	}
+	if err := checkPositionalArgs(fs); err != nil {
+		return JackConfig{}, err
+	}
+	if framesPerPacket > maxUint16 {
+		return JackConfig{}, fmt.Errorf("%w: frames-per-packet %d exceeds %d", ErrInvalidAudio, framesPerPacket, maxUint16)
+	}
+	cfg.FramesPerPacket = uint16(framesPerPacket)
+	for _, raw := range params {
+		setting, err := parseParamSetting(raw)
+		if err != nil {
+			return JackConfig{}, err
+		}
+		cfg.Params = append(cfg.Params, setting)
+	}
+	udpCfg, err := udp.config()
+	if err != nil {
+		return JackConfig{}, err
+	}
+	cfg.UDP = udpCfg
+	if cfg.Version {
+		return cfg, nil
+	}
+	if err := cfg.Validate(); err != nil {
+		return JackConfig{}, err
+	}
+	return cfg, nil
+}
+
+func resolveJackLoggingEnvError(fs *flag.FlagSet, envErr error, debug bool) error {
+	if envErr == nil || debug || logging.FlagProvided(fs, logging.FlagLevel) {
+		return nil
+	}
+	return envErr
 }
 
 // ParseCtl parses control client command-line flags and validates the resulting

@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310 完了、PWN-401 以降は未着手
+- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310, PWN-401 完了、PWN-402 以降は未着手
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -486,21 +486,22 @@
 
 - **優先度**: High
 - **依存**: PWN-202, PWN-304, PWN-309
+- **状態**: 完了
 - **作業**:
-  - [ ] `cmd/pwnet-jack/main.go` と実装パッケージ（例: `runtime/pwnet-jack`）を追加し、`network/config` に `pwnet-jack` 用の設定/フラグを追加する。既存の `logging` と環境変数プレフィックス方針に従う。
-  - [ ] 想定フラグを実装する:
+  - [x] `cmd/pwnet-jack/main.go` と実装パッケージ（例: `runtime/pwnet-jack`）を追加し、`network/config` に `pwnet-jack` 用の設定/フラグを追加する。既存の `logging` と環境変数プレフィックス方針に従う。
+  - [x] 想定フラグを実装する:
     - `-daemon-url`、`-node-id`、`-target-node-id`
     - `-plugin <path>`、`-plugin-id <id>`、`-format vst2|vst3|clap`（省略時はカタログ/ローカル情報から解決）
     - `-name <JACK client name>`、`-frames-per-packet <frames>`（MTU に収まるよう既定値と検証を設定）
     - `-param <id>=<value>`（PWN-403）、`-log-level` / `-log-file` / `-debug`、`-version`
-  - [ ] 起動順序を実装する: JACK クライアントを開いてサンプルレートを取得 → `session.create`（JACK のサンプルレート）→ `instance.create` → `instance.create` 結果の実ポート確認 → JACK の音声/MIDI ポート登録 → 音声ストリーム（音声ポートがある場合）と MIDI ストリーム（MIDI 入力/出力がある場合）の `connection.create` → ストリーム開始 → 終了時に接続削除・セッション終了・リソース解放。
-  - [ ] 起動途中の失敗（プラグイン未発見、ロード失敗、サンプルレート不一致、JACK 接続失敗、ポート登録失敗、音声または MIDI のストリーム開始失敗）で、作成済みのインスタンス・接続・JACK ポート・UDP ソケットをロールバックして終了する。
-  - [ ] `SIGINT` / `SIGTERM`、JACK shutdown、制御接続切断、`event.instance_lost` / `event.stream_state failed` を検知して安全に終了する。ポート自動接続は行わない。
-  - [ ] `runtime/pwnetctl` / `network/config` の既存フラグ・挙動と衝突しないよう、共通化できる設定処理だけを共有する。
+  - [x] 起動順序を実装する: JACK クライアントを開いてサンプルレートを取得 → `session.create`（JACK のサンプルレート）→ `instance.create` → `instance.create` 結果の実ポート確認 → JACK の音声/MIDI ポート登録 → 音声ストリーム（音声ポートがある場合）と MIDI ストリーム（MIDI 入力/出力がある場合）の `connection.create` → ストリーム開始 → 終了時に接続削除・セッション終了・リソース解放。
+  - [x] 起動途中の失敗（プラグイン未発見、ロード失敗、サンプルレート不一致、JACK 接続失敗、ポート登録失敗、音声または MIDI のストリーム開始失敗）で、作成済みのインスタンス・接続・JACK ポート・UDP ソケットをロールバックして終了する。
+  - [x] `SIGINT` / `SIGTERM`、JACK shutdown、制御接続切断、`event.instance_lost` / `event.stream_state failed` を検知して安全に終了する。ポート自動接続は行わない。
+  - [x] `runtime/pwnetctl` / `network/config` の既存フラグ・挙動と衝突しないよう、共通化できる設定処理だけを共有する。
 - **完了条件 / テスト**:
-  - [ ] `CGO_LDFLAGS=-L/lib go build -o pwnet-jack ./cmd/pwnet-jack` が成功する。
-  - [ ] フラグ解析・必須チェック・形式解決・起動失敗時ロールバックの単体テストがある。
-  - [ ] ダミー制御サーバに対して想定順序で要求を送り、終了時にクリーンアップすることをテストできる。
+  - [x] `CGO_LDFLAGS=-L/lib go build -o pwnet-jack ./cmd/pwnet-jack` が成功する。
+  - [x] フラグ解析・必須チェック・形式解決・起動失敗時ロールバックの単体テストがある。
+  - [x] ダミー制御サーバに対して想定順序で要求を送り、終了時にクリーンアップすることをテストできる。
 
 ### PWN-402: JACK クライアントと pwnet 音声・MIDI ストリームのブリッジ
 

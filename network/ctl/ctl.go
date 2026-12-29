@@ -802,6 +802,13 @@ func (c *Client) CreateSession(ctx context.Context, name string) (*proto.Session
 // unconstrained so the plugin's real ports are reported back; callers use the
 // returned ports with CreateConnection's StreamConfig.
 func (c *Client) CreateInstance(ctx context.Context, selection proto.PluginSelection, target *proto.InstanceTarget) (*proto.InstanceInfo, error) {
+	return c.CreateInstanceWithFramesPerPacket(ctx, selection, target, 0)
+}
+
+// CreateInstanceWithFramesPerPacket is CreateInstance with an optional
+// requested processing block size. A zero framesPerPacket leaves the request
+// unconstrained and uses the agent/plugin host default.
+func (c *Client) CreateInstanceWithFramesPerPacket(ctx context.Context, selection proto.PluginSelection, target *proto.InstanceTarget, framesPerPacket uint16) (*proto.InstanceInfo, error) {
 	c.mu.Lock()
 	sessionID := c.sessionID
 	hasInstance := c.instance != nil
@@ -813,9 +820,10 @@ func (c *Client) CreateInstance(ctx context.Context, selection proto.PluginSelec
 		return nil, protoError(proto.ErrorCodeInvalidMessage, "an instance already exists")
 	}
 	payload := &proto.InstanceCreate{
-		Plugin:     selection,
-		SampleRate: c.cfg.Audio.SampleRate,
-		Target:     cloneTarget(target),
+		Plugin:          selection,
+		SampleRate:      c.cfg.Audio.SampleRate,
+		FramesPerPacket: framesPerPacket,
+		Target:          cloneTarget(target),
 	}
 	msg, err := c.request(ctx, c.requestTimeout(), proto.TypeInstanceCreate, sessionID, payload)
 	if err != nil {

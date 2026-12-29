@@ -34,6 +34,12 @@ const (
 	// DefaultCtlNodeID is the default control client node ID.
 	DefaultCtlNodeID = "ctl-1"
 
+	// DefaultJackNodeID is the default pwnet-jack control client node ID.
+	DefaultJackNodeID = "pwnet-jack-1"
+
+	// DefaultJackName is the default JACK client name used by pwnet-jack.
+	DefaultJackName = "pwnet-jack"
+
 	// DefaultPluginHostPath is the default plugin host executable name or path.
 	DefaultPluginHostPath = "pwnet-plugin-host"
 
@@ -50,6 +56,12 @@ const (
 	// UDP port range used by the control client.
 	DefaultCtlUDPPortMin = 20100
 	DefaultCtlUDPPortMax = 20199
+
+	// DefaultJackUDPPortMin and DefaultJackUDPPortMax are the default
+	// UDP port range used by pwnet-jack. It is kept separate from the
+	// pwnetctl range so both clients can run on the same host.
+	DefaultJackUDPPortMin = 20200
+	DefaultJackUDPPortMax = 20299
 
 	// DefaultSampleRate is the default fixed PoC stream sample rate.
 	DefaultSampleRate = audio.SampleRate
@@ -246,6 +258,37 @@ type CtlConfig struct {
 	OutputPath string
 }
 
+// JackConfig configures the pwnet-jack JACK bridge client process. The
+// session sample rate is taken from the JACK server at startup, so
+// FramesPerPacket only describes the stream packet size and is validated
+// against the default UDP MTU here (the actual channel count is validated by
+// connection.create once the plugin instance is known).
+type JackConfig struct {
+	DaemonURL    string
+	NodeID       string
+	TargetNodeID string
+	PluginPath   string
+	PluginID     string
+	PluginFormat string
+	Name         string
+	UDP          UDPConfig
+	// FramesPerPacket is the stream packet frame count and instance.create
+	// requested processing block size.
+	FramesPerPacket uint16
+	// Params are explicit parameter assignments applied after instance.create
+	// and before streams start.
+	Params []ParamSetting
+	// Logging selects the pwnet-jack log level and destination. Logging is
+	// configured with PWNET_JACK_LOG_* (falling back to PWNET_LOG_* and
+	// PLUGWITH_LOG_*) and the -log-level / -log-file flags.
+	Logging logging.Config
+	// Debug is the -debug flag alias for debug logging.
+	Debug bool
+	// Version is the -version flag; it prints the version and exits without
+	// loading a plugin.
+	Version bool
+}
+
 // DefaultAudioConfig returns the default PoC audio parameters.
 func DefaultAudioConfig() AudioConfig {
 	cfg := audio.DefaultConfig()
@@ -273,6 +316,16 @@ func DefaultCtlUDPConfig() UDPConfig {
 		BindHost: DefaultUDPHost,
 		PortMin:  DefaultCtlUDPPortMin,
 		PortMax:  DefaultCtlUDPPortMax,
+	}
+}
+
+// DefaultJackUDPConfig returns the default UDP bind configuration for
+// pwnet-jack.
+func DefaultJackUDPConfig() UDPConfig {
+	return UDPConfig{
+		BindHost: DefaultUDPHost,
+		PortMin:  DefaultJackUDPPortMin,
+		PortMax:  DefaultJackUDPPortMax,
 	}
 }
 
@@ -316,6 +369,20 @@ func DefaultCtlConfig() CtlConfig {
 		NodeID:    DefaultCtlNodeID,
 		UDP:       DefaultCtlUDPConfig(),
 		Audio:     DefaultAudioConfig(),
+	}
+}
+
+// DefaultJackConfig returns the pwnet-jack defaults. PluginPath and PluginID
+// are empty and one of them must be supplied before the configuration is
+// valid.
+func DefaultJackConfig() JackConfig {
+	return JackConfig{
+		DaemonURL:       DefaultDaemonURL,
+		NodeID:          DefaultJackNodeID,
+		Name:            DefaultJackName,
+		UDP:             DefaultJackUDPConfig(),
+		FramesPerPacket: DefaultFramesPerPacket,
+		Logging:         logging.DefaultConfig(),
 	}
 }
 
@@ -486,6 +553,68 @@ func (c CtlConfig) Validate() error {
 		if err := validateRequiredPath("output", c.OutputPath); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// Validate checks the pwnet-jack configuration.
+func (j JackConfig) Validate() error {
+	if err := validateControlURL(j.DaemonURL); err != nil {
+		return err
+	}
+	if err := validateRequiredID("node-id", j.NodeID); err != nil {
+		return err
+	}
+	if j.TargetNodeID != "" {
+		if err := validateRequiredID("target-node-id", j.TargetNodeID); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(j.PluginPath) == "" && strings.TrimSpace(j.PluginID) == "" {
+		return fmt.Errorf("%w: plugin or plugin-id is required", ErrMissingField)
+	}
+	if j.PluginPath != "" {
+		if err := validateRequiredPath("plugin", j.PluginPath); err != nil {
+			return err
+		}
+	}
+	if j.PluginID != "" {
+		if err := validateRequiredID("plugin-id", j.PluginID); err != nil {
+			return err
+		}
+	}
+	switch j.PluginFormat {
+	case "", "vst2", "vst3", "clap":
+	default:
+		return fmt.Errorf("%w: format %q must be vst2, vst3, or clap", ErrInvalidConfig, j.PluginFormat)
+	}
+	if j.PluginFormat == "vst2" && j.PluginID != "" {
+		return fmt.Errorf("%w: plugin-id is not allowed for vst2", ErrInvalidConfig)
+	}
+	if err := validateRequiredID("name", j.Name); err != nil {
+		return err
+	}
+	if err := j.UDP.Validate(); err != nil {
+		return err
+	}
+	if j.FramesPerPacket == 0 {
+		return fmt.Errorf("%w: frames-per-packet must be positive", ErrInvalidAudio)
+	}
+	audioCfg := AudioConfig{
+		SampleRate:      DefaultSampleRate,
+		Channels:        1,
+		FramesPerPacket: j.FramesPerPacket,
+	}
+	if err := audioCfg.Validate(); err != nil {
+		return fmt.Errorf("%w: frames-per-packet %d: %v", ErrInvalidAudio, j.FramesPerPacket, err)
+	}
+	for i, param := range j.Params {
+		if err := param.validate(fmt.Sprintf("params[%d]", i)); err != nil {
+			return err
+		}
+	}
+	if !j.Logging.Level.Valid() {
+		return fmt.Errorf("%w: log level %d is invalid", ErrInvalidConfig, int(j.Logging.Level))
 	}
 	return nil
 }
