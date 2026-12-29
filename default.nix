@@ -32,6 +32,7 @@ buildGoModule {
   subPackages = [
     "cmd/plugwith"
     "cmd/plugwith-jack-client"
+    "cmd/pwnet-jack"
   ];
 
   checkPhase = "true";

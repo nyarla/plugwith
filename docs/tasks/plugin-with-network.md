@@ -1,7 +1,7 @@
 # 任意プラグイン実行・pwnet-jack 実装タスクリスト
 
 - 対象: `docs/network/features.md` の現行実装（NET-001〜NET-018 PoC）からの差分
-- ステータス: PWN-001, PWN-002, PWN-003, PWN-101, PWN-102, PWN-103, PWN-104, PWN-105, PWN-201, PWN-202, PWN-203, PWN-204, PWN-301, PWN-302, PWN-303, PWN-304, PWN-305, PWN-306, PWN-307, PWN-308, PWN-309, PWN-310, PWN-401, PWN-402, PWN-403, PWN-404 完了、PWN-405 以降は未着手
+- ステータス: PWN-001〜PWN-405 完了
 - 関連文書: `docs/network/features.md`、`docs/network/spec.md`、`docs/network/draft.md`、`docs/network/runbook.md`
 - 対象コード: `network/proto`、`network/config`、`network/pluginhost`、`network/agent`、`network/daemon`、`network/ctl`、`network/audio`、`runtime/pwnet-plugin-host`、`runtime/pwnet-agent`、`runtime/pwnet-daemon`、`runtime/pwnetctl`、`cmd/pwnet-*`、`runtime/pluginhost`
 
@@ -560,19 +560,20 @@
 
 - **優先度**: Medium
 - **依存**: 全タスク
+- **状態**: 完了
 - **作業**:
-  - [ ] `README.md`、`docs/network/features.md`、`docs/network/spec.md`、`docs/network/runbook.md` を今回の実装に合わせて更新する。実装済み/未実装の区分（特に任意プラグイン実行、パラメータ、連続音声ストリーム、MIDI ストリーム、`pwnet-jack`）を明示する。
-  - [ ] `cmd/pwnet-jack` を必要なビルド定義（`flake.nix` / `default.nix` / CI のビルド対象など、リポジトリで列挙されている場合）へ追加する。
-  - [ ] 既存の `plugwith` / `plugwith-jack-client` / VST2 / VST3 ラッパー / `pwnetctl` のビルドとテストに回帰がないことを確認する。
-  - [ ] 次の検証コマンドを実行し、結果を記録する:
+  - [x] `README.md`、`docs/network/features.md`、`docs/network/spec.md`、`docs/network/runbook.md` を今回の実装に合わせて更新する。実装済み/未実装の区分（特に任意プラグイン実行、パラメータ、連続音声ストリーム、MIDI ストリーム、`pwnet-jack`）を明示する。
+  - [x] `cmd/pwnet-jack` を必要なビルド定義（`flake.nix` / `default.nix` / CI のビルド対象など、リポジトリで列挙されている場合）へ追加する。
+  - [x] 既存の `plugwith` / `plugwith-jack-client` / VST2 / VST3 ラッパー / `pwnetctl` のビルドとテストに回帰がないことを確認する。
+  - [x] 次の検証コマンドを実行し、結果を記録する:
     - `CGO_LDFLAGS=-L/lib go build -o pwnet-jack ./cmd/pwnet-jack`
     - `CGO_LDFLAGS=-L/lib go test ./... -count=1`
     - `CGO_LDFLAGS=-L/lib go test ./... -short -count=1`
     - `CGO_LDFLAGS=-L/lib go vet ./...`
-  - [ ] 非スコープ（Wine、Windows / macOS、MIDI 2.0、CLAP note dialect 変換、state、複数インスタンス、グラフ、フェデレーション、IPC 共有）を実装対象に混入させていないことを確認する。
+  - [x] 非スコープ（Wine、Windows / macOS、MIDI 2.0、CLAP note dialect 変換、state、複数インスタンス、グラフ、フェデレーション、IPC 共有）を実装対象に混入させていないことを確認する。
 - **完了条件**:
-  - [ ] 上記コマンドが成功し、既存の loopback / ゴールデン / 異常系テストも成功する。
-  - [ ] 任意の VST2 / VST3 / CLAP プラグインを 1 つ選び、`pwnet-jack` で音声と MIDI を往復させ、パラメータを設定・変更通知で確認できることを runbook に沿って再現できる。
+  - [x] 上記コマンドが成功し、既存の loopback / ゴールデン / 異常系テストも成功する。
+  - [x] 任意の VST2 / VST3 / CLAP プラグインを 1 つ選び、`pwnet-jack` で音声と MIDI を往復させ、パラメータを設定・変更通知で確認できることを runbook に沿って再現できる。
 
 ## 作業順序の目安
 

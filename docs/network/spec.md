@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）は実装済み。PWN-001 の任意プラグイン・パラメータ・音声/MIDI ストリーム仕様は確定済みで、PWN-310、PWN-401、PWN-402、PWN-403、PWN-404 まで実装済み（PWN-405 以降は未着手）。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）と `docs/tasks/plugin-with-network.md` の PWN-001〜PWN-405（任意プラグイン実行・パラメータ・連続音声ストリーム・MIDI ストリーム・`pwnet-jack`・ドキュメント/ビルド/最終受け入れ確認）は実装・完了済み。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -8,7 +8,8 @@
 ドメイン仕様をまとめる。プロトコルの詳細、設計の比較、将来案の詳細は
 `docs/network/draft.md` を参照する。
 
-現行コードベースでは NET-001〜NET-018 の Linux ネイティブ PoC が
+現行コードベースでは NET-001〜NET-018 の Linux ネイティブ PoC と PWN-001〜PWN-405 の
+任意プラグイン実行・パラメータ・音声/MIDI ストリーム・`pwnet-jack` が
 `network/`、`runtime/pwnet-*`、`cmd/pwnet-*` に実装されている。loopback の
 自動テストと異常系テストは実装済みで、実 LAN の 2 マシン間確認は任意の
 未実施項目として `docs/network/runbook.md` に記録している。PoC 後の最終ゴールと
@@ -1687,12 +1688,14 @@ PoC のビルド方法、4 プロセスの起動方法、コントロールク�
 
 ### ビルドと実行手順
 
-- 4 実行ファイル（`cmd/pwnet-daemon` / `cmd/pwnet-agent` / `cmd/pwnet-plugin-host` /
-  `cmd/pwnetctl`）と CLAP `gain` フィクスチャをビルドし、デーモン・エージェントを
+- 実行ファイル（`cmd/pwnet-daemon` / `cmd/pwnet-agent` / `cmd/pwnet-plugin-host` /
+  `cmd/pwnetctl` / `cmd/pwnet-jack`）と、検証に使う CLAP `gain` または任意の
+  VST2 / VST3 / CLAP フィクスチャをビルドし、デーモン・エージェントを
   手動で起動する。プラグインホストはエージェントが `-plugin-host` に指定された実行ファイルを
   `instance.create` 時に子プロセスとして起動する。コントロールクライアント CLI は
-  `hello` から `session.close` までを実行し、`-output` に疑似出力 JSON を
-  保存する。
+  `hello` から `session.close` までを実行し、`pwnetctl` は `-output` に疑似出力 JSON を
+  保存でき、`pwnet-jack` は JACK の音声/MIDI ポートと pwnet ストリームをブリッジする。
+  `cmd/pwnet-jack` は `default.nix` のビルド対象にも含める（PWN-405）。
 - loopback の自動テストは `CGO_LDFLAGS=-L/lib go test ./network/loopback -count=1 -v`
   で実行し、通常の全パッケージテストは `CGO_LDFLAGS=-L/lib go test ./... -count=1`、
   `-short` 時はネイティブフィクスチャと loopback テストを skip する。実 JACK /
@@ -1717,20 +1720,21 @@ PoC のビルド方法、4 プロセスの起動方法、コントロールク�
 - 複数デーモンのフェデレーション、IPC 共有グループは対象外。
 - 1 プラグインインスタンス（音声 1 ストリーム・MIDI 1 ストリームまで）で、
   複数インスタンス・汎用の複数ストリーム・fan-out・循環グラフは対象外。
-  PoC 当時のコントロールクライアントはプラグイン形式が CLAP 固定で、プラグインホストは
-  Gain パラメータ ID `1` を `-6 dB` 相当に設定する契約に依存していた
-  （PWN-102 / PWN-403 で形式指定・カタログ解決・明示パラメータ設定へ一般化済み）。
-- 認証・暗号化・NAT 越え・永続化・自動再起動・プラグインへの MIDI イベント処理・
-  パラメータ・state・GUI・JACK ブリッジ・ジッタ調整・クロックドリフト補正・再送・
-  パケット損失や順序入れ替えの補正は対象外。信頼できる LAN 上での利用に限定する。
+  PoC 当時の形式固定（CLAP `gain`）と Gain パラメータ ID `1` の暗黙設定は
+  PWN-102 / PWN-403 で形式指定・カタログ解決・明示パラメータ設定へ一般化済み。
+- 認証・暗号化・NAT 越え・永続化・自動再起動・state 保存/復元・GUI・
+  ジッタバッファの動的調整・クロックドリフト補正・再送は対象外。受信側の固定容量
+  バッファによる順序入れ替え・重複/古いパケット破棄・欠落補完と統計は
+  PWN-302 / PWN-308 の範囲で実装済み。信頼できる LAN 上での利用に限定する。
 
 ## 任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）
 
 この節は `docs/tasks/plugin-with-network.md` の PWN-001 で確定した仕様である。
 PoC 後の任意 VST2 / VST3 / CLAP プラグイン実行、パラメータ操作、非対称音声
-ストリーム、MIDI ストリーム、`cmd/pwnet-jack` の前提を定める。NET-001〜NET-018
-の PoC 実装とテストはこの節の実装完了まで現行の挙動を維持し、PWN-002 以降の
-タスクで段階的に適用する。
+ストリーム、MIDI ストリーム、`cmd/pwnet-jack` の前提を定める。仕様は PWN-002〜
+PWN-405 で段階的に実装・検証済みであり、実装状況の要約は
+`docs/network/features.md`、検証記録は `docs/network/runbook.md` と
+`docs/logs/` を参照する。
 
 ### 対象と非スコープ
 
@@ -2375,6 +2379,15 @@ repeat:
   音声・MIDI ポート確認、VST2 / VST3 / CLAP と非対称・無入力・MIDI 専用の例、
   MIDI 1.0 / SysEx の制限、サンプルレート不一致、終了後の残留確認、`pwnetctl`
   疑似入出力との使い分けを記載した。
+- PWN-405 で `README.md` / `docs/network/features.md` / `docs/network/spec.md` /
+  `docs/network/runbook.md` を実装に合わせて更新し、`default.nix` の
+  `subPackages` に `cmd/pwnet-jack` を追加した。任意プラグイン実行、パラメータ、
+  連続音声ストリーム、MIDI ストリーム、`pwnet-jack` を実装済み、Wine / Windows /
+  macOS、MIDI 2.0、CLAP note dialect 変換、state、複数インスタンス、グラフ、
+  フェデレーション、IPC 共有を未実装または非スコープとして明記した。既存の
+  `plugwith` / `plugwith-jack-client` / VST2・VST3 ラッパー / `pwnetctl` のビルドと
+  テストに回帰がないことを確認し、`cmd/pwnet-jack` ビルド、全テスト、`-short`
+  テスト、`go vet` の結果を PWN-405 の作業ログに記録した。
 
 ### 既存 PoC と runbook の互換性
 
@@ -2388,7 +2401,7 @@ repeat:
   ゴールデン出力を再現するには、ストリーム開始前に `pwnetctl -param id:1=0.35`
   で Gain パラメータ（`parameterId = id:1`、正規化値 `0.35`、表示 `-6 dB` 相当）を
   明示的に設定する。loopback / ゴールデンテストも同じ明示設定で期待値を検証し、
-  PWN-405 で runbook のコマンド例と出力期待値を最終更新する。
+  PWN-405 で runbook のコマンド例と出力期待値を実装に合わせて最終更新済みである。
 - `pwnetctl` の既存フラグ・疑似入出力シーケンス・終了コードと、
   `pwnet-jack` の新しい任意プラグイン経路を混同しない。新機能は既存フラグを
   壊さず追加し、旧クライアントが送る PoC メッセージを拒否しない。

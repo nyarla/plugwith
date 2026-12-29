@@ -4,13 +4,16 @@
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）
 - 対象環境: Linux ネイティブ環境（x86_64 など）
 - 最終更新: 2026-12-29
-- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-018、`docs/tasks/plugin-with-network.md` PWN-001（互換性メモ）、PWN-401〜PWN-404（任意プラグイン・`pwnet-jack`）
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-018、`docs/tasks/plugin-with-network.md` PWN-001（互換性メモ）、PWN-401〜PWN-405（任意プラグイン・`pwnet-jack`・最終受け入れ）
 
-この文書は、Linux 上で 4 プロセス（デーモン、エージェント、
-プラグインホスト、コントロールクライアント）からなる PoC をビルド・実行し、loopback の自動テストと
-任意の LAN 手動確認を再現するための手順をまとめる。実 LAN の 2 マシン間確認は
-任意の手動確認であり、PoC の合否条件には含めない。現行コードベースの機能全体と
-PoC 後の最終ゴールは `docs/network/features.md` を参照する。
+この文書は、Linux 上でデーモン、エージェント、プラグインホスト、コントロール
+クライアント（および検証用の JACK クライアント）からなる pwnet をビルド・実行し、
+loopback の自動テストと任意の LAN 手動確認を再現するための手順をまとめる。
+現行実装は VST2 / VST3 / CLAP の任意プラグイン 1 つ、正規化パラメータの
+一覧・取得・設定と変更通知、非対称チャネルを含む連続音声ストリーム、MIDI 1.0 /
+SysEx の MIDI ストリーム、`pwnet-jack` による JACK 音声/MIDI ブリッジに対応する。
+実 LAN の 2 マシン間確認は任意の手動確認であり、PoC の合否条件には含めない。
+現行コードベースの機能全体と PoC 後の最終ゴールは `docs/network/features.md` を参照する。
 
 後半の「任意プラグインと `pwnet-jack` の手動確認（PWN-404）」では、任意の
 VST2 / VST3 / CLAP プラグインを `pwnet-jack` から JACK の音声・MIDI ポートへ
@@ -30,9 +33,10 @@ VST2 / VST3 / CLAP プラグインを `pwnet-jack` から JACK の音声・MIDI 
 
 ## ビルド
 
-リポジトリのルートで、4 プロセスの実行ファイルと CLAP `gain` フィクスチャを
-作業用ディレクトリへビルドする。`POC` は作業用ディレクトリの例であり、
-任意の書き込み可能なパスに置き換えてよい。
+リポジトリのルートで、pwnet の実行ファイル（デーモン・エージェント・
+プラグインホスト・コントロールクライアント・JACK ブリッジクライアント）と
+CLAP `gain` フィクスチャを作業用ディレクトリへビルドする。`POC` は作業用
+ディレクトリの例であり、任意の書き込み可能なパスに置き換えてよい。
 
 ```console
 $ cd /path/to/plugwith
@@ -55,16 +59,17 @@ $ cc -std=c11 -shared -fPIC -O0 -Wall -Wextra -Werror \
 固定パラメータは `docs/network/spec.md` の「CLAP `gain` フィクスチャと期待出力」
 を参照する。
 
-## 4 プロセスの起動と CLI 操作例
+## プロセス構成と CLI 操作例
 
-4 プロセスの役割と起動方法は次のとおり。
+pwnet の役割と起動方法は次のとおり。
 
 | プロセス | 実行ファイル | 起動方法 | 役割 |
 | --- | --- | --- | --- |
-| デーモン | `pwnet-daemon` | 手動で起動する | WebSocket を待ち受け、ノード登録・セッション・接続を管理する。音声は中継しない |
+| デーモン | `pwnet-daemon` | 手動で起動する | WebSocket を待ち受け、ノード登録・セッション・接続を管理する。音声/MIDI は中継しない |
 | エージェント | `pwnet-agent` | 手動で起動する | デーモンへ登録し、許可プラグインのカタログを公開する。`instance.create` を受けてプラグインホストを起動する |
-| プラグインホスト | `pwnet-plugin-host` | エージェントが `-plugin-host` の設定に従って子プロセスとして起動する | stdin/stdout のローカル IPC で制御を受け、プラグインを読み込んで UDP 音声を処理する |
-| コントロールクライアント | `pwnetctl` | 手動で起動する | デーモンへ制御要求を送り、固定波形を UDP で送受信して疑似出力を保存する |
+| プラグインホスト | `pwnet-plugin-host` | エージェントが `-plugin-host` の設定に従って子プロセスとして起動する | stdin/stdout のローカル IPC で制御を受け、任意プラグインを読み込んで UDP 音声/MIDI ストリームを処理する |
+| コントロールクライアント | `pwnetctl` | 手動で起動する | デーモンへ制御要求を送り、疑似入出力または汎用音声/MIDI ストリームでプラグインを操作し、パラメータ一覧・設定・変更通知を扱う |
+| JACK ブリッジクライアント | `pwnet-jack` | 手動で起動する（任意確認） | JACK の音声/MIDI ポートと pwnet の音声/MIDI ストリームをブリッジし、起動時パラメータ設定と変更通知ログを扱う |
 
 通常の PoC 実行ではプラグインホストを手動で起動しない。エージェントの `-plugin-host` に
 プラグインホスト実行ファイルのパスを渡す。プラグインホスト単体の CLI フラグ
@@ -158,9 +163,12 @@ PWN-102 でプラグインホストの Gain ID `1` の暗黙設定が削除さ�
 PoC のエージェントカタログはプラグイン ID を空で公開するため、`gain.clap` は
 `-plugin` のパス指定で選ぶ（`-plugin-id` はカタログの ID と一致しない）。
 
-`-duration` を `0` にすると開始直後に停止する。疑似入出力は 4 パケット
-（48000 Hz、2 チャンネル、128 フレーム、合計 512 フレーム）を 1 回送信し、
-返送された `gain` 処理結果を `-output` の JSON に保存する。
+`-duration` を `0` にすると開始直後に停止する。疑似入出力は固定波形
+`ramp-pair-v1` の 4 パケット（48000 Hz、2 チャンネル、128 フレーム、合計 512 フレーム）を
+1 回送信し、返送された `gain` 処理結果を `-output` の JSON に保存する。
+PWN-303 の連続処理ポンプにより、プラグインホストは `-duration` の間も
+`framesPerPacket` 単位で出力を返し続けるため、`packets` / `frames` / `samples` は
+`-duration` と実時間に応じて 512 フレーム以上に増える。
 
 正常終了後、`/tmp/plugwith-poc/pseudo-output.json` は次の値を持つ。
 
@@ -170,15 +178,16 @@ PoC のエージェントカタログはプラグイン ID を空で公開する
 | `sampleRate` | `48000` |
 | `channels` | `2` |
 | `framesPerPacket` | `128` |
-| `packets` | `4` |
-| `frames` | `512` |
-| `sent` | `4` |
+| `packets` | 4 以上（`-duration` に依存） |
+| `frames` | 512 以上で `packets * 128` |
+| `sent` | `4`（疑似入力で送信したパケット数） |
 | `sendErrors` | `0` |
 | `dropped` | `0` |
-| `samples` | 1024 要素（チャンネル優先 planar、`gain` の -6 dB 適用結果） |
+| `samples` | `channels * frames` 要素（チャンネル優先 planar、`gain` の -6 dB 適用結果） |
 
-`samples` が固定波形 `ramp-pair-v1` に対するゴールデン出力と一致することは、
-自動テストと `go test ./network/fixture -count=1` で確認できる。
+返送 `samples` の各チャンネル先頭 512 フレームが固定波形 `ramp-pair-v1` に対する
+ゴールデン出力と一致することは、自動テストと
+`go test ./network/fixture -count=1` で確認できる。
 
 ### 4. 終了と後始末
 
@@ -290,6 +299,9 @@ $ "$POC/pwnet-jack" \
   インスタンス・セッション・JACK ポートをロールバックして終了する。
 - `-log-level debug`（または `-debug`）を指定すると `parameter: ...` の詳細一覧も
   ログへ出る。`-log-level info` では件数と設定結果、変更イベントを確認できる。
+  ログは `PWNET_JACK_LOG_LEVEL` / `PWNET_JACK_LOG_FILE`（フォールバックは
+  `PWNET_LOG_*`、`PLUGWITH_LOG_*`）と `-log-level` / `-log-file` で設定でき、
+  コマンドライン引数が環境変数より優先される。
 
 正常起動時は次のようなログが出る。
 
@@ -492,7 +504,7 @@ $ ss -ltnp | grep ':7070\b' || true
 - PWN-102 でプラグインホストの Gain ID `1` を暗黙に `-6 dB` へ設定する処理を
   除去した。この runbook の `gain` 手順で同じゴールデン出力を得るには、
   ストリーム開始前に `pwnetctl -param id:1=0.35` を指定する（PWN-404 で既存の
-  コマンド例へ追記済み。最終更新は PWN-405 で行う）。
+  コマンド例へ追記済み。PWN-405 で実装との一致を再確認済み）。
 - PWN-403 で `pwnetctl` に `-format vst2|vst3|clap` と `-list-params`
   （一覧を JSON で標準出力へ表示）、`-param <id>=<value>`（ストリーム開始前に
   正規化値を適用）、`-log-param-changes`（実行中の `event.param_changed` を
@@ -626,6 +638,17 @@ $ /tmp/plugwith-poc/pwnetctl \
 - 実施コマンド: `CGO_LDFLAGS=-L/lib go test ./network/loopback -count=1 -v`
 - 結果: 成功。5 テスト（サブテストを含む）がすべて PASS。
 
+### PWN-405 最終受け入れ確認
+
+- 実施日: 2026-12-29
+- 実施内容: Caster により、`cmd/pwnet-jack` ビルド、全テスト、`-short` テスト、
+  `go vet`、既存コマンド・ラッパーのビルド回帰、loopback / ゴールデン / 異常系 /
+  PWN-404 結合テスト、runbook のフィクスチャビルド例と `pwnetctl` 手順を確認。
+- 結果の詳細: `docs/logs/2026-12-29_009_pwn-405-docs-build-final-acceptance.md` を参照。
+- 環境制約: 実 JACK サーバがないため、`pwnet-jack` の実 JACK 上での手動確認は未実施。
+  PWN-404 の偽 JACK + 実デーモン/エージェント/プラグインホスト結合テストと
+  runbook の手順・コマンド一致確認で検証した。
+
 ### 実 LAN の 2 マシン間手動確認
 
 - 実施状況: 未実施（2026-12-24 時点）
@@ -639,7 +662,7 @@ $ /tmp/plugwith-poc/pwnetctl \
 
 ## 既知の制限
 
-PoC では次を対象外とする（詳細は `docs/network/PoC.md` と
+pwnet では次を対象外とする（詳細は `docs/network/PoC.md` と
 `docs/network/spec.md` の非目標・制限を参照）。
 
 - Linux ネイティブ環境のみ。Wine、Windows / macOS プラグインホスト、ネイティブ
@@ -657,9 +680,10 @@ PoC では次を対象外とする（詳細は `docs/network/PoC.md` と
   パケット分割（フラグメント化）、VST3 の note expression / chord / scale 変換は対象外。
 - state の保存・復元、プリセット管理、GUI / エディタ表示、リモート GUI、transport 変換は
   対象外。`pwnet-jack` の JACK ポート自動接続も行わない。
-- ジッタバッファ調整、クロックドリフト補正、再送、パケット損失・順序入れ替え
-  時の補正は対象外。loopback の自動テストでは損失・順序入れ替えを意図的に
-  発生させない。連続 60 秒再生や実時間レイテンシのしきい値も合否条件に含めない。
+- ジッタバッファの動的調整、クロックドリフト補正、再送は対象外。受信側の固定容量
+  バッファによる重複・古いパケットの破棄、順序入れ替えの並べ替え、欠落補完、
+  統計保持は PWN-302 / PWN-308 / PWN-310 で実装・検証済み。連続 60 秒再生や
+  実時間レイテンシのしきい値は合否条件に含めない。
 - 実 LAN の 2 マシン間確認は任意の手動確認であり、自動テストの合否には含めない。
 - コントロールクライアントの `-plugin` はエージェントのカタログ登録パスと完全一致する文字列
   が必要で、コントロールクライアント側にプラグインファイルが存在しなくてもよい。LAN では

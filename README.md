@@ -14,7 +14,7 @@ VST2 / VST3 ホストから読み込めるラッパープラグイン `plugwith-
 - CLAP の C ヘッダ（`lib/clap/include` に同梱、追加の依存は不要）
 - VST3 の C++ ヘッダ（`lib/vst3/include` に同梱、追加の依存は不要。MIT、
   `lib/vst3/include/LICENSE` を参照）
-- JACK 2 の開発ファイル（`plugwith-jack-client` が `libjack` を使います）
+- JACK 2 の開発ファイル（`plugwith-jack-client` と `pwnet-jack` が `libjack` を使います）
 - `plugwith-jack-client -gui` を使う場合は X11 の `DISPLAY`
 
 Debian / Ubuntu では `libjack-jackd2-dev` をインストールしてください。
@@ -645,19 +645,58 @@ VST3 のクラス ID は内部プラグインの class ID / CLAP ID と表示名
 `plugwith-vst3` は 2 in / 2 out のパススルー・プラグインとして読み込まれ、
 理由をログに出力します。
 
-## ネットワーク PoC
+## ネットワーク実行形態（pwnet）
 
 Linux ネイティブ環境でデーモン（`pwnet-daemon`）・エージェント（`pwnet-agent`）・
-プラグインホスト（`pwnet-plugin-host`）・コントロールクライアント（`pwnetctl`）の
-4 プロセスと UDP 音声ストリームを確認する PoC の実行手順、自動テスト、既知の制限、
-任意の LAN 手動確認は `docs/network/runbook.md` を参照してください。対象は CLAP `gain`
-フィクスチャ 1 プラグイン・1 ストリームで、Wine / Windows / macOS、複数デーモン、
-IPC 共有グループ、JACK ブリッジなどは対象外です。
+プラグインホスト（`pwnet-plugin-host`）・コントロールクライアント（`pwnetctl`）・
+JACK ブリッジクライアント（`pwnet-jack`）を連携させる pwnet の実行手順、
+自動テスト、既知の制限、任意の LAN 手動確認は `docs/network/runbook.md` を
+参照してください。
 
-`pwnet-daemon`・`pwnet-agent`・`pwnet-plugin-host` は共通の `logging`
+現行実装は次の機能を備えています。
+
+- **任意プラグインの読み込み**: エージェントが許可した VST2 / VST3 / CLAP を
+  形式・パス・任意のプラグイン ID で 1 つ選択し、プラグインホストが実プラグインを
+  読み込んで実チャネル数・MIDI ポート・latency / tail などを返します。
+- **パラメータ操作**: `param.list` / `param.get` / `param.set` で正規化値
+  `[0, 1]` の一覧・取得・設定・表示値を扱い、プラグイン処理中の
+  `event.param_changed` を `pwnetctl` / `pwnet-jack` へ通知します。
+- **連続音声ストリーム**: 入力・出力チャネル数を独立させた非対称ストリーム
+  （片方向 0 チャネルを含む）を `framesPerPacket` 周期で連続処理します。
+  受信側は順序入れ替え・重複・古いパケット・欠落を固定容量バッファで扱い、
+  統計を保持します。ワイヤは float32 planar 固定で、double のみ対応する
+  プラグインはプラグインホスト内で変換します。
+- **MIDI ストリーム**: `media = midi` の UDP パケットで MIDI 1.0 の生メッセージと
+  SysEx を音声と同じ `samplePos` 軸に載せ、1 インスタンスに対して音声と MIDI を
+  同時に 1 本ずつ利用できます。形式ごとの変換は VST2 の MIDI / SysEx、VST3 の
+  MIDI 1.0 と `IMidiMapping` 済み CC、CLAP の raw MIDI / SysEx の範囲です。
+- **検証用クライアント**: `pwnetctl` は既存の疑似入出力・`ramp-pair-v1` ゴールデン
+  検証を維持しつつ、任意プラグインの選択・`-format`・`-plugin-id`・`-list-params`・
+  `-param`・`-log-param-changes` に対応します。`pwnet-jack` は JACK の音声/MIDI
+  ポートと pwnet の音声/MIDI ストリームをブリッジし、起動時のパラメータ適用と
+  変更通知ログを提供します。JACK ポートは自動接続せず、サンプルレート変換も
+  行いません。
+
+ビルド例:
+
+```console
+$ go build -o pwnet-daemon ./cmd/pwnet-daemon
+$ go build -o pwnet-agent ./cmd/pwnet-agent
+$ go build -o pwnet-plugin-host ./cmd/pwnet-plugin-host
+$ go build -o pwnetctl ./cmd/pwnetctl
+$ CGO_LDFLAGS=-L/lib go build -o pwnet-jack ./cmd/pwnet-jack
+```
+
+Wine prefix 上の Windows プラグイン、ネイティブ Windows / macOS プラグインホスト、
+MIDI 2.0、CLAP の note dialect 変換、state 保存・復元、複数デーモンのフェデレーション、
+複数インスタンス・グラフ・fan-out、IPC 共有グループ、GUI 表示、transport 同期は
+現在の対象外です。
+
+`pwnet-daemon`・`pwnet-agent`・`pwnet-plugin-host`・`pwnet-jack` は共通の `logging`
 パッケージを使い、`-log-level` / `-log-file` とコマンド別の
-`PWNET_DAEMON_LOG_*` / `PWNET_AGENT_LOG_*` / `PWNET_PLUGIN_HOST_LOG_*` でログを
-制御します（既定は `info`、コマンドライン引数が環境変数より優先）。コマンド別の
+`PWNET_DAEMON_LOG_*` / `PWNET_AGENT_LOG_*` / `PWNET_PLUGIN_HOST_LOG_*` /
+`PWNET_JACK_LOG_*` でログを制御します（既定は `info`、コマンドライン引数が
+環境変数より優先）。`pwnet-jack` は `-debug` にも対応します。コマンド別の
 環境変数が未指定の項目はグループ共通の `PWNET_LOG_LEVEL` / `PWNET_LOG_FILE`、
 さらに共通の `PLUGWITH_LOG_LEVEL` / `PLUGWITH_LOG_FILE` の順にフォールバック
 します。`pwnet-daemon` と `pwnet-agent` の既定出力先は標準出力、
@@ -691,11 +730,22 @@ cmd/plugwith/             スタンドアロン CLI のエントリポイント
 cmd/plugwith-jack-client/ JACK クライアントのエントリポイント
 cmd/plugwith-vst2/        VST2 プラグイン（c-shared）のエントリポイント
 cmd/plugwith-vst3/        VST3 プラグイン（c-shared）のエントリポイント
+cmd/pwnet-daemon/        ネットワーク制御デーモンのエントリポイント
+cmd/pwnet-agent/         ネットワークエージェントのエントリポイント
+cmd/pwnet-plugin-host/   ネットワークプラグインホストのエントリポイント
+cmd/pwnetctl/            ネットワークコントロールクライアントのエントリポイント
+cmd/pwnet-jack/          JACK ブリッジクライアントのエントリポイント
 runtime/standalone/       スタンドアロン CLI の実装
 runtime/jack/             JACK クライアントの実装
 runtime/pluginhost/       VST2 / VST3 / CLAP の内部ホスト共通実装
 runtime/vst2plugin/       VST2 プラグイン側の ABI と設定・state
 runtime/vst3plugin/       VST3 プラグイン側の ABI（C++ shim）と設定・state
+network/                 制御プロトコル、設定、ローカル IPC、音声/MIDI コーデック、デーモン/エージェント/ctl
+runtime/pwnet-plugin-host/ プラグインホストの実装
+runtime/pwnet-agent/     エージェントの実装
+runtime/pwnet-daemon/    デーモンの実装
+runtime/pwnetctl/        コントロールクライアントの実装
+runtime/pwnet-jack/      JACK ブリッジクライアントの実装
 gui/x11/                  X11 ウィンドウと VST2 / VST3 / CLAP エディタの実装
 lib/vst2/                VST2 ホスト側ライブラリ（ローダ、AEffect、ホストコールバック）
 lib/vst3/                VST3 ホスト側ライブラリ（C++ shim、ローダ、インスタンス、X11 editor）
@@ -712,7 +762,7 @@ format/vst2/testdata/    テスト用の最小ネイティブ VST2 プラグイ�
 format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイン（C++）
 ```
 
-`cmd` 以下の `main` は `runtime/standalone` / `runtime/jack` の
+`cmd` 以下の `main` は `runtime/standalone` / `runtime/jack` / `runtime/pwnet-*` の
 `Main` を呼ぶか、`runtime/vst2plugin` の C シムをリンクするだけです。
 
 `runtime/standalone` パッケージ:
@@ -796,7 +846,7 @@ format/vst3/testdata/    テスト用の最小ネイティブ VST3 プラグイ�
   `RegisterFlags` は `-log-level` / `-log-file` を登録し、環境変数を既定値に
   してコマンドライン引数で上書きできる。
 - `plugwith-jack-client`、`plugwith-vst2`、`plugwith-vst3`、`pwnet-daemon`、
-  `pwnet-agent`、`pwnet-plugin-host` はこのパッケージを使ってログを出力する。
+  `pwnet-agent`、`pwnet-plugin-host`、`pwnet-jack` はこのパッケージを使ってログを出力する。
   VST2 / VST3 ラッパーはコマンドライン引数を持たないため環境変数で設定する。
   `pwnet-plugin-host` は標準出力をローカル IPC に使うため、既定のログ出力先を
   標準エラー出力にする。他のコマンド・runtime への組み込みは未実施。
