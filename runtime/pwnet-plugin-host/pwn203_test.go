@@ -261,7 +261,8 @@ func TestPluginHostLocalIPCDeliversParamChangeEvent(t *testing.T) {
 	}
 	cfg := pluginTestConfig(t, path)
 	cfg.PluginFormat = netpluginhost.PluginFormatCLAP
-	session, _ := startPluginHostTestSession(t, cfg)
+	clock := newFakeStreamClock()
+	session, _ := startPluginHostTestSessionWithOptions(t, cfg, Options{PID: 4242, streamClock: clock})
 	session.expectSuccess(netpluginhost.TypeInstanceCreate, &netpluginhost.InstanceCreate{
 		Plugin: &netpluginhost.PluginSelection{
 			Format: netpluginhost.PluginFormatCLAP,
@@ -280,32 +281,34 @@ func TestPluginHostLocalIPCDeliversParamChangeEvent(t *testing.T) {
 	})
 	session.expectSuccess(netpluginhost.TypeStreamStart, &netpluginhost.StreamStart{StreamID: streamID})
 
-	// The continuous pump processes blocks on its own clock, so plugin-originated
-	// changes arrive even without input packets. Ignore unrelated parameters
-	// (timer ticks) and verify the stepped parameter's first two changes.
+	// Drive the continuous pump one block per fake-clock tick so queue
+	// coalescing cannot hide the first stepped value behind the next one when
+	// the dispatcher goroutine is scheduled late under load. Ignore unrelated
+	// parameters (timer ticks) and verify the stepped parameter's first two
+	// changes.
 	wants := []float64{0.5, 1.0}
-	got := make([]float64, 0, len(wants))
-	for len(got) < len(wants) {
-		msg := session.readMessage()
-		if msg.Type != netpluginhost.TypeEventParamChanged || msg.ReplyTo != "" || msg.ID == "" ||
-			!strings.HasPrefix(msg.ID, "evt-") {
-			t.Fatalf("event message = %#v", msg)
-		}
-		event, ok := msg.Payload.(*netpluginhost.EventParamChanged)
-		if !ok || event == nil || event.ParameterID == "" {
-			t.Fatalf("event payload = %#v", msg.Payload)
-		}
-		if event.ParameterID != "id:2" {
-			continue
-		}
-		if event.Index == nil || *event.Index != 1 {
-			t.Fatalf("event index = %v, want 1", event.Index)
-		}
-		got = append(got, event.Value)
-	}
 	for i, want := range wants {
-		if math.Abs(got[i]-want) > 1e-6 {
-			t.Fatalf("event value %d = %v, want %v", i, got[i], want)
+		clock.advanceToNextTimer(t)
+		for {
+			msg := session.readMessage()
+			if msg.Type != netpluginhost.TypeEventParamChanged || msg.ReplyTo != "" || msg.ID == "" ||
+				!strings.HasPrefix(msg.ID, "evt-") {
+				t.Fatalf("event message = %#v", msg)
+			}
+			event, ok := msg.Payload.(*netpluginhost.EventParamChanged)
+			if !ok || event == nil || event.ParameterID == "" {
+				t.Fatalf("event payload = %#v", msg.Payload)
+			}
+			if event.ParameterID != "id:2" {
+				continue
+			}
+			if event.Index == nil || *event.Index != 1 {
+				t.Fatalf("event index = %v, want 1", event.Index)
+			}
+			if math.Abs(event.Value-want) > 1e-6 {
+				t.Fatalf("event value %d = %v, want %v", i, event.Value, want)
+			}
+			break
 		}
 	}
 	session.expectSuccess(netpluginhost.TypeStreamClose, &netpluginhost.StreamClose{StreamID: streamID})
