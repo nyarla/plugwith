@@ -682,6 +682,12 @@ func (s *Server) handleConnRequest(ctx context.Context, conn *transport.Conn, re
 		result, perr = s.handleInstanceCreate(ctx, node, req)
 	case proto.TypeInstanceDestroy:
 		result, perr = s.handleInstanceDestroy(ctx, node, req)
+	case proto.TypeParamList:
+		result, perr = s.handleParamList(ctx, node, req)
+	case proto.TypeParamGet:
+		result, perr = s.handleParamGet(ctx, node, req)
+	case proto.TypeParamSet:
+		result, perr = s.handleParamSet(ctx, node, req)
 	case proto.TypeConnectionCreate:
 		result, perr = s.handleConnectionCreate(ctx, node, req)
 	case proto.TypeConnectionRemove:

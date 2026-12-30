@@ -41,6 +41,10 @@ const (
 
 	// DefaultIDPrefix is the default prefix for client-originated message IDs.
 	DefaultIDPrefix = "ctl-"
+
+	// DefaultParamChangeBuffer is the capacity of the event.param_changed
+	// notification channel delivered to callers.
+	DefaultParamChangeBuffer = 64
 )
 
 var (
@@ -85,6 +89,10 @@ type Options struct {
 	// Events receives unsolicited events from the daemon node in order. Nil
 	// drains and discards them so the transport read loop cannot block.
 	Events func(*proto.Message)
+	// ParamChanged receives validated event.param_changed notifications in
+	// order after Events filtering. It runs on the event drain goroutine; it
+	// must not block the control connection. Nil disables the callback.
+	ParamChanged func(*proto.EventParamChanged)
 	// EventBuffer is the capacity of the transport event queue.
 	EventBuffer int
 	// MaxMessageBytes is the maximum received control message size.
@@ -142,11 +150,21 @@ func resolveOptions(opts Options) (Options, error) {
 type ctlStream struct {
 	id              uint64
 	state           proto.StreamState
+	media           proto.MediaType
 	channels        uint16
+	audioIn         uint16
+	audioOut        uint16
 	sampleRate      uint32
 	framesPerPacket uint16
 	sendEndpoint    *proto.UDPEndpoint
 	receiveEndpoint *proto.UDPEndpoint
+	config          *StreamConfig
+	fromPending     *StreamConfig
+}
+
+type ctlConnection struct {
+	info  *proto.ConnectionInfo
+	media proto.MediaType
 }
 
 // Client is a running control client-plane connection registered with the
@@ -169,21 +187,33 @@ type Client struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	hbErrCh  chan error
-	failures chan error
-	done     chan struct{}
+	hbErrCh      chan error
+	failures     chan error
+	paramChanges chan *proto.EventParamChanged
+	done         chan struct{}
 
-	mu          sync.Mutex
-	cleanupMu   sync.Mutex
-	terminalErr error
-	sessionID   string
-	instance    *proto.InstanceInfo
-	connection  *proto.ConnectionInfo
-	stream      *ctlStream
-	udpClosed   bool
+	connectMu sync.Mutex
+
+	mu             sync.Mutex
+	cleanupMu      sync.Mutex
+	terminalErr    error
+	sessionID      string
+	instance       *proto.InstanceInfo
+	connections    map[string]*ctlConnection
+	streams        map[uint64]*ctlStream
+	udpClosed      bool
+	pendingStream  *StreamConfig
+	streamIO       *audioStreamIO
+	midiIO         *midiStreamIO
+	hasClosedAudio bool
+	lastAudioStats AudioStreamStats
+	hasClosedMIDI  bool
+	lastMIDIStats  MIDIStreamStats
+	udpHandlers    map[uint64]udpStreamHandler
+	rxStarted      bool
+	rxDone         chan struct{}
 
 	pseudoMu     sync.Mutex
-	pseudo       *ctlAudio
 	pseudoLast   PseudoOutput
 	pseudoNotify chan struct{}
 }
@@ -220,17 +250,21 @@ func Start(ctx context.Context, cfg config.CtlConfig, opts Options) (*Client, er
 
 	lifeCtx, cancel := context.WithCancel(ctx)
 	c := &Client{
-		cfg:         cloneConfig(cfg),
-		opts:        resolved,
-		udpConn:     udpConn,
-		endpoint:    endpoint,
-		audioConfig: audioCfg,
-		codec:       codec,
-		ctx:         lifeCtx,
-		cancel:      cancel,
-		hbErrCh:     make(chan error, 1),
-		failures:    make(chan error, 4),
-		done:        make(chan struct{}),
+		cfg:          cloneConfig(cfg),
+		opts:         resolved,
+		udpConn:      udpConn,
+		endpoint:     endpoint,
+		audioConfig:  audioCfg,
+		codec:        codec,
+		ctx:          lifeCtx,
+		cancel:       cancel,
+		hbErrCh:      make(chan error, 1),
+		failures:     make(chan error, 4),
+		paramChanges: make(chan *proto.EventParamChanged, DefaultParamChangeBuffer),
+		done:         make(chan struct{}),
+		connections:  make(map[string]*ctlConnection),
+		streams:      make(map[uint64]*ctlStream),
+		udpHandlers:  make(map[uint64]udpStreamHandler),
 	}
 
 	dialCtx, dialCancel := context.WithTimeout(lifeCtx, resolved.ConnectTimeout)
@@ -374,6 +408,17 @@ func (c *Client) Failures() <-chan error {
 	return c.failures
 }
 
+// ParamChanges returns a channel receiving validated event.param_changed
+// notifications for this client. Events are delivered without blocking the
+// control connection and are dropped when the buffer is full. The channel is
+// not closed; select it together with Done.
+func (c *Client) ParamChanges() <-chan *proto.EventParamChanged {
+	if c == nil {
+		return nil
+	}
+	return c.paramChanges
+}
+
 // SessionID returns the active session ID, or an empty string.
 func (c *Client) SessionID() string {
 	if c == nil {
@@ -394,27 +439,141 @@ func (c *Client) Instance() *proto.InstanceInfo {
 	return cloneInstance(c.instance)
 }
 
-// Connection returns a copy of the active connection info, if any.
+// Connection returns a copy of the active audio connection, or the MIDI
+// connection when no audio connection is active.
 func (c *Client) Connection() *proto.ConnectionInfo {
 	if c == nil {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return cloneConnection(c.connection)
+	conn := c.primaryConnectionLocked()
+	if conn == nil {
+		return nil
+	}
+	return cloneConnection(conn.info)
 }
 
-// ActiveStreamID returns the active stream ID, or zero if no stream is open.
+// ConnectionForMedia returns a copy of the active connection for media
+// (audio or midi), or nil when none is active.
+func (c *Client) ConnectionForMedia(media proto.MediaType) *proto.ConnectionInfo {
+	if c == nil {
+		return nil
+	}
+	if media == "" {
+		media = proto.MediaAudio
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, conn := range c.connections {
+		if conn.media == media {
+			return cloneConnection(conn.info)
+		}
+	}
+	return nil
+}
+
+// Connections returns copies of all active connections in audio-then-MIDI
+// order (then by connection ID for any additional entries).
+func (c *Client) Connections() []*proto.ConnectionInfo {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []*proto.ConnectionInfo
+	for _, media := range []proto.MediaType{proto.MediaAudio, proto.MediaMIDI} {
+		for _, conn := range c.connections {
+			if conn.media == media {
+				out = append(out, cloneConnection(conn.info))
+			}
+		}
+	}
+	return out
+}
+
+func (c *Client) primaryConnectionLocked() *ctlConnection {
+	for _, media := range []proto.MediaType{proto.MediaAudio, proto.MediaMIDI} {
+		for _, conn := range c.connections {
+			if conn.media == media {
+				return conn
+			}
+		}
+	}
+	for _, conn := range c.connections {
+		return conn
+	}
+	return nil
+}
+
+func (c *Client) streamForMediaLocked(media proto.MediaType) *ctlStream {
+	if media == "" {
+		media = proto.MediaAudio
+	}
+	for _, stream := range c.streams {
+		if stream.media == media {
+			return stream
+		}
+	}
+	return nil
+}
+
+func (c *Client) primaryStreamLocked() *ctlStream {
+	for _, media := range []proto.MediaType{proto.MediaAudio, proto.MediaMIDI} {
+		for _, stream := range c.streams {
+			if stream.media == media {
+				return stream
+			}
+		}
+	}
+	for _, stream := range c.streams {
+		return stream
+	}
+	return nil
+}
+
+func (c *Client) connectionForMediaLocked(media proto.MediaType) *ctlConnection {
+	if media == "" {
+		media = proto.MediaAudio
+	}
+	for _, conn := range c.connections {
+		if conn.media == media {
+			return conn
+		}
+	}
+	return nil
+}
+
+// ActiveStreamID returns the active audio stream ID, or the MIDI stream ID
+// when no audio stream is open, or zero if no stream is open.
 func (c *Client) ActiveStreamID() uint64 {
 	if c == nil {
 		return 0
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stream == nil {
+	stream := c.primaryStreamLocked()
+	if stream == nil {
 		return 0
 	}
-	return c.stream.id
+	return stream.id
+}
+
+// ActiveStreamIDForMedia returns the active stream ID for media, or zero.
+func (c *Client) ActiveStreamIDForMedia(media proto.MediaType) uint64 {
+	if c == nil {
+		return 0
+	}
+	if media == "" {
+		media = proto.MediaAudio
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	stream := c.streamForMediaLocked(media)
+	if stream == nil {
+		return 0
+	}
+	return stream.id
 }
 
 func (c *Client) monitor() {
@@ -436,8 +595,8 @@ func (c *Client) monitor() {
 	if c.conn != nil {
 		_ = c.conn.Close()
 	}
-	c.stopPseudoIO()
-	c.closeUDP()
+	c.stopAllStreams()
+	c.closeUDPAndWait()
 	c.wg.Wait()
 }
 
@@ -538,6 +697,25 @@ func (c *Client) closeUDP() {
 	}
 }
 
+// closeUDPAndWait closes the client UDP socket and waits for the shared
+// receiver goroutine to exit. It must not be called from the receiver itself.
+func (c *Client) closeUDPAndWait() {
+	c.mu.Lock()
+	conn := c.udpConn
+	if !c.udpClosed {
+		c.udpClosed = true
+		c.udpConn = nil
+	}
+	done := c.rxDone
+	c.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
 func bindCtlUDP(cfg config.UDPConfig) (*net.UDPConn, *proto.UDPEndpoint, error) {
 	var lastErr error
 	for port := int(cfg.PortMin); port <= int(cfg.PortMax); port++ {
@@ -620,8 +798,17 @@ func (c *Client) CreateSession(ctx context.Context, name string) (*proto.Session
 }
 
 // CreateInstance sends instance.create for the active session and stores the
-// daemon-assigned instance info. PoC selects only CLAP plugins.
+// daemon-assigned instance info. Audio/MIDI channel constraints are left
+// unconstrained so the plugin's real ports are reported back; callers use the
+// returned ports with CreateConnection's StreamConfig.
 func (c *Client) CreateInstance(ctx context.Context, selection proto.PluginSelection, target *proto.InstanceTarget) (*proto.InstanceInfo, error) {
+	return c.CreateInstanceWithFramesPerPacket(ctx, selection, target, 0)
+}
+
+// CreateInstanceWithFramesPerPacket is CreateInstance with an optional
+// requested processing block size. A zero framesPerPacket leaves the request
+// unconstrained and uses the agent/plugin host default.
+func (c *Client) CreateInstanceWithFramesPerPacket(ctx context.Context, selection proto.PluginSelection, target *proto.InstanceTarget, framesPerPacket uint16) (*proto.InstanceInfo, error) {
 	c.mu.Lock()
 	sessionID := c.sessionID
 	hasInstance := c.instance != nil
@@ -633,13 +820,10 @@ func (c *Client) CreateInstance(ctx context.Context, selection proto.PluginSelec
 		return nil, protoError(proto.ErrorCodeInvalidMessage, "an instance already exists")
 	}
 	payload := &proto.InstanceCreate{
-		Plugin:     selection,
-		SampleRate: c.cfg.Audio.SampleRate,
-		Channels: proto.AudioPorts{
-			AudioIn:  int(c.cfg.Audio.Channels),
-			AudioOut: int(c.cfg.Audio.Channels),
-		},
-		Target: cloneTarget(target),
+		Plugin:          selection,
+		SampleRate:      c.cfg.Audio.SampleRate,
+		FramesPerPacket: framesPerPacket,
+		Target:          cloneTarget(target),
 	}
 	msg, err := c.request(ctx, c.requestTimeout(), proto.TypeInstanceCreate, sessionID, payload)
 	if err != nil {
@@ -702,37 +886,88 @@ func (c *Client) DestroyInstance(ctx context.Context) (*proto.InstanceDestroyed,
 		return nil, protoError(proto.ErrorCodeInvalidMessage,
 			"instance.destroy returned state %q, want %q", destroyed.State, proto.InstanceStopped)
 	}
-	stoppedStream := false
 	c.mu.Lock()
 	if c.instance != nil && c.instance.InstanceID == instance.InstanceID {
 		c.instance = nil
 	}
-	if c.connection != nil {
-		// A destroyed instance's connections are closed by the daemon node.
-		if c.stream != nil && c.stream.id == c.connection.StreamID {
-			c.stream = nil
-			stoppedStream = true
-		}
-		c.connection = nil
-	}
+	stoppedStream := len(c.connections) > 0 || len(c.streams) > 0
+	// A destroyed instance's connections are closed by the daemon node.
+	c.connections = make(map[string]*ctlConnection)
 	c.mu.Unlock()
 	if stoppedStream {
-		c.stopPseudoIO()
-		c.closeUDP()
+		c.stopAllStreams()
+		c.closeUDPAndWait()
 	}
 	return &proto.InstanceDestroyed{InstanceID: destroyed.InstanceID, State: destroyed.State}, nil
 }
 
+// removeStreamAndStop removes streamID from the client's stream and handler
+// maps, stops the corresponding media engine, and closes the UDP socket when
+// no streams remain. It returns true when a stream record was removed.
+func (c *Client) removeStreamAndStop(streamID uint64) bool {
+	c.mu.Lock()
+	stream := c.streams[streamID]
+	if stream != nil {
+		delete(c.streams, streamID)
+	}
+	delete(c.udpHandlers, streamID)
+	remaining := len(c.streams)
+	c.mu.Unlock()
+	if stream == nil {
+		return false
+	}
+	if stream.media == proto.MediaMIDI {
+		c.stopMIDIStream()
+	} else {
+		c.stopStreamIO()
+	}
+	if remaining == 0 {
+		c.closeUDPAndWait()
+	}
+	return true
+}
+
+// stopAllStreams stops both media engines and clears the active stream and
+// handler records. The caller closes or reuses the UDP socket afterwards.
+func (c *Client) stopAllStreams() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.streams = make(map[uint64]*ctlStream)
+	c.udpHandlers = make(map[uint64]udpStreamHandler)
+	c.mu.Unlock()
+	c.stopStreamIO()
+	c.stopMIDIStream()
+}
+
 // CreateConnection sends connection.create from this client node to the
-// active instance and stores the daemon-assigned connection info. The daemon
-// node sends stream.open to the destination and stream.start to this client
-// before replying, so the stream handler must accept stream.start without a
-// preceding client-side stream.open.
-func (c *Client) CreateConnection(ctx context.Context) (*proto.ConnectionInfo, error) {
+// active instance and stores the daemon-assigned connection info. Without an
+// explicit StreamConfig it uses the legacy PoC pseudo input/output stream
+// configured by CtlConfig.Audio. Passing one StreamConfig selects the generic
+// ctl audio stream API with asymmetric input/output channels, per-stream
+// framesPerPacket, and optional send/receive UDP endpoint overrides.
+//
+// The daemon node sends stream.open to the destination and stream.start to
+// this client before replying, so the stream handler must accept stream.start
+// without a preceding client-side stream.open.
+func (c *Client) CreateConnection(ctx context.Context, configs ...StreamConfig) (*proto.ConnectionInfo, error) {
+	if len(configs) > 1 {
+		return nil, protoError(proto.ErrorCodeInvalidMessage, "connection.create accepts at most one stream config")
+	}
+	var streamCfg *StreamConfig
+	if len(configs) == 1 {
+		resolved, perr := c.resolveStreamConfig(configs[0])
+		if perr != nil {
+			return nil, perr
+		}
+		streamCfg = &resolved
+	}
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
 	c.mu.Lock()
 	sessionID := c.sessionID
 	instance := cloneInstance(c.instance)
-	existing := cloneConnection(c.connection)
 	c.mu.Unlock()
 	if sessionID == "" {
 		return nil, protoError(proto.ErrorCodeUnknownSession, "no active session")
@@ -740,9 +975,32 @@ func (c *Client) CreateConnection(ctx context.Context) (*proto.ConnectionInfo, e
 	if instance == nil {
 		return nil, protoError(proto.ErrorCodeUnknownInstance, "no active instance")
 	}
-	if existing != nil {
-		return nil, protoError(proto.ErrorCodeConnectionConflict, "a connection already exists")
+	media := proto.MediaAudio
+	if streamCfg != nil {
+		media = streamCfg.Media
+		if media == "" {
+			media = proto.MediaAudio
+		}
 	}
+	c.mu.Lock()
+	existingConn := c.connectionForMediaLocked(media)
+	existingStream := c.streamForMediaLocked(media)
+	pendingBusy := c.pendingStream != nil
+	genericConflict := streamCfg != nil && media == proto.MediaAudio &&
+		c.streamIO != nil && c.streamIO.mode == streamModeGeneric
+	if existingConn != nil || existingStream != nil || pendingBusy || genericConflict {
+		c.mu.Unlock()
+		return nil, protoError(proto.ErrorCodeConnectionConflict,
+			"control client already has an active %s connection or stream", media)
+	}
+	var pending *StreamConfig
+	if streamCfg != nil {
+		copied := cloneStreamConfig(*streamCfg)
+		pending = &copied
+		c.pendingStream = pending
+	}
+	c.mu.Unlock()
+
 	payload := &proto.ConnectionCreate{
 		Source:          proto.EndpointRef{NodeID: c.nodeID},
 		Destination:     proto.EndpointRef{InstanceID: instance.InstanceID},
@@ -750,18 +1008,62 @@ func (c *Client) CreateConnection(ctx context.Context) (*proto.ConnectionInfo, e
 		SampleRate:      c.cfg.Audio.SampleRate,
 		FramesPerPacket: c.cfg.Audio.FramesPerPacket,
 	}
+	if streamCfg != nil {
+		in, out := streamCfg.AudioIn, streamCfg.AudioOut
+		payload.Media = streamCfg.Media
+		if media == proto.MediaAudio {
+			payload.Channels = 0
+			if in == out {
+				payload.Channels = in
+			}
+			inCopy, outCopy := in, out
+			payload.AudioIn = &inCopy
+			payload.AudioOut = &outCopy
+		} else {
+			payload.Channels = 0
+		}
+		payload.SampleRate = streamCfg.SampleRate
+		payload.FramesPerPacket = streamCfg.FramesPerPacket
+	}
+	abortPending := func() {
+		if streamCfg == nil {
+			return
+		}
+		var rollbackStreamID uint64
+		c.mu.Lock()
+		if c.pendingStream == pending {
+			c.pendingStream = nil
+		}
+		// If the daemon already sent stream.start and this call started the
+		// generic stream before the connection request failed, roll it back so
+		// the client is not left with a stray stream or pending config.
+		for id, stream := range c.streams {
+			if stream.fromPending == pending {
+				rollbackStreamID = id
+				break
+			}
+		}
+		c.mu.Unlock()
+		if rollbackStreamID != 0 {
+			c.removeStreamAndStop(rollbackStreamID)
+		}
+	}
 	msg, err := c.request(ctx, c.requestTimeout(), proto.TypeConnectionCreate, sessionID, payload)
 	if err != nil {
+		abortPending()
 		return nil, err
 	}
 	info, ok := msg.Result.(*proto.ConnectionInfo)
 	if !ok || info == nil {
+		abortPending()
 		return nil, protoError(proto.ErrorCodeInvalidMessage, "connection.create returned an unexpected result")
 	}
 	if strings.TrimSpace(info.ConnectionID) == "" || info.StreamID == 0 {
+		abortPending()
 		return nil, protoError(proto.ErrorCodeInvalidMessage, "connection.create returned invalid connection info")
 	}
 	if info.State != "" && info.State != proto.StreamStarted {
+		abortPending()
 		return nil, protoError(proto.ErrorCodeInvalidMessage,
 			"connection.create returned state %q, want %q", info.State, proto.StreamStarted)
 	}
@@ -769,42 +1071,97 @@ func (c *Client) CreateConnection(ctx context.Context) (*proto.ConnectionInfo, e
 	c.mu.Lock()
 	if c.sessionID != sessionID || c.instance == nil || c.instance.InstanceID != instance.InstanceID {
 		c.mu.Unlock()
+		abortPending()
 		return nil, protoError(proto.ErrorCodeUnknownSession, "session or instance is no longer active")
 	}
-	if c.connection != nil {
+	if c.connectionForMediaLocked(media) != nil {
 		c.mu.Unlock()
+		abortPending()
 		return nil, protoError(proto.ErrorCodeConnectionConflict, "a connection already exists")
 	}
-	if c.stream != nil && c.stream.id != info.StreamID {
+	if stream := c.streamForMediaLocked(media); stream != nil && stream.id != info.StreamID {
+		activeID := stream.id
 		c.mu.Unlock()
+		abortPending()
 		return nil, protoError(proto.ErrorCodeInvalidMessage,
-			"connection.create returned streamId %d while active stream is %d", info.StreamID, c.stream.id)
+			"connection.create returned streamId %d while active stream is %d", info.StreamID, activeID)
 	}
-	c.connection = cloneConnection(info)
+	if pending != nil && c.pendingStream == pending {
+		c.pendingStream = nil
+	}
+	if stream := c.streams[info.StreamID]; stream != nil {
+		stream.fromPending = nil
+	}
+	if c.connections == nil {
+		c.connections = make(map[string]*ctlConnection)
+	}
+	c.connections[info.ConnectionID] = &ctlConnection{
+		info:  cloneConnection(info),
+		media: media,
+	}
 	c.mu.Unlock()
 	return cloneConnection(info), nil
 }
 
-// RemoveConnection sends connection.remove for the active connection, which
-// stops the stream on both endpoints. It clears the active connection and any
-// matching active stream on success.
+// RemoveConnection sends connection.remove for the active connection (audio
+// first, then MIDI when both are active), which stops the stream on both
+// endpoints. It clears the active connection and any matching active stream on
+// success. Use RemoveConnectionForMedia or RemoveConnectionByID to select one
+// of multiple simultaneous connections explicitly.
 func (c *Client) RemoveConnection(ctx context.Context) (*proto.ConnectionRemoved, error) {
-	return c.removeConnectionWithTimeout(ctx, c.requestTimeout())
+	return c.removeConnectionWithSelector(ctx, c.requestTimeout(), "", "")
 }
 
-func (c *Client) removeConnectionWithTimeout(ctx context.Context, timeout time.Duration) (*proto.ConnectionRemoved, error) {
+// RemoveConnectionForMedia removes the active connection for media (audio or
+// midi). It returns unknown_instance when no connection for that media exists.
+func (c *Client) RemoveConnectionForMedia(ctx context.Context, media proto.MediaType) (*proto.ConnectionRemoved, error) {
+	if media == "" {
+		media = proto.MediaAudio
+	}
+	if media != proto.MediaAudio && media != proto.MediaMIDI {
+		return nil, protoError(proto.ErrorCodeInvalidMessage, "unknown media %q", media)
+	}
+	return c.removeConnectionWithSelector(ctx, c.requestTimeout(), media, "")
+}
+
+// RemoveConnectionByID removes the active connection with connectionID.
+func (c *Client) RemoveConnectionByID(ctx context.Context, connectionID string) (*proto.ConnectionRemoved, error) {
+	if strings.TrimSpace(connectionID) == "" {
+		return nil, protoError(proto.ErrorCodeInvalidMessage, "connectionId is required")
+	}
+	return c.removeConnectionWithSelector(ctx, c.requestTimeout(), "", connectionID)
+}
+
+func (c *Client) selectConnectionLocked(media proto.MediaType, connectionID string) *ctlConnection {
+	if connectionID != "" {
+		if conn := c.connections[connectionID]; conn != nil {
+			return conn
+		}
+		return nil
+	}
+	if media != "" {
+		return c.connectionForMediaLocked(media)
+	}
+	return c.primaryConnectionLocked()
+}
+
+func (c *Client) removeConnectionWithSelector(ctx context.Context, timeout time.Duration, media proto.MediaType, connectionID string) (*proto.ConnectionRemoved, error) {
 	c.mu.Lock()
 	sessionID := c.sessionID
-	conn := cloneConnection(c.connection)
+	conn := c.selectConnectionLocked(media, connectionID)
+	var connInfo *proto.ConnectionInfo
+	if conn != nil {
+		connInfo = cloneConnection(conn.info)
+	}
 	c.mu.Unlock()
 	if sessionID == "" {
 		return nil, protoError(proto.ErrorCodeUnknownSession, "no active session")
 	}
-	if conn == nil {
+	if connInfo == nil {
 		return nil, protoError(proto.ErrorCodeUnknownInstance, "no active connection")
 	}
 	msg, err := c.request(ctx, timeout, proto.TypeConnectionRemove, sessionID, &proto.ConnectionRemove{
-		ConnectionID: conn.ConnectionID,
+		ConnectionID: connInfo.ConnectionID,
 	})
 	if err != nil {
 		return nil, err
@@ -813,24 +1170,17 @@ func (c *Client) removeConnectionWithTimeout(ctx context.Context, timeout time.D
 	if !ok || removed == nil {
 		return nil, protoError(proto.ErrorCodeInvalidMessage, "connection.remove returned an unexpected result")
 	}
-	if removed.ConnectionID != "" && removed.ConnectionID != conn.ConnectionID {
+	if removed.ConnectionID != "" && removed.ConnectionID != connInfo.ConnectionID {
 		return nil, protoError(proto.ErrorCodeInvalidMessage,
-			"connection.remove returned connectionId %q for %q", removed.ConnectionID, conn.ConnectionID)
+			"connection.remove returned connectionId %q for %q", removed.ConnectionID, connInfo.ConnectionID)
 	}
-	stoppedStream := false
 	c.mu.Lock()
-	if c.connection != nil && c.connection.ConnectionID == conn.ConnectionID {
-		c.connection = nil
-	}
-	if c.stream != nil && c.stream.id == conn.StreamID {
-		c.stream = nil
-		stoppedStream = true
+	if current, ok := c.connections[connInfo.ConnectionID]; ok &&
+		current.info.ConnectionID == connInfo.ConnectionID {
+		delete(c.connections, connInfo.ConnectionID)
 	}
 	c.mu.Unlock()
-	if stoppedStream {
-		c.stopPseudoIO()
-		c.closeUDP()
-	}
+	c.removeStreamAndStop(connInfo.StreamID)
 	return &proto.ConnectionRemoved{ConnectionID: removed.ConnectionID}, nil
 }
 
@@ -867,12 +1217,11 @@ func (c *Client) closeSessionWithTimeout(ctx context.Context, timeout time.Durat
 	if c.sessionID == sessionID {
 		c.sessionID = ""
 		c.instance = nil
-		c.connection = nil
-		c.stream = nil
+		c.connections = make(map[string]*ctlConnection)
 	}
 	c.mu.Unlock()
-	c.stopPseudoIO()
-	c.closeUDP()
+	c.stopAllStreams()
+	c.closeUDPAndWait()
 	return &proto.SessionClosed{SessionID: closed.SessionID, State: closed.State}, nil
 }
 
@@ -887,17 +1236,18 @@ func (c *Client) Cleanup() error {
 	c.cleanupMu.Lock()
 	defer c.cleanupMu.Unlock()
 	var removeErr error
-	if c.Connection() != nil {
+	conns := c.Connections()
+	for _, conn := range conns {
 		ctx, cancel := context.WithTimeout(context.Background(), c.opts.CleanupTimeout)
-		_, err := c.removeConnectionWithTimeout(ctx, c.opts.CleanupTimeout)
+		_, err := c.removeConnectionWithSelector(ctx, c.opts.CleanupTimeout, "", conn.ConnectionID)
 		cancel()
 		if err != nil {
 			if isClosedError(err) {
 				c.mu.Lock()
-				c.connection = nil
-				c.stream = nil
+				delete(c.connections, conn.ConnectionID)
 				c.mu.Unlock()
-			} else {
+				c.removeStreamAndStop(conn.StreamID)
+			} else if removeErr == nil {
 				removeErr = fmt.Errorf("remove connection: %w", err)
 			}
 		}
@@ -914,9 +1264,10 @@ func (c *Client) Cleanup() error {
 				c.mu.Lock()
 				c.sessionID = ""
 				c.instance = nil
-				c.connection = nil
-				c.stream = nil
+				c.connections = make(map[string]*ctlConnection)
 				c.mu.Unlock()
+				c.stopAllStreams()
+				c.closeUDPAndWait()
 				sessionClosed = true
 			} else {
 				closeErr = fmt.Errorf("close session: %w", err)
@@ -981,15 +1332,23 @@ func (c *Client) observeEvent(msg *proto.Message) {
 		}
 		c.reportFailure(fmt.Errorf("ctl: event.instance_lost %q: %w", payload.InstanceID,
 			&proto.Error{Code: code, Message: message}))
+	case proto.TypeEventParamChanged:
+		c.observeParamChanged(msg)
+		return
 	case proto.TypeEventStreamState:
 		payload, ok := msg.Payload.(*proto.EventStreamState)
 		if !ok || payload == nil || payload.State != proto.StreamFailed {
 			return
 		}
 		c.mu.Lock()
-		active := c.stream != nil && c.stream.id == payload.StreamID
-		if !active && c.connection != nil && c.connection.StreamID == payload.StreamID {
-			active = true
+		_, active := c.streams[payload.StreamID]
+		if !active {
+			for _, conn := range c.connections {
+				if conn.info.StreamID == payload.StreamID {
+					active = true
+					break
+				}
+			}
 		}
 		c.mu.Unlock()
 		if !active {
@@ -1002,6 +1361,39 @@ func (c *Client) observeEvent(msg *proto.Message) {
 			cause = protoError(proto.ErrorCodeNodeUnavailable, "stream %d failed", payload.StreamID)
 		}
 		c.reportFailure(fmt.Errorf("ctl: event.stream_state stream %d failed: %w", payload.StreamID, cause))
+	}
+}
+
+func (c *Client) observeParamChanged(msg *proto.Message) {
+	if msg == nil {
+		return
+	}
+	payload, ok := msg.Payload.(*proto.EventParamChanged)
+	if !ok || payload == nil {
+		return
+	}
+	c.mu.Lock()
+	sessionID := c.sessionID
+	instance := c.instance
+	var instanceID string
+	if instance != nil {
+		instanceID = instance.InstanceID
+	}
+	c.mu.Unlock()
+	if msg.SessionID != "" && sessionID != "" && msg.SessionID != sessionID {
+		return
+	}
+	if instanceID != "" && payload.InstanceID != "" && payload.InstanceID != instanceID {
+		return
+	}
+	if c.opts.ParamChanged != nil {
+		c.opts.ParamChanged(cloneEventParamChanged(payload))
+	}
+	if c.paramChanges != nil {
+		select {
+		case c.paramChanges <- cloneEventParamChanged(payload):
+		default:
+		}
 	}
 }
 
@@ -1052,6 +1444,18 @@ func cloneInstance(info *proto.InstanceInfo) *proto.InstanceInfo {
 	if info.Environment != nil {
 		env := *info.Environment
 		copied.Environment = &env
+	}
+	return &copied
+}
+
+func cloneEventParamChanged(event *proto.EventParamChanged) *proto.EventParamChanged {
+	if event == nil {
+		return nil
+	}
+	copied := *event
+	if event.Index != nil {
+		index := *event.Index
+		copied.Index = &index
 	}
 	return &copied
 }

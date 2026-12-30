@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）は実装済み。PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）と `docs/tasks/done/2026-12-30_001_plugin-with-network.md` の PWN-001〜PWN-405（任意プラグイン実行・パラメータ・連続音声ストリーム・MIDI ストリーム・`pwnet-jack`・ドキュメント/ビルド/最終受け入れ確認）は実装・完了済み。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -8,7 +8,8 @@
 ドメイン仕様をまとめる。プロトコルの詳細、設計の比較、将来案の詳細は
 `docs/network/draft.md` を参照する。
 
-現行コードベースでは NET-001〜NET-018 の Linux ネイティブ PoC が
+現行コードベースでは NET-001〜NET-018 の Linux ネイティブ PoC と PWN-001〜PWN-405 の
+任意プラグイン実行・パラメータ・音声/MIDI ストリーム・`pwnet-jack` が
 `network/`、`runtime/pwnet-*`、`cmd/pwnet-*` に実装されている。loopback の
 自動テストと異常系テストは実装済みで、実 LAN の 2 マシン間確認は任意の
 未実施項目として `docs/network/runbook.md` に記録している。PoC 後の最終ゴールと
@@ -192,9 +193,13 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
 音声ストリームでは正の `channels` を必須とする。`stream.start` と
 `stream.close` は正の `streamId` を必須とする。イベントは対象の
 `instanceId` / `streamId` と、必要に応じて状態・エラー・パラメータ情報を持つ。
-`event.param_changed` は型と検証のみ定義しており、現行実装では送出しない。
+`event.param_changed` はプラグイン処理中に発生したパラメータ変更をプラグインホスト → エージェント → デーモン → セッション所有者の順で配送する（PWN-203）。
 `event.stream_state` の `packetsReceived` / `packetsLost` は任意の統計フィールド
 として定義する。
+PWN-001 で追加する `param.list` / `param.get` / `param.set`、非対称チャネル・
+MIDI メディア・追加メタデータ・パラメータ変更イベントの正確な契約は、後述の
+「任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）」
+に定義する（実装は PWN-002 以降）。
 
 ### 検証とエラー
 
@@ -215,7 +220,9 @@ PoC のタスク一覧に含まれないため、NET-001 のメッセージ型�
   `architecture_mismatch`、`sample_rate_mismatch`、`port_not_found`、
   `connection_conflict`、`udp_unreachable`、`ipc_group_unavailable`、
   `ipc_group_conflict`、`timeout`、`node_unavailable`、`peer_unavailable`、
-  `state_too_large`、`permission_denied`）を使う。
+  `state_too_large`、`permission_denied`）を使う。PWN-001 でパラメータ用に
+  `parameter_not_found`、`parameter_read_only`、`invalid_parameter_value` を
+  追加確定する（実装は PWN-002）。
 
 ## 制御プレーン WebSocket トランスポート（NET-002 で確定）
 
@@ -345,7 +352,7 @@ PoC のデータプレーンでコントロールクライアントとプラグ�
 | --- | --- | --- | --- |
 | 0 | 4 | `magic` | `Config.Magic`（デフォルトは `"PWDP"`） |
 | 4 | 1 | `version` | `Config.Version`（デフォルトは `1`、0 は設定不正） |
-| 5 | 1 | `media` | `1` = audio、`2` = midi（PoC では予約。音声コーデックは `1` のみ受理） |
+| 5 | 1 | `media` | `1` = audio、`2` = midi（音声デコーダは `1`、MIDI デコーダは `2` のみ受理） |
 | 6 | 2 | `flags` | bit0 = discontinuity、bit1 = silence。他のビットは 0 のみ受理 |
 | 8 | 8 | `streamId` | 制御プレーンが割り当てたストリーム ID（0 は不正） |
 | 16 | 4 | `sequence` | ストリームごとのパケット連番。uint32 でラップする |
@@ -372,6 +379,10 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
   `EncodeAudio` / `AppendAudio` / `DecodeAudio` / `DecodeAudioInto` を
   提供する。パッケージ関数（`EncodeHeader` など）は `DefaultCodec()` を
   使う。`DecodeAudio` は受信側が扱う期待 `streamID` を受け取る。
+  PWN-306 で `DefaultMIDIConfig` / `DefaultMIDICodec` / `Codec.EncodeMIDI` /
+  `Codec.AppendMIDI` / `Codec.DecodeMIDI` / `Codec.DecodeMIDIInto` と対応する
+  パッケージ関数を追加した。`Config.Media` は `audio` / `midi` を選び、ゼロ値は
+  既存の音声設定リテラルとの互換のため `MediaAudio` として扱う。
 - 切り詰めヘッダ、マジック不一致、未知の `media`、未知の `flags`、
   0 の `streamId` / `frames`、`frames` の設定不一致、`payloadLen` の不一致、
   ペイロードの切り詰め、余分な末尾バイト、`MaxPacketSize` / payload 上限超の
@@ -392,8 +403,9 @@ ch0[0..frames-1] ch1[0..frames-1] ... chN-1[0..frames-1]
   呼び出し側スライスを再利用する。
 - 不正パケットではパニックせず、未初期化の `AudioPacket` とエラーを返す。
   エンコード失敗時は `AppendAudio` の出力先を変更しない。
-- `media = 2`（MIDI）のヘッダは形式として予約するが、PoC の音声デコードは
-  受理しない。
+- 音声デコーダは `media = 1`（audio）のみ受理し、MIDI パケットは拒否する。
+  MIDI コーデックのペイロード・MIDI メッセージ検証とバッファ再利用は
+  「MIDI ストリーム」節および PWN-306 の実装に従う。
 
 ## PoC 設定と CLI 引数（NET-004 で確定）
 
@@ -450,8 +462,10 @@ PoC のコントロールクライアントは NET-004 時点では接続先・�
 制御用の任意フラグ `-plugin` / `-plugin-id` / `-target-node-id` / `-duration` を
 追加した（`-duration` はストリーム開始から停止までの待ち時間、既定 `0`）。
 NET-016 で疑似出力 JSON の保存先を指定する `-output` を追加した。
-`-plugin` / `-plugin-id` はコントロールクライアント実行時に少なくとも一方が必要で、PoC の
-プラグイン形式は CLAP 固定とする。
+`-plugin` / `-plugin-id` はコントロールクライアント実行時に少なくとも一方が必要である。
+PWN-403 で `-format vst2|vst3|clap`、`-list-params`、`-param <parameterId|index:n>=<value>`、
+`-log-param-changes` を追加し、形式省略時はローカルで `format.Detect` できればその形式、
+できなければデーモンがエージェントカタログから解決する。
 ログ設定はコマンド別の環境変数（`PWNET_DAEMON_LOG_*` / `PWNET_AGENT_LOG_*` /
 `PWNET_PLUGIN_HOST_LOG_*`）を最初に読み、未指定の項目はグループ共通の
 `PWNET_LOG_LEVEL` / `PWNET_LOG_FILE`、さらに共通の `PLUGWITH_LOG_LEVEL` /
@@ -555,6 +569,46 @@ planar サンプルを返す。
 - ゴールデンを再生成する場合は
   `go test ./network/fixture -run TestGainFixtureMatchesGolden -update` を実行し、
   実フィクスチャ出力と固定メタデータを `testdata/gain_golden.json` へ書き出す。
+
+## 任意プラグイン検証用フィクスチャ（PWN-105）
+
+PWN-105 では既存の `lib/clap/testdata/gain.c`、`lib/vst3/testdata/gain.cpp`、
+`lib/vst2/testdata/plugin.c` にコンパイル時モードを追加し、テストからのみ
+ビルドする共有フィクスチャとして再利用できるようにした。既存の音声・
+パラメータのデフォルト挙動と `network/fixture` の `ramp-pair-v1` ゴールデンは
+変更しない。VST2 の `internal/vst2fixture` がビルドする共有バリアントは
+MIDI エコーを有効にし、ソース単体のデフォルトビルドは従来どおり記録のみとする。
+
+| 用途 | CLAP (`internal/clapfixture`) | VST3 (`internal/vst3fixture`) | VST2 (`internal/vst2fixture`) |
+| --- | --- | --- | --- |
+| 基本 2 in / 2 out、パラメータ、MIDI パススルー | `gain` | `gain` | `plugin` |
+| 1 in / 2 out | `gain-asym-1in-2out` | `gain-asym-1in-2out` | `plugin-asym-1in-2out` |
+| 2 in / 1 out | `gain-asym-2in-1out` | `gain-asym-2in-1out` | `plugin-asym-2in-1out` |
+| 0 in / 2 out（ジェネレータ） | `gain-asym-0in-2out` | `gain-asym-0in-2out` | `plugin-asym-0in-2out` |
+| 2 in / 0 out（無出力エフェクト） | `gain-asym-2in-0out` | `gain-asym-2in-0out` | `plugin-asym-2in-0out` |
+| MIDI 専用（音声 0 in / 0 out） | `gain-midi-only`（`gain-noaudio` と同構成） | `gain-midi-only` | `plugin-midi-only` |
+| 処理中の output parameter change | `gain-param-step` | `gain-param-step` | `plugin-param-step` |
+| MIDI CC パススルー（VST3） | デフォルトで raw MIDI をエコー | `gain-midi-cc`（CC 7 / ch 0） | デフォルトで MIDI / SysEx をエコー |
+
+- 非対称構成のうち 0 in / N out は、入力付きチャンネルがない方向として
+  既知の定数 `0.25` に Gain を掛けた値を全出力チャンネルへ出す。N in / 1 out や
+  1 in / 2 out では同じインデックスの入力チャンネルだけを使い、対応する入力が
+  ない出力チャンネルは無音とする。
+- パラメータは既存の `gain` / `plugin` が ID・index・正規化値・表示値・
+  読み取り専用（CLAP / VST3）・ステップ数（整数範囲 / switch / list）を
+  持つ。`*-param-step` は処理ブロックごとにパラメータを変化させて
+  output parameter change を発生させる。PWN-204 の再スキャン検証用に、
+  CLAP の `gain` は `PWCLAP_PARAM_DROP_AFTER_PROCESS` が設定されていると
+  最初の処理ブロックで末尾パラメータを隠して `CLAP_PARAM_RESCAN_ALL` を
+  要求し、VST3 の `gain` は `PW_VST3_FIXTURE_DROP_LAST_ON_TRIGGER` が
+  設定されていると Trigger（ID 2）の設定で末尾パラメータを隠して
+  `restartComponent` を要求する。既定ビルドのパラメータ構成は変えない。
+- MIDI は既存の `gain` / `gain` / `plugin` がノート・CC（VST2 / CLAP）・
+  SysEx を入力イベントのフレーム位置のまま出力へエコーする。VST3 の
+  `gain-midi-cc` は `IMidiMapping` で CC 7（channel 0）をパラメータ ID 1 に
+  割り当て、入力 CC 7 を同じ値の CC 7 出力へ変換する。
+- 新しいフィクスチャはネイティブビルドを伴うテストからのみ使用し、
+  `-short` では既存方針どおりビルドと検証をスキップする。
 
 ## プラグインホストプロセスとローカル制御 IPC（NET-006 で確定）
 
@@ -681,9 +735,9 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
 - プラグインホストは `runtime/pluginhost.Hosted` と `pluginhost.Open` を使い、
   `format/clap` や `lib/clap` を直接呼ばない。形式別の読み込み実装を
   プラグインホスト側へ増やさず、既存の `Hosted` 抽象（VST2 / VST3 / CLAP 共通）に
-  読み込み・パラメータ・activate・処理・Close を委譲する。PoC の最初の
-  対象は `runtime/pluginhost.Open` が `.clap` として開く CLAP `gain`
-  フィクスチャである。
+  読み込み・パラメータ・activate・処理・Close を委譲する。PWN-102 で任意の
+  VST2 / VST3 / CLAP プラグインを設定またはローカル IPC の選択で読み込めるように
+  なり、複数プラグインを含む CLAP / VST3 モジュールではプラグイン ID を必須にした。
 - Open / Describe / Resume（activate）/ Close は `runtime/pluginhost` の
   プロセス共有固定メインスレッド（`runtime.LockOSThread` した専用 goroutine）
   で実行される。SetParamValue はメインスレッドで待たず、CLAP では
@@ -697,36 +751,43 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
   `Hosted.Resume` が固定メインスレッド上で activate し、成功後は
   `framesPerPacket` 以下の float32 ブロックを処理できる。モジュールは
   `KeepLoaded` せず、`Close` で deactivate・destroy・CLAP entry の deinit と
-  dlclose まで行う。
+  dlclose まで行う。PWN-102 で選択された形式・パス・ID（VST3 / CLAP）を
+  `pluginhost.Open` に渡し、複数プラグインを含むモジュールで ID 未指定・
+  存在しない ID の場合は構造化エラーにして途中のモジュールを解放する。
 
 ### インスタンス生成と音声処理
 
-- `instance.create` は設定済みの `PluginHostConfig.PluginPath` を読み込み、
-  プラグインの入力・出力チャンネル数が `PluginHostConfig.Audio.Channels` と
-  一致することを確認する。不一致はインスタンス作成エラーとする。
-- PoC の初期パラメータとして、パラメータ ID `1`（`gain` フィクスチャの
-  Gain）を探し、`-20`〜`+20` dB の範囲を正規化した値
-  `(-6 - (-20)) / (20 - (-20)) = 0.35` に設定してから activate する。
-  パラメータが存在しない場合もインスタンス作成エラーとする。
+- `instance.create` は設定またはローカル IPC の選択で指定された
+  `PluginHostConfig.PluginPath`（と形式・プラグイン ID）を読み込み、
+  プラグインの実入力・出力チャンネル数を取得する。PWN-102 以降は
+  `PluginHostConfig.Audio.Channels` との一致を要求せず、0 チャネル方向や
+  非対称チャネルを許容する。`Hosted.CanReceiveMIDI()` / `CanSendMIDI()` は
+  インスタンス情報の MIDI ポート数へ写像する。
+- PWN-102 で gain フィクスチャ固有の初期パラメータ設定（Gain ID `1` を
+  `-6 dB` にする処理）を除去した。プラグインのパラメータは `param.set` で
+  明示設定する。既存 PoC の loopback / ゴールデンテストは `pwnetctl
+  -param id:1=0.35` で Gain を明示設定して同じ期待値を検証する。
 - インスタンス生成に成功すると、ローカル IPC の成功結果としてプラグイン名、
   入力・出力チャンネル数、サンプルレート、`framesPerPacket`、状態
-  `created` を返す。`Resume`（activate）直後に `EditorIdle` を呼び、gain
-  フィクスチャが activate 中に要求する restart 要求をインスタンス返却前に
+  `created` を返す。`Resume`（activate）の前後に `EditorIdle` を呼び、
+  activate 中の restart / rescan やメインスレッド要求をインスタンス返却前に
   適用・drain する。これにより周期メインスレッドサービスが音声処理中に
   suspend handshake を開始して出力バッファが未更新のまま返るのを防ぐ。
-  存在しないパス・不正なプラグイン・init / activate 失敗・
-  チャンネル不一致・Gain パラメータ欠落は `plugin_load_failed` エラー応答に
-  変換し、途中まで開いたプラグインを Close してモジュールを解放する。
-  プラグインホストは終了せず制御ループを継続し、後続の `ping` や `shutdown` を
-  処理できる。同じプラグインホストで既にインスタンスがある状態の
-  `instance.create` は `invalid_message` とする。
+  存在しないパス・不正なプラグイン・init / activate 失敗・プラグイン選択の
+  不備は構造化エラー（選択検証は `invalid_message`、読み込み・activate 失敗は
+  `plugin_load_failed`）に変換し、途中まで開いたプラグインを Close して
+  モジュールを解放する。プラグインホストは終了せず制御ループを継続し、
+  後続の `ping` や `shutdown` を処理できる。同じプラグインホストで既に
+  インスタンスがある状態の `instance.create` は `invalid_message` とする。
 - `PluginInstance.ProcessFloat(frames, inputs, outputs)` は float32 planar
   （チャンネル優先）の入出力スライスを受け取り、`frames > 0`、入出力とも
-  設定チャンネル数ちょうど、各チャンネルが必要フレーム数以上であることを
-  検証して `Hosted.ProcessFloat` に渡す。MIDI イベントは PoC では渡さない。
-  処理はオーディオスレッド上で行われ、失敗時はエラーを返す。呼び出し側が
-  事前に確保したバッファを再利用でき、処理経路で追加のバッファ割り当てを
-  行わない。
+  実チャネル数ちょうど、各チャンネルが必要フレーム数以上であることを
+  検証して `Hosted.ProcessFloat` に渡す。PWN-308 で `ProcessFloatWithMIDI` を
+  追加し、ブロック内オフセット付き `[]pluginhost.MIDIEvent` を入力・出力
+  できるようにした。入力イベントの範囲外フレームはクランプし、空データは
+  破棄する。処理はオーディオスレッド上で行われ、失敗時はエラーを返す。
+  呼び出し側が事前に確保したバッファを再利用でき、通常の処理経路で追加の
+  バッファ割り当てを行わない。
 - `instance.destroy`、`shutdown`、stdin EOF のいずれでもアクティブな
   インスタンスを `Hosted.Close` で閉じ、モジュールと関連リソースを解放する。
   `instance.destroy` は破棄後の状態 `stopped` を返し、インスタンスが無い
@@ -753,26 +814,32 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
   `instance.create` 成功結果にも現在ソケットが開いていれば
   `udpEndpoint` を含める。`stream.open` 成功結果は常に現在の
   `udpEndpoint` を含める。
-- `stream.close` はソケットを閉じる。その後もう一度 `stream.open` すると
-  同じ範囲から空きポートを再割り当てし、その結果で新しいエンドポイントを
-  報告する。`instance.destroy` は開いているストリームがあれば先に閉じる
-  （ストリームが無ければソケットは維持する）。`shutdown` と stdin EOF は
-  開いているストリーム・UDP ソケット・インスタンスをすべて解放する。
+- PWN-307 では 1 インスタンスにつき音声 1 本・MIDI 1 本のストリームが同じ
+  UDP エンドポイントを共有できる。最後の開いているストリームを `stream.close`
+  したときにソケットを閉じ、その後もう一度 `stream.open` すると同じ範囲から
+  空きポートを再割り当てし、その結果で新しいエンドポイントを報告する。
+  `instance.destroy` は開いている全ストリームを先に閉じ、ソケットも解放する。
+  `shutdown` と stdin EOF は開いている全ストリーム・UDP ソケット・インスタンスを
+  すべて解放する。
 
 ### ストリーム制御とパケット処理
 
 - `stream.open` はアクティブなプラグインインスタンスを必要とし、無い場合は
-  `unknown_instance` を返す。PoC では同時に 1 ストリームのみ開けるため、
-  既に開いている状態の `stream.open` は `connection_conflict` を返す。
-  `media` は空または `"audio"` のみ受け付ける。`channels` / `sampleRate` /
-  `framesPerPacket` が 0 の場合はプラグインホスト設定値を用い、非 0 の場合は設定値と
-  一致しなければならない。サンプルレート不一致は `sample_rate_mismatch`、
-  その他の構造・設定不一致は `invalid_message` を返す。
+  `unknown_instance` を返す。PWN-307 では 1 インスタンスにつき音声 1 本・MIDI
+  1 本を同時に開ける。同じメディアまたは同じ `streamId` の重複は
+  `connection_conflict` を返す。`media` は空または `"audio"` / `"midi"` を受け付け、
+  MIDI では音声チャネル 0 と正の `sampleRate` / `framesPerPacket` を必須にする。
+  音声の `channels` / `sampleRate` / `framesPerPacket` が 0 の場合はプラグインホスト
+  設定値またはインスタンス値を用い、非 0 の場合はインスタンスと一致しなければ
+  ならない。サンプルレート不一致は `sample_rate_mismatch`、MIDI ポートを持たない
+  プラグインへの MIDI ストリームは `port_not_found`、その他の構造・設定不一致は
+  `invalid_message` を返す。
 - `stream.open` は状態 `created` で受信バッファ・入出力サンプルバッファ・
   送信パケットバッファを事前確保し、`stream.start` で状態 `started` にして
-  受信 goroutine を開始する。開いていない・開始済みのストリームに対する
-  操作は `invalid_message` を返す。`stream.close` は状態 `stopped` を返す前に
-  受信 goroutine の終了を待ち、UDP ソケットとバッファを解放する。
+  処理ポンプと共有 UDP ディスパッチャを開始する。開いていない・開始済みの
+  ストリームに対する操作は `invalid_message` を返す。`stream.close` は状態
+  `stopped` を返す前に受信・処理 goroutine の終了を待ち、対象ストリームのバッファを
+  解放する（共有 UDP ソケットは最後のストリームを閉じたときに解放する）。
 - `PluginHostConfig.Audio` から `network/audio` の `Config` / `Codec` を構築する。
   受信パケットは `DecodeAudioInto` で設定済み `streamId` 向けに検証・デコード
   し、magic / version / media / flags / streamId / frames / payloadLen /
@@ -857,26 +924,34 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
 
 ## エージェントのプラグインホスト起動・監視とローカル IPC 中継（NET-010 で確定）
 
+PWN-101 でプラグイン選択の形式省略解決、カタログ ID が空の VST3 / CLAP への
+`path` + `id` 転送、実ポートに基づくチャネル検証、MIDI ポート公開へ一般化した。
+確定仕様は「任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で
+確定）」と PWN-101 のログを参照する。
+
 エージェントは `network/agent` の `Supervisor` がデーモンからの
 `instance.create` / `instance.destroy` / `stream.open` / `stream.start` /
 `stream.close`（およびセッション終了時の `session.close`）を処理し、設定済みの
-プラグインホスト実行ファイルを子プロセスとして起動・監視する。PoC では 1 エージェントに
-つき 1 インスタンス・1 ストリームのみを扱う。
+プラグインホスト実行ファイルを子プロセスとして起動・監視する。PWN-307 では
+1 エージェントにつき 1 インスタンスを扱い、そのインスタンスで音声 1 本・MIDI 1 本の
+ストリームを同時に中継する。
 
 ### インスタンス生成とプラグイン選択
 
 - `instance.create` の `plugin` は、設定 `PluginPaths` から作ったカタログと照合する。
-  `format` が一致し、指定された `path` / `id`（`id` は省略可）がカタログ項目と一致する
-  ものだけを許可する。現在のカタログ `id` は空なので、PoC では許可済みパスの指定に
-  よって選択する。一致しない選択や、ネットワークから届いた任意のパスは
-  `plugin_not_found` として拒否し、プラグインホストを起動しない。
-- `sampleRate` が非 0 で設定値と異なる場合は `sample_rate_mismatch`、
-  `channels.audioIn` / `channels.audioOut` が非 0 で設定チャンネル数と異なる場合や
-  MIDI チャンネル指定は `invalid_message` とする。`target.nodeId` は設定 `NodeID`
-  または `welcome` で割り当てられたノード ID のみ許可し、それ以外は
-  `node_unavailable`、`target.environment` は PoC で非対応のため
-  `environment_unavailable` とする。既にアクティブなインスタンスがある状態での
-  `instance.create` は `connection_conflict` とする。
+  `format` 省略時はカタログから一意に解決し、一致が 0 件なら `plugin_not_found`、
+  複数件なら `invalid_message` とする。カタログの `id` は空なので ID のみの選択は
+  `plugin_not_found` とし、`path` を併用して選ぶ。VST3 / CLAP では `path` と
+  併用した `id` をそのままプラグインホストへ転送する。ネットワークから届いた
+  未許可のパスは `plugin_not_found` として拒否し、プラグインホストを起動しない。
+- `sampleRate` が非 0 で設定値と異なる場合は `sample_rate_mismatch` とする。
+  `channels` の各フィールドは 0 を制約なしとし、非 0 の値はプラグインホストが返した
+  実ポートと照合する。不一致は `invalid_message` とし、読み込んだプラグインを閉じて
+  インスタンスを残さない。`target.nodeId` は設定 `NodeID` または `welcome` で
+  割り当てられたノード ID のみ許可し、それ以外は `node_unavailable`、
+  `target.environment` は PoC で非対応のため `environment_unavailable` とする。
+  既にアクティブなインスタンスがある状態での `instance.create` は
+  `connection_conflict` とする。
 - エージェントは `pluginhost.StartProcess` で `AgentConfig.PluginHostPath` を子プロセスとして
   起動し、`PluginHostConfig` に選択した許可パスを `PluginPath`、`AgentConfig.UDP` を
   `UDP`、`AgentConfig.Audio` を `Audio` として渡す。プラグインホストの `ready` 後に
@@ -897,13 +972,15 @@ NET-008 でプラグインホストの UDP 音声ストリームと `stream.open
   プラグインホストからの構造化エラー（`invalid_message`、`sample_rate_mismatch`、
   `connection_conflict`、`udp_unreachable` など）はそのまま `proto.Error` として返す。
 - アクティブなインスタンスが無い場合は `unknown_instance`、セッション ID 不一致は
-  `unknown_session` とする。`stream.open` は同時に 1 本のみ開け、既に開いている場合や
-  同じストリーム ID の重複は `connection_conflict`、開いていない・開始済みの
-  ストリームへの `stream.start` / `stream.close` は `invalid_message` とする。
+  `unknown_session` とする。PWN-307 では 1 インスタンスにつき音声 1 本・MIDI 1 本を
+  同時に開け、同じメディアの二重オープンと `streamId` の重複は
+  `connection_conflict` とする。MIDI ポートを持たないプラグインへの MIDI
+  `stream.open` は `port_not_found` とする。開いていない・開始済みのストリームへの
+  `stream.start` / `stream.close` は `invalid_message` とする。
 - 成功応答はプラグインホストの結果を `StreamOpenResult`（`state: created`）、
   `StreamStartResult`（`state: started`）、`StreamCloseResult`（`state: stopped`）に
-  変換して返す。`stream.close` 後はプラグインホストが UDP ソケットを閉じ、エージェントの
-  ストリーム管理からも削除する。
+  変換して返す。`stream.close` 後はエージェントのストリーム管理から対象ストリームを
+  削除し、プラグインホストは最後のストリームが閉じられたときに UDP ソケットを閉じる。
 - `instance.destroy` は `instanceId` と `sessionId` を照合し、該当プラグインホストへ
   `instance.destroy` を中継した後、`shutdown` でプラグインホストを正常終了させ、プロセス終了を
   待って `InstanceDestroyed{state: stopped}` を返す。存在しない・破棄済みの
@@ -1094,15 +1171,17 @@ NET-013 以降で追加する。
 - `instance.create` は所有者コントロールクライアントのアクティブなセッション（`configuring`
   または `running`）に対して処理する。`sampleRate` が 0 ならセッションの値で
   補い、非 0 でセッションと異なる場合は `sample_rate_mismatch` を返す。
-  音声チャンネル数が設定と異なる場合や MIDI チャンネル指定は
-  `invalid_message` とする。
+  PWN-104 で設定チャネル数との比較と MIDI 指定の一括拒否を撤去した。
+  `channels` の非 0 フィールドは返却されたプラグインの実ポート（音声・MIDI）と
+  照合し、不一致は `invalid_message` とする。実ポートはセッション状態へ保存する。
 - 対象エージェントは `target.nodeId`（登録ノード ID または `hello.name`）で
   指定でき、省略時は登録順で最初にプラグインを持つエージェントを選ぶ。
   `target.nodeId` が存在しない・エージェントでない場合は `node_unavailable`、
   `target.environment` は PoC 非対応のため `environment_unavailable` とする。
   プラグイン選択は対象エージェントのカタログと `format` と指定された `path` /
-  `id` で照合し、一致しなければ `plugin_not_found`、エージェントが 1 台も
-  なければ `node_unavailable` を返す。
+  `id` で照合する。PWN-104 で形式省略時の一意解決と曖昧さの `invalid_message`、
+  一致なしの `plugin_not_found` をデーモン側でも行い、確定した形式・パス・ID を
+  エージェントへ転送する。エージェントが 1 台もなければ `node_unavailable` を返す。
 - エージェントへはセッション ID と検証・補完済みの `InstanceCreate` を転送する。
   成功時はエージェントが返したローカルなインスタンス ID を保存し、デーモンで
   一意なインスタンス ID（既定接頭辞 `inst-`、`Options.InstanceIDPrefix`）を
@@ -1177,13 +1256,19 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
 
 - 所有者コントロールクライアントだけがアクティブなセッション（`configuring` / `running`）
   に対して送れる。エージェントや他コントロールクライアントは `permission_denied`、存在しない・
-  停止済み・失敗済みセッションは `unknown_session` とする。PoC は 1 セッション
-  1 接続のため、アクティブな接続（`created` / `started`）がある状態の作成は
-  `connection_conflict` とする。
-- `sampleRate` は 0 のときセッションの値を使い、非 0 でセッション／デーモンの
-  音声設定と異なる場合は `sample_rate_mismatch` を返す。`channels` と
-  `framesPerPacket` は 0 のときデーモンの音声設定を使い、非 0 で一致しない
-  場合は `invalid_message` を返す。
+  停止済み・失敗済みセッションは `unknown_session` とする。PWN-307 では 1 インスタンスに
+  つき音声 1 接続と MIDI 1 接続を同時に開ける。同じインスタンス・同じメディアの
+  アクティブな接続（`created` / `started`）がある状態の作成は `connection_conflict`
+  とする。
+- `sampleRate` は 0 のときセッションの値を使い、非 0 でセッション／対象
+  インスタンスの値と異なる場合は `sample_rate_mismatch` を返す。PWN-104 で
+  `audioIn` / `audioOut` の独立指定（省略時は旧 `channels`、さらに省略時は
+  デーモンの音声設定）と `media` 種別に対応し、接続ごとの `framesPerPacket`
+  （0 のときデーモンの音声設定）を独立して扱う。音声チャネルは対象インスタンスの
+  実ポートと照合し、不一致は `invalid_message`、音声ポートなしは
+  `port_not_found` とする。MIDI は対象インスタンスの MIDI ポートと方向を
+  照合し、ポートなし・方向不足は `port_not_found` とする。PWN-307 で MIDI ストリームも
+  音声と同じ制御手順で中継・開始・停止でき、音声と MIDI を同時に接続できる。
 - `source` / `destination` の `EndpointRef` は次のように解決する。PoC の標準経路は
   コントロールクライアントを `source`、プラグインホスト上のインスタンスを `destination` とする
   コントロールクライアント→プラグインホストである（逆方向はコントロールクライアントが `stream.open` / `stream.start` を
@@ -1207,8 +1292,9 @@ UDP 音声ストリームの ID 割り当て、両端のエンドポイント解
   - `source` と `destination` が同じノード・インスタンス・エンドポイントを
     指す場合は `invalid_message` とする。
 - ストリーム ID を予約した後、受信側（`destination`）のノードへ
-  `stream.open` を送る。ペイロードは割り当てた `streamId`、`media: audio`、
-  `channels`、`sampleRate`、`framesPerPacket`、送信側エンドポイント
+  `stream.open` を送る。ペイロードは割り当てた `streamId`、正規化した `media`
+  （`audio` / `midi`）、音声では `audioIn` / `audioOut`（対称時は互換の
+  `channels` も設定）、`sampleRate`、`framesPerPacket`、送信側エンドポイント
   `sendEndpoint`、受信側エンドポイント `receiveEndpoint` を持つ。
 - `stream.open` が構造化エラーを返した場合はそのエラーをそのまま返し、
   ロールバックの `stream.close` は送らない。タイムアウト・接続断・ノード不在・
@@ -1287,13 +1373,18 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
 ### 接続・ライフサイクル・ハンドラ
 
 - `config.ParseCtl` は既存の接続先・ノード ID・UDP・音声フラグに加え、
-  任意の `-plugin`（選択パス）、`-plugin-id`（選択 ID）、`-target-node-id`
-  （エージェント ID または `hello.name`）、`-duration`（ストリーム維持時間、
-  既定 `0`、負値は検証エラー）、`-output`（疑似出力 JSON の保存先、既定空）を
-  受け付ける。`CtlConfig` の該当フィールドは空または `0` を既定とし、
-  `Validate` は指定された値の形式、負の `Duration`、空でない `OutputPath` の
-  妥当性を検証する。コントロールクライアント実行時は `-plugin` / `-plugin-id` の
-  少なくとも一方を必須とし、形式は CLAP 固定とする。
+  任意の `-plugin`（選択パス）、`-plugin-id`（選択 ID）、`-format`
+  （`vst2` / `vst3` / `clap`、空はローカル検出またはカタログ解決）、
+  `-target-node-id`（エージェント ID または `hello.name`）、`-duration`
+  （ストリーム維持時間、既定 `0`、負値は検証エラー）、`-output`（疑似出力 JSON の
+  保存先、既定空）、`-list-params`（パラメータ一覧の読み取り専用表示）、
+  `-param`（正規化値設定、複数指定可）、`-log-param-changes`
+  （`-duration` 中の `event.param_changed` を stderr へ表示、既定無効）を受け付ける。`CtlConfig` の該当フィールドは
+  空または `0` を既定とし、`Validate` は指定された値の形式、明示的な VST2 指定での
+  `-plugin-id` 禁止、負の `Duration`、空でない `OutputPath` の妥当性を検証する。
+  ローカル検出で VST2 と判定された場合の `-plugin-id` 併用も実行開始前に拒否する。
+  コントロールクライアント実行時は `-plugin` / `-plugin-id` の少なくとも一方を
+  必須とする。
 - `ctl.Start(ctx, cfg, opts)` は設定検証後、`cfg.UDP` の範囲から空き UDP
   ソケットを 1 つバインドしてローカルエンドポイントとし、デーモンへ
   `network/transport` で接続して最初の要求 `hello`（`role: ctl`、
@@ -1353,16 +1444,26 @@ NET-014 ではセッション作成から接続・ストリーム開始・停止
   制御シーケンスを実行する。
   1. `hello` 登録（UDP エンドポイント報告を含む）
   2. `session.create`
-  3. `instance.create`（CLAP、`-plugin` / `-plugin-id`、任意で
-     `-target-node-id`）
-  4. `connection.create`（デーモンが受信側へ `stream.open`、コントロールクライアントへ
+  3. `instance.create`（`-format` / `-plugin` / `-plugin-id`、任意で
+     `-target-node-id`。形式省略時はローカル検出またはエージェントカタログで
+     解決する）
+  4. `-list-params` が指定されている場合は `param.list` を取得し、`ParamInfo`
+     配列を JSON として標準出力へ出す（`instance.create` 直後、`-param` 適用前）
+  5. `-param <parameterId|index:n>=<value>` が指定されている場合は指定順に
+     `param.set` を送る。設定はすべてストリーム開始より前（音声・MIDI 処理開始前）に
+     反映し、失敗時は操作名・セレクタ・構造化エラーを stderr に出して終了コード 1 で
+     クリーンアップする
+  6. `connection.create`（デーモンが受信側へ `stream.open`、コントロールクライアントへ
      `stream.start` を送る）
-  5. `-duration` が正ならストリーム状態を維持し、イベント失敗・接続断・
-     キャンセルを監視する
-  6. `connection.remove`（ストリーム停止）
-  7. `session.close`（インスタンス・プラグインホストの破棄を含む）
-  8. `-output` が指定されている場合は、クリーンアップ後に疑似出力 JSON を
-     保存してから制御接続を閉じる
+  7. `-duration` が正ならストリーム状態を維持し、イベント失敗・接続断・
+     キャンセルを監視する。`-log-param-changes` が有効な場合だけ、受けた
+     `event.param_changed` を
+     `pwnetctl: param_changed id=... [index=...] value=... display=...` として stderr へ出す
+     （既定では成功時の stderr を空に保つ）
+  8. `connection.remove`（ストリーム停止）
+  9. `session.close`（インスタンス・プラグインホストの破棄を含む）
+  10. `-output` が指定されている場合は、クリーンアップ後に疑似出力 JSON を
+      保存してから制御接続を閉じる
 - 通常終了・異常終了のどちらでも、残っている接続とセッションをクリーンアップ
   してから制御接続と UDP ソケットを閉じる。親コンテキストのキャンセル
   （SIGINT / SIGTERM を含む）時はクリーンアップ後に正常終了する。
@@ -1574,7 +1675,9 @@ loopback テストを skip する。
   以外の一時ファイルやソケットが残らないことを確認する。ハーネスの一時ビルド
   ディレクトリはテストプロセス終了時に削除する。
 - PoC の自動テストでは UDP パケットの損失・順序入れ替えを意図的に発生させない。
-  その扱いは未確定のまま PoC 後のデータプレーン実装で決定する。
+  PoC 当時の判断では扱いを未確定としていたが、PWN-001 で破棄・無音補完・
+  固定容量バッファでの並べ替え・統計更新として確定した（「任意プラグイン実行・
+  パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）」参照）。
 
 ## PoC 実行手順と LAN 手動確認（NET-018 で確定）
 
@@ -1585,12 +1688,14 @@ PoC のビルド方法、4 プロセスの起動方法、コントロールク�
 
 ### ビルドと実行手順
 
-- 4 実行ファイル（`cmd/pwnet-daemon` / `cmd/pwnet-agent` / `cmd/pwnet-plugin-host` /
-  `cmd/pwnetctl`）と CLAP `gain` フィクスチャをビルドし、デーモン・エージェントを
+- 実行ファイル（`cmd/pwnet-daemon` / `cmd/pwnet-agent` / `cmd/pwnet-plugin-host` /
+  `cmd/pwnetctl` / `cmd/pwnet-jack`）と、検証に使う CLAP `gain` または任意の
+  VST2 / VST3 / CLAP フィクスチャをビルドし、デーモン・エージェントを
   手動で起動する。プラグインホストはエージェントが `-plugin-host` に指定された実行ファイルを
   `instance.create` 時に子プロセスとして起動する。コントロールクライアント CLI は
-  `hello` から `session.close` までを実行し、`-output` に疑似出力 JSON を
-  保存する。
+  `hello` から `session.close` までを実行し、`pwnetctl` は `-output` に疑似出力 JSON を
+  保存でき、`pwnet-jack` は JACK の音声/MIDI ポートと pwnet ストリームをブリッジする。
+  `cmd/pwnet-jack` は `default.nix` のビルド対象にも含める（PWN-405）。
 - loopback の自動テストは `CGO_LDFLAGS=-L/lib go test ./network/loopback -count=1 -v`
   で実行し、通常の全パッケージテストは `CGO_LDFLAGS=-L/lib go test ./... -count=1`、
   `-short` 時はネイティブフィクスチャと loopback テストを skip する。実 JACK /
@@ -1613,13 +1718,693 @@ PoC のビルド方法、4 プロセスの起動方法、コントロールク�
 
 - Linux ネイティブのみで、Wine / Windows / macOS プラグインホストは対象外。
 - 複数デーモンのフェデレーション、IPC 共有グループは対象外。
-- 1 プラグインインスタンス（CLAP `gain` フィクスチャ）、1 ストリームのみで、
-  複数インスタンス・複数ストリーム・fan-out・循環グラフは対象外。
-  コントロールクライアントのプラグイン形式は CLAP 固定で、プラグインホストは
-  Gain パラメータ ID `1` を `-6 dB` 相当に設定する PoC 契約に依存する。
-- 認証・暗号化・NAT 越え・永続化・自動再起動・MIDI・パラメータ・state・GUI・
-  JACK ブリッジ・ジッタ調整・クロックドリフト補正・再送・パケット損失や順序
-  入れ替えの補正は対象外。信頼できる LAN 上での利用に限定する。
+- 1 プラグインインスタンス（音声 1 ストリーム・MIDI 1 ストリームまで）で、
+  複数インスタンス・汎用の複数ストリーム・fan-out・循環グラフは対象外。
+  PoC 当時の形式固定（CLAP `gain`）と Gain パラメータ ID `1` の暗黙設定は
+  PWN-102 / PWN-403 で形式指定・カタログ解決・明示パラメータ設定へ一般化済み。
+- 認証・暗号化・NAT 越え・永続化・自動再起動・state 保存/復元・GUI・
+  ジッタバッファの動的調整・クロックドリフト補正・再送は対象外。受信側の固定容量
+  バッファによる順序入れ替え・重複/古いパケット破棄・欠落補完と統計は
+  PWN-302 / PWN-308 の範囲で実装済み。信頼できる LAN 上での利用に限定する。
+
+## 任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）
+
+この節は `docs/tasks/done/2026-12-30_001_plugin-with-network.md` の PWN-001 で確定した仕様である。
+PoC 後の任意 VST2 / VST3 / CLAP プラグイン実行、パラメータ操作、非対称音声
+ストリーム、MIDI ストリーム、`cmd/pwnet-jack` の前提を定める。仕様は PWN-002〜
+PWN-405 で段階的に実装・検証済みであり、実装状況の要約は
+`docs/network/features.md`、検証記録は `docs/network/runbook.md` と
+`docs/logs/` を参照する。
+
+### 対象と非スコープ
+
+対象:
+
+- エージェントが許可した 1 つの VST2 / VST3 / CLAP プラグインを、カタログから
+  形式・パス・任意のプラグイン ID で選んでプラグインホストに読み込む。
+- インスタンスの実メタデータ（形式・名前・ベンダー・ID・実音声チャネル数・
+  MIDI ポート数・latency / tail・精度・サンプルレート・フレームサイズ）を返す。
+- 正規化値 `[0, 1]` のパラメータ一覧・取得・設定と、プラグイン起点の変更通知。
+- 1 インスタンスにつき音声 1 ストリームと MIDI 1 ストリームを同時に扱える、
+  非対称チャネル・連続処理の UDP ストリーム。
+- `media = midi` の生 MIDI 1.0 イベント列と、音声と同じ `samplePos` 軸での
+  処理・パケット化。
+- 上記を実プラグインで確認する `cmd/pwnet-jack` と ctl の汎用ストリーム API。
+
+非スコープ（今回実装しない）:
+
+- state 保存・復元（`state.save` / `state.load`）、プリセット管理、リモート GUI・
+  エディタ表示。
+- Wine prefix、Windows / macOS プラグインホスト、OS 別ローダ、クロスプラットフォーム
+  のバンドル対応。
+- 複数デーモンのフェデレーション、複数インスタンス、fan-out、ホスト間接続、
+  IPC 共有グループ、一般的な多ストリーム/多接続グラフ。
+- MIDI 2.0、CLAP の note dialect（`clap_event_note` と MIDI 1.0）変換、形式ごとの
+  新しい MIDI 変換器の追加。形式ごとの変換は既存 `runtime/pluginhost` / `runtime/jack`
+  の範囲を再利用する。
+- サンプルレート変換・適応リサンプラ・厳密なリアルタイム保証・ネットワーク経由の
+  トランスポート同期・JACK ポートの自動接続。
+- wire の float64 化・サンプル形式交渉。wire は float32 planar 固定とする。
+- 既存 PoC の疑似入出力・`ramp-pair-v1` ゴールデン検証の削除。
+
+### 共通規約と追加エラーコード
+
+- JSON フィールドは既存どおり camelCase とし、未知フィールドはエンベロープ・
+  payload・result の各階層で無視する。型不一致・必須欠落・不正値は
+  `invalid_message`、未知のメッセージ種別は `unsupported_message` とする。
+- 追加する固定エラーコード:
+
+| コード | 条件 |
+| --- | --- |
+| `parameter_not_found` | 未知の `parameterId` / `index`、または rescan / restart 後に消えたパラメータ |
+| `parameter_read_only` | 読み取り専用パラメータへの `param.set` |
+| `invalid_parameter_value` | `param.set` の値が NaN / Inf、または `[0, 1]` 外 |
+
+- プラグイン選択でカタログに一致しない場合は `plugin_not_found`、形式・ID・
+  パスの指定不備やカタログ上の曖昧さは `invalid_message`、プラグインの
+  読み込み・activate 失敗は `plugin_load_failed` とする。
+- ストリームのポート不一致は音声チャネル不一致を `invalid_message`、存在しない
+  MIDI ポート・方向を `port_not_found` とする。同一メディアの二重ストリームは
+  `connection_conflict`、サンプルレート不一致は `sample_rate_mismatch` とする。
+
+### プラグイン選択とカタログ
+
+- `proto.CatalogEntry` は `format`（必須、`vst2` / `vst3` / `clap`）、`path`、`id`、
+  `name` を持つ。
+  - `id` はそのカタログ内で安定したプラグイン ID 文字列とする。VST2 は常に空とし、
+    VST3 / CLAP はカタログが取得できた場合だけ設定する。取得できない・不明な
+    場合は空とする。ID のみの選択はカタログに非空の `id` がある場合だけ許可する。
+    `path` と `id` を併用し、カタログの `id` が空の場合は、`id` をカタログ照合に
+    使わずプラグインホストへ転送してプラグイン側で検証する。
+  - `name` は表示用であり、選択のキーにしない。
+  - `path` はエージェントの許可パスに登録された文字列そのものとする。選択要求の
+    `path` はカタログの `path` と完全一致（前後空白も含めて同一）で照合する。
+- `proto.PluginSelection` のフィールド:
+
+| フィールド | 必須 | 内容 |
+| --- | --- | --- |
+| `format` | 任意 | `vst2` / `vst3` / `clap`。空はカタログから一意に解決する |
+| `path` | 任意 | カタログの `path` と完全一致する文字列。`path` と `id` の少なくとも一方が必要 |
+| `id` | 任意 | カタログの `id`。VST2 では指定禁止 |
+
+- 検証:
+  - `format` が非空なら上記 3 値のいずれかとする。
+  - `path` / `id` は指定するなら空でない文字列とし、`path` に NUL を含めない。
+  - `path` と `id` の両方が空なら `invalid_message` とする。
+  - `format = vst2` で `id` が非空なら `invalid_message` とする。VST2 の ID 指定は
+    無視せず拒否する。
+- 解決規則はデーモンがエージェントカタログに対して行い、エージェントも同じ規則で
+  再検証する:
+  1. カタログ項目を、指定された `format` / `path` / `id` のすべて（空の指定は
+     ワイルドカード）と一致するものに絞る。ただし `path` を併用し、カタログ項目の
+     `id` が空の場合は、指定された `id` を照合に使わず要求値を確定値として
+     プラグインホストへ転送する。
+  2. 一致が 0 件なら `plugin_not_found` とする。ID のみの指定でカタログに ID が
+     ない場合も `plugin_not_found` とし、メッセージで `path` 併用を案内する。
+  3. 一致が 2 件以上なら曖昧として `invalid_message` とする。`format` / `path` /
+     `id` の追加を求める。同じ `path` に複数の VST3 / CLAP クラスがある場合は
+     `id` が必須になる。
+  4. 一致が 1 件なら、その項目の `format` / `path` と（あれば）`id` を確定値と
+     して `InstanceCreate` に詰め、エージェントとプラグインホストへ転送する。
+     `format` を省略した要求でも、以降は確定した形式だけを扱う。
+- ローカル IPC の `instance.create` は次のフィールドを持つ:
+
+```json
+{
+  "plugin": {"format": "vst3", "path": "/path/plugin.vst3", "id": "..."},
+  "sampleRate": 48000,
+  "framesPerPacket": 128
+}
+```
+
+  - `plugin` は任意とする。省略、または全フィールドが空の場合は、プラグインホスト
+    起動設定の `-plugin`（と PWN-003 で追加する形式 / ID 設定）を旧クライアント互換の
+    既定値として使う。
+  - `plugin` のいずれかを指定する場合は `format` と `path` を必須にする。
+    `format` は `vst2` / `vst3` / `clap`、`path` は非空、VST2 では `id` を空にする。
+    指定した `format` と `format.Detect(path)` の結果が異なる場合は
+    `invalid_message` で失敗させる。
+  - `sampleRate` / `framesPerPacket` は 0 なら起動設定の既定値を使い、非 0 なら
+    そのインスタンスの値として使う（サンプルレート変換はしない）。`sampleRate` は
+    正の uint32、`framesPerPacket` は正の uint16 に収まること。
+
+### インスタンスメタデータと実ポート
+
+- コントロール `InstanceInfo` は既存フィールドを維持し、次のフィールドを追加する。
+  既存の PoC 応答との互換性のため、`network/proto` のデコードは追加フィールドが
+  省略された旧応答も受理する。
+
+| フィールド | 型 | 新規応答での必須 | 内容 |
+| --- | --- | --- | --- |
+| `instanceId` | string | はい | デーモン割り当て ID |
+| `nodeId` / `environment` / `udpEndpoint` / `state` | 既存 | 任意 | 既存の契約と同じ |
+| `ports` | object | はい | `{audioIn, audioOut, midiIn, midiOut}`。音声は実チャネル数、MIDI はポート数。v1 の MIDI は `Hosted.CanReceiveMIDI()` / `CanSendMIDI()` をそれぞれ `midiIn` / `midiOut` の 0/1 に写像する |
+| `format` | string | はい | 確定した `vst2` / `vst3` / `clap` |
+| `name` | string | はい | プラグイン表示名 |
+| `vendor` | string | いいえ | ベンダー名（空文字可） |
+| `pluginId` | string | いいえ | 確定・選択したプラグイン ID。VST2 と不明時は省略または空 |
+| `latencySamples` | integer / null | いいえ | 既知なら 0 以上。省略または null は不明。負値は不正 |
+| `tailSamples` | integer / null | いいえ | 既知なら 0 以上。`-1` は無限（`Hosted.Tail()` の `pluginhost.InfiniteTail`）。省略または null は不明。`-1` 未満は不正 |
+| `sampleFormats` | string array | いいえ | `float32` を含み、`Hosted.SupportsDouble()` が真なら `float64` も含む。重複・未知値は不正。省略は不明（旧応答互換） |
+| `sampleRate` | integer | はい | インスタンスの実サンプルレート（セッションと一致） |
+| `framesPerPacket` | integer | はい | そのインスタンスの処理・既定フレームサイズ。正の uint16 |
+
+- 新しいプラグインホスト・エージェント・デーモン間では、上記の必須メタデータを
+  必ず返す。デーモン / エージェントは新経路の応答で `format` / `name` /
+  `ports` / `sampleRate` / `framesPerPacket` の欠落・不正値を `invalid_message`
+  として扱い、インスタンスを残さない。`latencySamples` / `tailSamples` /
+  `pluginId` / `vendor` / `sampleFormats` は不明を省略で表せる。
+- ローカル IPC `pluginhost.InstanceInfo` は既存の `name` / `inputs` / `outputs` /
+  `sampleRate` / `framesPerPacket` / `state` / `udpEndpoint` を維持し、次の同名
+  フィールドを追加する: `format`、`pluginId`、`vendor`、`midiIn`、`midiOut`、
+  `latencySamples`、`tailSamples`、`sampleFormats`。`inputs` / `outputs` は実音声
+  入力/出力チャネル数、`midiIn` / `midiOut` は 0/1（v1）とする。追加フィールドの
+  検証はコントロール側と同じで、`format` が非空なら有効値、`inputs` / `outputs` /
+  `midiIn` / `midiOut` は 0 以上、`latencySamples` は 0 以上、`tailSamples` は
+  `-1` 以上、`sampleFormats` は既知値のみとする。
+- 制御 `InstanceCreate.channels` の各フィールドは 0 を「制約なし」とし、非 0 の
+  フィールドだけ実プラグインのポート数と照合する。不一致は `invalid_message` と
+  し、読み込んだプラグインを閉じてインスタンスを残さない。この検証はエージェントの
+  設定チャネル数ではなく、プラグインの実ポートに対して行う。
+- 制御 `InstanceCreate.framesPerPacket`（正の uint16、省略または 0 はエージェント
+  設定の既定値）を追加し、プラグインホストへ希望フレームサイズとして渡す。
+  `InstanceInfo.framesPerPacket` は実際に activate した値、`InstanceInfo.sampleRate`
+  は実際のサンプルレートを返す。
+
+### パラメータ API と値
+
+- パラメータ値は `Hosted` と同じく正規化値 `[0, 1]` を基本とする。wire では JSON
+  number（float64）で表し、有限かつ `[0, 1]` でなければならない。NaN / Inf /
+  範囲外は `invalid_parameter_value` とする。
+- `parameterId` はインスタンス内で安定した文字列とし、次の規則でエンコードする:
+  - VST2: `index:<n>`（`n` は 0 始まりの Hosted index の 10 進表記、先頭ゼロなし）
+  - VST3 / CLAP: `id:<n>`（`Hosted.ParamInfo(index).ID` の uint32 を 10 進表記、
+    先頭ゼロなし）
+  - 対応表はインスタンス作成・activate 後、および rescan / restart 後の最新の
+    パラメータテーブルから作る。`param.list` / `param.get` / `param.set` の要求時に
+    プラグインホストのメインスレッドでテーブルを最新化し、現在のテーブルに無い古い
+    `parameterId` は `parameter_not_found` とする。一覧は `index` 昇順で返す。
+- `parameterId` は構文上 `index:<10進>` または `id:<10進>` のいずれかとする。
+  構文不正は `invalid_message`、構文は正しいが現在のインスタンスのパラメータに
+  一致しない（形式に合わない名前空間を含む）場合は `parameter_not_found` とする。
+- 要求が `index` と `parameterId` の両方を持つ場合は、両方を現在のテーブルへ解決して
+  同じパラメータを指さなければならない。どちらか一方だけ不明・範囲外なら
+  `parameter_not_found`、両方が別のパラメータを指すなら `invalid_message` とする。
+  `index` は 0 始まりの整数で、負値は `invalid_message` とする。
+- `ReadOnly` が真のパラメータへの `param.set` は `parameter_read_only` とする。
+  `Automatable` が偽でも手動の `param.set` は拒否しない（一覧の `automatable` で
+  区別する）。
+- `param.set` は同じ値への設定も成功とし、設定後の `value` と `display` を返す。
+  設定不要を示す特別な応答は設けない。
+
+#### パラメータ情報と応答型
+
+`ParamInfo` はパラメータ一覧の要素で、次のフィールドを持つ:
+
+| フィールド | 型 | 内容 |
+| --- | --- | --- |
+| `index` | integer | 0 始まりの Hosted index。0 以上 |
+| `parameterId` | string | 上記規則の安定 ID。空でないこと |
+| `name` | string | パラメータ名（空可） |
+| `shortName` | string | 短縮名（空可） |
+| `module` | string | モジュール / グループ名（空可） |
+| `unit` | string | 表示単位（空可） |
+| `value` | number | 現在の正規化値。有限かつ `[0, 1]` |
+| `display` | string | 現在値の表示文字列（空可） |
+| `defaultValue` | number | 既定の正規化値。有限かつ `[0, 1]` |
+| `stepCount` | integer | 離散ステップ数。0 は連続。負値は不正 |
+| `automatable` | boolean | 自動化可否（`Hosted.CanAutomate`） |
+| `readOnly` | boolean | 読み取り専用か（`Hosted.ParamInfo(index).ReadOnly`） |
+
+`ParamValue` は取得・設定結果の型で、次のフィールドを持つ:
+
+| フィールド | 型 | 内容 |
+| --- | --- | --- |
+| `instanceId` | string | 対象インスタンスのデーモン割り当て ID（ローカル IPC では省略） |
+| `index` | integer | 0 始まりの index |
+| `parameterId` | string | 安定 `parameterId` |
+| `value` | number | 正規化値。有限かつ `[0, 1]` |
+| `display` | string | 変更後の値の表示文字列（空可） |
+
+#### 制御プレーンのパラメータメッセージ
+
+新規メッセージ種別は `param.list`、`param.get`、`param.set` の 3 つとし、
+それぞれ要求と同じ種別の成功応答を返す。すべて `sessionId` を必須とし、
+`instanceId` はセッション内のインスタンス ID とする。
+
+| 種別 | payload | 成功 result |
+| --- | --- | --- |
+| `param.list` | `{"instanceId": "inst-1"}` | `{"instanceId": "inst-1", "parameters": [ParamInfo, ...]}`。パラメータが無い場合は空配列。`parameters` は `index` 昇順 |
+| `param.get` | `{"instanceId": "inst-1", "index": 0, "parameterId": "id:1"}`（`index` / `parameterId` の少なくとも一方） | `ParamValue` |
+| `param.set` | `{"instanceId": "inst-1", "index": 0, "parameterId": "id:1", "value": 0.35}`（`index` / `parameterId` の少なくとも一方、`value` 必須） | 設定後の `ParamValue` |
+
+- `instanceId` が空・欠落なら `invalid_message`、存在しない・停止済み・別セッションの
+  インスタンスは `unknown_instance`、他コントロールクライアントから操作は
+  `permission_denied` とする。
+- `ParamInfo` / `ParamValue` の数値・文字列・真偽値の型が不正、`index` が負、
+  `parameterId` が空、`value` が欠落している場合は `invalid_message` とする。
+
+#### ローカル IPC のパラメータメッセージ
+
+ローカル IPC には次のメッセージ種別を追加する。ローカル IPC は単一インスタンスを
+扱うため、`instanceId` は要求・結果に含めず、インスタンスが無い場合は
+`unknown_instance` を返す。
+
+| 種別 | payload / event | result |
+| --- | --- | --- |
+| `param.list` | `{}` | `{"parameters": [ParamInfo, ...]}`（`index` 昇順、空配列可） |
+| `param.get` | `{"index": 0, "parameterId": "id:1"}`（少なくとも一方） | `{"index": 0, "parameterId": "id:1", "value": 0.35, "display": "-6.0 dB"}` |
+| `param.set` | `{"index": 0, "parameterId": "id:1", "value": 0.35}`（少なくとも一方、`value` 必須） | 設定後の `ParamValue` から `instanceId` を除いた形 |
+| `event.param_changed` | `{"parameterId": "id:1", "value": 0.35, "index": 0, "display": "-6.0 dB"}`（`index` / `display` 任意） | イベント（`ok` / `replyTo` なし） |
+
+- プラグインホストからエージェントへの `event.param_changed` は要求・応答と同じ
+  エンベロープを使うが、`id` を `evt-<連番>`（`pwnetpluginhost.Options.EventIDPrefix`
+  で変更可能、既定 `evt-`）とし、エージェント側の要求 ID 接頭辞 `req-` および
+  任意の `ProcessOptions.RequestIDPrefix` と衝突させない。イベントは
+  `Process` の読み取りループで要求応答の pending マップとは別に配送する。
+  `Process` にはイベント受信コールバックまたはチャネルを追加し、未設定時は
+  破棄する。イベントの配送で要求応答をブロックしない。
+- ローカル IPC の `event.param_changed` は `parameterId` と `value` を必須とし、
+  `value` は有限かつ `[0, 1]`、`parameterId` は非空かつ構文上有効とする。
+  `index` は指定時のみ 0 以上、`display` は省略可能な文字列とする。不正イベントは
+  プロトコルエラーとして扱い、要求処理を継続する。
+
+#### プラグイン起点の変更通知とイベントの流れ
+
+- `event.param_changed` はプラグインの処理中に `Hosted.TakeOutputParameterChanges()` が
+  返した変更だけを起点とする。ホストからの `param.set` は応答を返すだけで
+  `event.param_changed` を発生させない。
+- プラグインホストは `ParamChange` の安定 ID / index を現在のパラメータテーブルで
+  正規化 `parameterId` に変換する。未知 ID・index・`Index == -1` の変更は破棄して
+  統計を更新し、クラッシュしない。
+- ループ・重複抑止のため、プラグインホストはパラメータごとに最後に既知の正規化値
+  （float32 のビット一致）を保持する。`param.set` とプラグイン変更通知で更新し、
+  `TakeOutputParameterChanges()` の値が最後に既知の値と等しい場合は通知を抑止する。
+  値が異なる場合だけ通知し、最後に既知の値を更新する。これにより `param.set` 直後の
+  同一値通知を抑止しつつ、実際の変化は通知できる。
+- オーディオ / MIDI 処理スレッドからローカル IPC へ直接書き込まない。変更は
+  事前確保した固定容量キュー（既定 64 件）へ非ブロッキングに積み、専用の非オーディオ
+  goroutine がローカル IPC の `event.param_changed` として送る。同じ `parameterId` が
+  キュー内にあれば値を最新に置き換えて 1 件にまとめる。異なる ID で満杯の場合は
+  最も古いキュー要素を落とし、落とした件数を統計に数える。送信失敗・切断・
+  インスタンス破棄時は残りを破棄し、ログと統計に残して音声処理を継続する。
+- イベントの流れは `プラグインホスト -> エージェント -> デーモン -> セッション所有者`
+  とする。エージェントはローカルイベントにエージェント側 `instanceId` を付け、
+  デーモンは `nodeInstanceID` をデーモン割り当て `instanceId` に置換して、
+  そのインスタンスが属するセッションの所有者だけへ `event.param_changed` を送る。
+  一致しないインスタンス・停止済みセッション・所有者以外への配送は行わない。
+- `event.param_changed` の型は既存の `instanceId` / `parameterId` / `value` を
+  必須とし、追加フィールドとして任意の `index`（0 以上の整数）と `display`
+  （文字列）を持つ。`value` は有限かつ `[0, 1]` とする。
+
+### ストリーム共通の設定とライフサイクル
+
+対象は音声と MIDI の 2 メディアで、1 インスタンスにつき音声 1 ストリーム・
+MIDI 1 ストリームを同時に開ける。同じインスタンスで同じメディアのストリームを
+重複して開く要求は `connection_conflict` とする。
+
+- `ConnectionCreate` に次のフィールドを追加する:
+
+| フィールド | 型 | 内容 |
+| --- | --- | --- |
+| `media` | string | `audio` / `midi`。省略または空は `audio`（旧クライアント互換） |
+| `audioIn` | integer（省略可能） | ソースからプラグインへ渡す音声入力チャネル数。フィールド省略と明示的な `0` を区別するため、Go では `*uint16` などの省略可能な表現を使う |
+| `audioOut` | integer（省略可能） | プラグインからソースへ返す音声出力チャネル数。省略と `0` を区別する |
+
+- `StreamOpen` に次のフィールドを追加する（ローカル IPC も同じ。ただし
+  `sendEndpoint` / `receiveEndpoint` は制御プレーンに既存のフィールドで、
+  ローカル IPC には PWN-003 で任意フィールドとして追加し、エージェントが
+  制御プレーンから転送する）:
+
+| フィールド | 型 | 内容 |
+| --- | --- | --- |
+| `media` | string | `audio` / `midi`。省略または空は `audio` |
+| `audioIn` / `audioOut` | integer（省略可能） | `ConnectionCreate` と同じ方向・意味。省略と `0` を区別する |
+| `channels` | integer | 旧対称指定。`audioIn` / `audioOut` が両方省略された場合の音声入力・出力の共通値 |
+| `sampleRate` | integer | サンプルレート。制御プレーンでは正の必須値、ローカル IPC の音声では省略・0 で有効なインスタンスのサンプルレート（`InstanceCreate` で上書きされていればその値、なければプラグインホスト設定の既定値）を使う。セッションおよびインスタンスの値と一致必須 |
+| `framesPerPacket` | integer | フレーム数。制御プレーンでは正の必須値、ローカル IPC の音声では省略・0 で有効なインスタンスのフレームサイズ（`InstanceCreate` で上書きされていればその値、なければプラグインホスト設定の既定値）を使う。ストリームごとに指定し、プラグイン処理ブロックや JACK バッファサイズと独立させる |
+| `sendEndpoint` / `receiveEndpoint` | endpoint（省略可能） | 送受信エンドポイント。制御プレーンでは既存フィールド、ローカル IPC では PWN-003 で追加する任意フィールド。指定時は送信元エンドポイントを検証し、未指定の旧クライアントでは送信元フィルタを行わない |
+
+- `StreamOpen.media` の省略は制御・ローカルとも `audio` とする。音声ストリームの
+  チャネル決定規則は次のとおり:
+  1. `audioIn` / `audioOut` のいずれかが指定された場合は両方を指定しなければ
+     ならず、片方だけなら `invalid_message` とする。
+  2. 両方指定された場合は `channels` を省略するか、指定するなら両方の値と一致
+     させなければならない（不一致は `invalid_message`）。
+  3. 両方省略の場合は `channels` を必須とし、正の値でなければ `invalid_message`。
+     制御プレーンの `connection.create` でチャネル指定を省略した場合は、対象
+     インスタンスの実音声ポート（`Ports.AudioIn` / `Ports.AudioOut`）から解決し、
+     インスタンスが特定できない場合だけデーモン設定の既定値を使う。ローカル IPC の
+     音声 `stream.open` で `channels` も省略された場合はプラグインホスト設定の
+     既定値を使い、インスタンスの実ポートと照合する。
+  4. 音声で `audioIn == 0 && audioOut == 0` は `invalid_message` とする。片方向だけ
+     0 チャネルは許可する（0 in / N out、N in / 0 out）。すなわち音声ストリームは
+     少なくとも片方向に 1 チャネル以上必要で、両方向 0 チャネルは許可しない。
+     ただしインスタンス自体に音声ポートが無い場合は、より具体的な `port_not_found`
+     を返す。
+- MIDI ストリームでは `audioIn` / `audioOut` / `channels` を省略するか 0 にし、
+  非 0 が指定されたら `invalid_message` とする。`sampleRate` と `framesPerPacket` は
+  制御プレーン・ローカル IPC とも明示的な正の値を必須とし、省略・0 は
+  `invalid_message` とする。
+- 音声ストリームでは、制御プレーンの `connection.create` で `sampleRate` /
+  `framesPerPacket` が省略・0 ならセッション / デーモン設定の既定値を使い、
+  ローカル IPC の `stream.open` で省略・0 なら有効なインスタンスの値
+  （`InstanceCreate` で個別に上書きした `sampleRate` / `framesPerPacket`、
+  上書きしていなければプラグインホスト設定の既定値）を使う。制御プレーンの
+  `stream.open` では `sampleRate` / `framesPerPacket` の正の値を必須とする。
+- `sampleRate` はセッションおよび対象プラグインインスタンスのサンプルレートと
+  一致必須とする。不一致は `sample_rate_mismatch` で拒否し、サンプルレート変換は
+  行わない。
+- `framesPerPacket` は音声では各方向のチャネル数に対して
+  `32 + framesPerPacket * channels * 4 <= MaxPacketSize` を満たさなければならない。
+  満たさない設定は MTU 超過として設定時点で `invalid_message` に拒否する。
+  ストリームの `framesPerPacket` はインスタンス既定値と独立して指定でき、
+  プラグインホストはストリーム設定値のコーデックを用いる（PWN-301）。
+  MIDI ではパケットごとのイベント列が `MaxPayloadSize` に収まることを検証し、
+  `framesPerPacket` は正の uint16 とする。
+- プラグインインスタンスを宛先とするストリームでは、チャネル数・ポートを実ポートと
+  照合する。音声は `audioIn == Ports.AudioIn` かつ `audioOut == Ports.AudioOut`、
+  MIDI は対象インスタンスに `MidiIn > 0` または `MidiOut > 0` が必要で、
+  `EndpointRef.Port` に `midi_in` / `midi_out` を明示した場合はその方向のポートが
+  なければ `port_not_found` とする（省略時はどちらか一方があればよい）。
+  音声ポートがないインスタンスへ音声ストリーム、MIDI ポートがないインスタンスへ
+  MIDI ストリームを開く要求も `port_not_found` とする。
+- `StreamStartResult` に任意の `startSamplePos`（uint64）を追加する。新しい
+  実装は開始時点のインスタンス共通サンプル位置を返し、省略時は 0 とみなす。
+  送信側はこのストリームの最初のパケットの `samplePos` に `startSamplePos` を使う。
+  これにより音声と MIDI を異なる順序で開始しても同じサンプル位置軸に揃う。
+  PWN-310 でデーモンは受信側（プラグインホスト）の `stream.start` が返した
+  `startSamplePos` を送信側への `stream.start` 要求（`proto.StreamStart` の任意
+  `startSamplePos`）へ渡し、`ConnectionInfo.startSamplePos` としても返す。
+  ctl の送信側は指定された開始位置でエンジンを開始する。既にポンプが動作して
+  いるインスタンスへ途中から参加するストリーム（`startSamplePos > 0`）では、
+  プラグインホストの処理ポンプが新しいストリームの `framesPerPacket` 間隔と
+  reorder delay の分だけ次の処理ティックを遅らせ、送信側の最初の入力ブロックが
+  ポンプに追い越される前に到着する猶予を作る（PWN-310）。
+- ストリームの状態遷移:
+
+| 状態 | 意味 | 遷移条件 | 次状態 |
+| --- | --- | --- | --- |
+| `created` | `stream.open` 成功。ソケット・バッファを確保済み | `stream.start` 成功 | `started` |
+| `started` | 受信ループと処理ポンプが動作中 | `stream.close` 成功 | `stopped` |
+| `created` / `started` | 準備中または通信中 | ストリーム開始処理の失敗、回復不能なプラグイン処理エラー、またはエージェントによる失敗処理 | `failed` |
+| `failed` | 失敗状態。リソースを解放済みまたは解放中 | クリーンアップ完了 | `stopped` |
+| `stopped` | 終了済み。ソケット・バッファ・goroutine を解放済み | 同メディアで新しい接続を作る場合は新しいストリーム ID | — |
+
+- `stream.start` のポンプ・受信ループ起動が失敗した場合はストリームを `failed`
+  にし、エージェント経由で所有者へ `event.stream_state`（`failed`）を通知する。
+  不明な `streamId` や未オープンなど引数検証エラーは状態を変更しない。
+- `stream.close` は受信ループと処理ポンプを停止して終了を待ち、UDP ソケットと
+  バッファを解放する。停止後は遅延パケットを無視する。ストリーム停止・閉塞・
+  インスタンス破棄時に goroutine を残さない。
+
+### 音声ストリーム
+
+- wire 形式は既存の float32 planar 固定を維持する。プラグインが double のみ対応
+  する場合もプラグインホスト内で float32 に変換し、wire には float32 を載せる。
+- 1 本の接続で、ソースからプラグインへの入力チャネル数（`audioIn`）とプラグイン
+  からソースへの出力チャネル数（`audioOut`）を独立させる。片方向が 0 チャネルの
+  プラグイン（ジェネレータ / 無出力エフェクトなど）を許可する。`network/audio`
+  のコーデックは `SendChannels` / `ReceiveChannels` で送受信方向のチャネル数を
+  独立に設定でき、`frames` / `samplePos` / `payloadLen` 検証と MTU 上限検証を
+  方向ごとのチャネル数で行う（PWN-301）。既存の `Channels` 対称設定も互換の
+  ため維持する。
+- 音声パケットは既存の 32 バイトヘッダと `media = 1` を使う。ある方向のパケットは
+  その方向のチャネル数（入力パケットなら `audioIn`、出力パケットなら `audioOut`）で
+  `payloadLen == frames * channels * 4` を満たさなければならない。チャネル数が 0 の
+  方向はパケットを送受信しない。
+- 各ストリームは `stream.start` で決まる `startSamplePos` を起点に単調なサンプル
+  位置軸を持つ。インスタンス全体では 1 つの共通フレームクロックを最初のストリーム
+  開始時に 0 から進め、`stream.start` の結果で開始時点の位置を通知する。
+  `samplePos` は `startSamplePos + k * framesPerPacket`（k は 0 以上の整数）で
+  なければならず、範囲外・不正値は破棄する。`sequence` はストリーム開始時に 0 から
+  始まり、送信パケットごとに uint32 でラップしながら 1 ずつ増える。
+- プラグインホストはストリーム開始後、単調時計に基づいて `framesPerPacket` 単位に
+  処理する連続ポンプを持つ。入力が不足したら無音（ゼロ）を補って処理し、`samplePos`
+  は処理ブロックごとに連続して進める。出力チャネルがある場合は受信の有無にかかわらず
+  毎ブロック連続して出力パケットを送り、`sequence` / `samplePos` を進める。
+  出力チャネルが 0 の場合は処理だけを行いパケットを送らない。入力チャネルが 0 の
+  場合は受信を待たず無音入力を処理する。
+- 受信側の入力順序バッファは固定容量（Real-time 経路では事前確保）を持ち、
+  次の規則で処理する:
+  - 別の `streamId`・別メディア・別送信元エンドポイント（設定時）・不正な
+    `frames` / `payloadLen` / `flags` / MTU 超過のパケットは破棄して統計を更新する。
+  - 処理済み位置以前の古いパケットは破棄する。
+  - 同じ `samplePos` / `sequence` の重複パケットは破棄する。
+  - 処理位置より未来のパケットは並べ替えて保持する。上限を超えた場合は最も古い
+    バッファ要素を落として統計を更新する。上限外の未来パケットは破棄して統計を
+    更新する。
+  - 処理時刻に該当ブロックが無い場合は無音で補完し、欠落数を統計に記録する。
+    `flags` の discontinuity / silence は統計・ログへ反映する。
+- 受信統計として、受信数、破棄数（不正・古い・重複・キュー溢れ）、欠落数、
+  順序入れ替え数、出力パケット数、送信エラー数を保持し、ログまたは将来の
+  統計 API から取得できるようにする。
+- 送信側（ctl の実ストリーム API を含む）は入力リングが不足しても送信を止めず、
+  無音データに `FlagSilence` を付けたパケットを、通常どおり `sequence` と
+  `samplePos` を進めて連続送信し、受信側の時刻基準を維持する。復号・検証・
+  順序処理は ctl 側でも同じ規則を適用する。
+- プラグイン処理エラーはストリームを `failed` にしてポンプを停止し、エージェント
+  経由で所有者へ `event.stream_state`（`failed`）を通知する。個々の UDP 送信エラーは
+  送信エラー統計を増やしてログに残し、ポンプを即停止せず継続する。
+  プラグインホストは停止前にローカル IPC の `event.stream_state`
+  （`streamId` / `state` / 任意の `error`）を送出し、エージェントが制御プレーンの
+  同じ型のイベントへ変換して転送する（PWN-303）。
+- 音声処理経路ではバッファ・スライスを事前確保して再利用し、通常の処理で不要な
+  割り当てを行わない。
+- loopback 結合テストは `network/loopback` の実プロセスハーネスで
+  VST2 / VST3 / CLAP の任意フィクスチャを選択して実行し、非対称・片方向 0
+  チャネル・異なる `framesPerPacket`、連続処理、パラメータ設定による出力変化、
+  汎用ストリーム経路の gain ゴールデン一致、不正・別送信元・重複・順序入れ替え・
+  欠落パケット、ストリーム途中停止、プラグインホストクラッシュ、クライアント切断、
+  制御タイムアウトと後始末を確認する（PWN-305）。
+  PWN-310 では VST2 / VST3 / CLAP の MIDI パススルー（ノートオン/オフ・CC・
+  SysEx、VST3 の `IMidiMapping` CC 変換を含む）、MIDI 専用プラグイン、MIDI
+  ポートを持たない音声専用プラグイン、音声 + MIDI の同時ストリームと共通
+  `samplePos` 軸、不正 MIDI ペイロード（切り詰め・`frameOffset` 範囲外・
+  `length` 不一致・未知ストリーム・MTU 超過）、順序入れ替え・重複・欠落、
+  途中停止・プラグインホストクラッシュ・クライアント切断後のクリーンアップを
+  loopback で確認する。
+
+### MIDI ストリーム
+
+- メディア種別は制御プレーン・ローカル IPC とも `media = "midi"`、UDP ヘッダでは
+  `media = 2` とする。MIDI ストリームも音声と同じ 32 バイトヘッダを共有し、
+  `streamId` / `sequence` / `frames` / `payloadLen` / `samplePos` / `flags` を
+  検証する。
+- MIDI ペイロードは `u16 frameOffset`、`u16 length`、`u8 data[length]` の
+  イベントを `payloadLen` バイトぶん繰り返す形式（すべてリトルエンディアン）とする。
+
+```
+repeat:
+  u16 frameOffset   // samplePos からのオフセット
+  u16 length        // data のバイト数（1 以上）
+  u8  data[length]  // MIDI 1.0 の生メッセージ
+```
+
+- 検証:
+  - `payloadLen > 0` かつ少なくとも 1 イベントを含み、`payloadLen` が実際の
+    ペイロード長と完全一致すること（切り詰め・余分な末尾バイトは不可）。
+  - 各イベントはヘッダ 4 バイトと `length` バイトのデータが `payloadLen` 内に
+    収まり、`length > 0`、`frameOffset < frames` を満たすこと。途中で切れた
+    イベントヘッダ・データは不正とする。
+  - `32 + payloadLen <= MaxPacketSize` かつ `payloadLen <= MaxPayloadSize`
+    （既定は 1200 / 1168 バイト）を満たすこと。イベント 1 件の最大データ長は
+    `MaxPayloadSize - 4`（既定 1164 バイト）である。
+  - `data` は MIDI 1.0 の生メッセージ列とし、先頭バイトはステータスバイト
+    （`0x80`〜`0xFF`）、データバイトは `0x00`〜`0x7F` とする。SysEx は `0xF0` で
+    始まり `0xF7` で終わる 2 バイト以上とする。それ以外の通常メッセージは
+    ステータスバイトごとの標準長（`0x80`〜`0xBF` / `0xE0` / `0xF2` は 3 バイト、
+    `0xC0` / `0xD0` / `0xF1` / `0xF3` は 2 バイト、`0xF6` / `0xF8`〜`0xFF` は
+    1 バイト）に一致させ、未定義の `0xF4` / `0xF5` と単独の `0xF7` は拒否する。
+    MIDI 2.0 や SysEx を含むメッセージの意味論は扱わない。
+  - 1 パケットの上限を超える SysEx・イベントは分割（フラグメント化）せず、
+    エンコード時はエラー、送信側では送信不可として統計に記録する。
+  - 不正な `media` / `streamId` / 送信元 / `frames` / `payloadLen` / `frameOffset` /
+    未知ストリーム / MTU 超過は破棄し、パニックや過大割り当てを起こさない。
+- PWN-306 の `network/audio` 実装は `MIDIPacket` / `MIDIEvent` と
+  `EncodeMIDI` / `AppendMIDI` / `DecodeMIDI` / `DecodeMIDIInto` を提供する。
+  エンコードはイベントを入力順のままワイヤ形式へ書き出し、空パケット・
+  イベントなし・上限超過イベントを `ErrInvalidPacket` で拒否する。
+  `DecodeMIDIInto` は全ヘッダ・ペイロード・MIDI メッセージを検証してから
+  呼び出し側のイベントスライスと Data バッファを再利用してコピーし、エラー時は
+  出力先を変更しない。
+- イベントは音声と同じ `samplePos` 軸を持ち、絶対サンプル位置は
+  `samplePos + frameOffset` とする。MIDI パケットの `sequence` は送信した MIDI
+  パケットごとに 1 ずつ進み、`samplePos` はそのパケットが覆うブロックの先頭を
+  表す。イベントを含まないブロックでは空パケットを送らず、パケットを送らない
+  （MIDI 出力イベントがないブロックでも無駄な空パケットを送らない）。
+- プラグインホストは音声・MIDI で 1 つの処理ポンプとサンプル位置軸を共有する。
+  音声ストリームが動作中ならそのブロック境界で処理し、MIDI のみの場合は MIDI
+  ストリームの `framesPerPacket` で単調時計を進める。両方の `framesPerPacket` が
+  異なる場合も、MIDI イベントを絶対サンプル位置で対応する処理ブロックへ割り付け、
+  出力は各ストリームのパケット境界へまとめる。音声入力/出力が 0 チャネルの
+  MIDI 専用プラグインでも、MIDI ストリーム開始時点からフレームクロックを進め、
+  `ProcessFloat` を空の音声チャネルと MIDI イベントで呼び出す。音声ストリームだけが
+  動作中で MIDI イベントがない場合は events を空にして処理する。
+- 入力 MIDI イベントはストリームごとのバッファに `streamId` / `sequence` /
+  `samplePos` / `frames` / `frameOffset` で検証して入れ、順序入れ替えを吸収して
+  絶対サンプル位置順に処理ブロックへ渡す。重複・古いパケット・範囲外イベントは
+  破棄して統計を更新する。欠落した MIDI パケットには合成イベントを入れず、
+  欠落統計だけを更新する。
+- 処理ブロックの MIDI 入力は `[]pluginhost.MIDIEvent` に変換し、`Frame` はブロック
+  先頭からのオフセット（`0 <= Frame < frames`）にする。範囲外・順序外を安全に
+  扱い、クラッシュしない。`ProcessFloat` / `ProcessDouble` の戻り値の出力 MIDI
+  イベントは、対応する出力ブロックの `samplePos` と `frameOffset`（`Frame`）を
+  持つ MIDI パケットへ変換し、出力イベントがある場合だけ送信する。
+- 形式ごとの MIDI 変換は既存の `runtime/pluginhost` / `runtime/jack` の範囲を
+  再利用する（VST2 は MIDI / SysEx、VST3 は MIDI 1.0 と `IMidiMapping` 済み CC、
+  CLAP は raw MIDI / SysEx）。MIDI 2.0 と CLAP の note dialect 変換は行わない。
+  変換できないイベントは破棄して統計・ログに記録し、致命的エラーにしない。
+- 音声ストリームと MIDI ストリームは独立したストリームとして同時使用できる。
+  音声なし・MIDI なしのプラグインでは該当するストリームを開かない。MIDI ポートを
+  持たないプラグインへの MIDI 接続は `port_not_found` で拒否する。
+- PWN-308 の `runtime/pwnet-plugin-host` 実装では、インスタンス単位の共有処理
+  ポンプが音声ストリーム優先のブロック境界（MIDI のみなら MIDI ストリームの
+  `framesPerPacket`）で `ProcessFloatWithMIDI` を呼び、MIDI 入力は固定容量の
+  パケット再配置バッファに `streamId` / 送信元 / `sequence` / `samplePos` /
+  `frames` を検証して入れ、絶対サンプル位置順のイベントへ変換する。重複・古い
+  パケット/イベント・欠落シーケンス・キュー溢れは統計へ記録し、欠落には合成
+  イベントを入れない。出力イベントは MIDI ストリームのパケット境界へまとめ、
+  イベントがあるブロックだけを送信し、`sequence` は送信パケットごとに進める。
+  出力は事前確保した固定容量キューと専用送信 goroutine を通し、溢れ時は最古の
+  パケットを落とし、送信エラー時は統計を更新してポンプを継続する。停止・破棄時は
+  未送信イベント/パケットを破棄して統計に記録する。形式別の変換制限
+  （VST2 の MIDI / SysEx、VST3 の MIDI 1.0 と `IMidiMapping` 済み CC、CLAP の
+  raw MIDI / SysEx）は開始ログの capability と終了統計で確認できる。
+
+### スレッド規律・ctl・JACK ブリッジ
+
+- プラグインのネイティブコードをロードするのはプラグインホストだけとする。
+  `Hosted` の非オーディオ操作（読み込み・activate・パラメータ・rescan/restart・
+  latency / tail・終了）は既存のメインスレッドディスパッチを通す。オーディオ / MIDI
+  処理スレッドはメインスレッドを待たず、パラメータ変更通知・ログ・IPC 書き込みで
+  ブロックしない。
+- オーディオスレッドと制御・ネットワーク goroutine の間は、事前確保した固定容量の
+  リング / キューで受け渡す。オーディオスレッド内で割り当て・ロック・ネットワーク
+  待機・直接ログ出力を行わない。統計・警告は非オーディオ goroutine が集計して出力する。
+- ctl の汎用ストリーム API は既存の疑似入出力（`PseudoOutput` / `-output` /
+  ゴールデン）を壊さず、音声は入力不足時に無音パケットを送り、MIDI はイベントが
+  ある場合だけパケットを送る。受信側は送信元・`streamId`・`sequence`・
+  `samplePos`・`frameOffset`・`length` を検証し、順序外・重複・古いパケットを破棄して
+  統計を持つ。停止・切断時は読み書き API が安全に失敗値を返す。
+- PWN-309 の `network/ctl` は `StreamConfig.Media` で音声/MIDI を選び、音声と
+  MIDI を同時に 1 ストリームずつ保持できる共有 UDP 受信ディスパッチャを備える。
+  MIDI は `WriteMIDI([]MIDIEvent)` / `ReadMIDI([]MIDIEvent)` と
+  `MIDIStreamStats()` を提供し、`MIDIEvent` は絶対 `SamplePos`・ブロック内
+  `FrameOffset`・生 MIDI データを持つ。送信側は固定容量のサンプル位置順リングから
+  `framesPerPacket` ブロックごとにイベントをまとめ、イベントがあるブロックだけを
+  送信する。送信イベントは事前に MIDI データ・`FrameOffset`・ブロックのペイロード
+  上限を検証し、範囲外や上限超過は `ErrMIDIEventOutOfRange` /
+  `ErrMIDIPacketTooLarge`、不正データは `ErrInvalidMIDIEvents` としてエラーにする。
+  受信側は固定容量のパケット再配置バッファとイベント出力リングを使い、順序入れ替え・
+  重複・古いパケット・欠落・キュー溢れを統計へ記録する。`connection.remove` や
+  `stream.close` で片方のメディアだけを停止でき、最後のストリームを閉じたときに
+  共有 UDP ソケットと受信 goroutine を解放する。
+- JACK ブリッジ（`cmd/pwnet-jack`）の process callback はリアルタイム安全にする。
+  callback 内で割り当て・ロック・チャネル送信・ネットワーク待ち・ログ出力を行わず、
+  事前確保した固定容量リングへコピーするだけにする。JACK バッファが
+  `framesPerPacket` より大きい場合は複数パケットへ分割し、小さい場合はリングで
+  結合する。出力リングが空のときは音声は無音を書き、MIDI はイベントを出さない。
+  MIDI のみのプラグインでも process callback がクロックを進める。
+- JACK のサンプルレートがセッションと異なる場合は起動を拒否し、サンプルレート変更
+  callback では再サンプリングせずエラー終了または明示的停止とする。ポートは
+  `audio_in_N` / `audio_out_N` / `midi_in` / `midi_out` を実ポートに応じて登録し、
+  自動接続は行わない。latency / tail が取得できた場合は JACK の対応 API へ反映し、
+  なければログまたは周期統計に含める。xrun・リングのアンダーラン/オーバーラン・
+  ネットワーク損失はオーディオスレッド外で集計してログに出す。
+- PWN-401 で `cmd/pwnet-jack` / `runtime/pwnet-jack` の CLI・設定・制御シーケンスを
+  実装した。起動時は JACK クライアントを開いてサンプルレートを取得し、
+  `session.create`（JACK のサンプルレート）→ `instance.create`（`-frames-per-packet`
+  を含む）→ 実ポート/SampleRate/framesPerPacket/MTU 検証 → `-param` の
+  `param.set` → 実ポートに応じた `audio_in_N` / `audio_out_N` / `midi_in` /
+  `midi_out` 登録と activate → 音声と MIDI の `connection.create` の順に進む。
+  `-format` 省略時はローカルで `format.Detect` できればその形式を使い、それ以外は
+  デーモンのカタログ解決に委ねる。起動途中の失敗では作成済み接続の削除、
+  `instance.destroy`、`session.close`、JACK ポート解除とクライアント close を
+  ベストエフォートで行う。`SIGINT` / `SIGTERM`、JACK shutdown、制御接続断、
+  `event.instance_lost` / `event.stream_state`（failed）を検知して安全に終了する。
+  PWN-401 の JACK 実装は接続・ポート登録・activate までの薄いインターフェースと
+  プレースホルダ callback であった。
+- PWN-402 で `runtime/pwnet-jack` にリアルタイムな音声/MIDI ブリッジを追加した。
+  JACK 依存はポート登録・コールバック・音声バッファ・MIDI バッファ読み書きを
+  含む薄い `Jack` インターフェースに包み、実装は go-jack を使い、テストは偽 JACK
+  で process callback を直接駆動する。process callback は割り当て・ロック・
+  ネットワーク待ち・ログ出力を行わず、事前確保した固定容量リングへ音声フレームと
+  MIDI イベントをコピーする。リングはスロット単位の原子的な状態で producer と
+  consumer を分離し、容量溢れ時は古いデータを上書きして統計を更新する。JACK
+  バッファが `framesPerPacket` より大きい場合は複数のスロットへ分割し、小さい
+  場合は複数サイクル分をリングで結合する。出力音声リングが空のときは無音を書き、
+  MIDI 出力がないサイクルはイベントを書かない。MIDI のみのプラグインでも process
+  callback がフレームクロックを進める。
+- ブリッジのネットワーク goroutine は固定容量リングと ctl の汎用音声/MIDI
+  ストリーム API の間で `framesPerPacket` 単位の送受信を行い、ctl 側の送受信
+  カーソル（`AudioSendSamplePos` / `MIDISendSamplePos`）に JACK のフレーム時計を
+  合わせる。MIDI 入力は JACK サイクル内のフレーム位置をストリームの絶対
+  `samplePos` へ変換し、受信した MIDI イベントは同じ軸から JACK サイクルの
+  `frameOffset` へ逆変換して `midi_out` に書く。音声と MIDI の両ストリームがある
+  場合は、起動時に音声入力リングへリード分の無音を入れて音声フレームと MIDI の
+  `samplePos` の時間関係を揃える。SysEx を含むペイロード上限超過イベントは送信
+  せず警告と統計に記録する。JACK のサンプルレート変更コールバックは再サンプリング
+  せずエラーとしてクライアントを終了させ、buffer-size 変更は受け入れて
+  リング・処理ブロックの分割結合を継続する。xrun・リングのオーバーラン/アンダー
+  ラン・ネットワーク損失・latency / tail はオーディオスレッド外の周期ログと終了
+  ログで確認できる。終了時はブリッジのネットワーク goroutine を停止してから
+  JACK クライアントを deactivate し、ポート登録解除と close を行うため、
+  process callback が解放済みポートへ触れない。
+- PWN-403 で検証用パラメータ操作を追加した。`pwnet-jack` は
+  `instance.create` と実ポート検証の後、ストリーム開始前に必ず `param.list` を取得し、
+  `info` で件数、`debug` で各パラメータの index / parameterId / 名前 / 短縮名 /
+  モジュール / 単位 / 正規化値 / 表示値 / 既定値 / ステップ数 / 自動化可否 /
+  読み取り専用をログへ出す。続いて `-param` の `param.set` を指定順に適用し、
+  失敗（未知 ID、読み取り専用、範囲外など）は起動エラーとしてクリーンアップする。
+  パラメータ設定は音声・MIDI ストリームの開始前（処理ポンプ開始前）に反映される。
+  実行中の `event.param_changed` は `parameter changed: index=... id=... value=...
+  display=...` を `info` でログへ出し、`display` がイベントに無い場合は
+  `param.get` または既知の一覧値で補う。最後に既知の正規化値と同じ値のイベントは
+  抑止せず `duplicate=true` を付けて明示する。`pwnetctl` は固定 CLAP 選択を廃止し、
+  `-format` / ローカル検出 / カタログ解決と `-plugin-id` を任意プラグインに使える。
+  `-list-params` は `param.list` の結果を JSON 配列で標準出力へ出し、`-param` は
+  `connection.create` より前に適用する。`event.param_changed` は既定では出力せず、
+  `-log-param-changes` を指定した場合だけ `-duration` 中の監視で stderr に出力する。
+  既存の疑似入出力・`-output` ゴールデンはフラグ未指定時の同じ制御シーケンスと空の
+  stderr を維持する。
+- PWN-404 で `pwnet-jack` の自動結合テストと手動 runbook を追加した。
+  `network/loopback/pwn404_test.go` は実 JACK サーバを使わず、偽 JACK と実
+  `pwnet-daemon` / `pwnet-agent` / `pwnet-plugin-host` を loopback ハーネスで起動し、
+  VST2 / VST3 / CLAP の各フィクスチャに対して JACK process callback を定期実行する。
+  `-param` 設定が音声出力へ反映されること、音声と MIDI が往復すること、終了後に
+  JACK ポート・プラグインホスト・UDP ポートが解放されプロセスが残留しないことを
+  確認する。`docs/network/runbook.md` には `pwnet-jack` のビルド、デーモン /
+  エージェント / `pwnet-jack` の起動例、`jack_lsp` / `jack_connect` による非自動接続の
+  音声・MIDI ポート確認、VST2 / VST3 / CLAP と非対称・無入力・MIDI 専用の例、
+  MIDI 1.0 / SysEx の制限、サンプルレート不一致、終了後の残留確認、`pwnetctl`
+  疑似入出力との使い分けを記載した。
+- PWN-405 で `README.md` / `docs/network/features.md` / `docs/network/spec.md` /
+  `docs/network/runbook.md` を実装に合わせて更新し、`default.nix` の
+  `subPackages` に `cmd/pwnet-jack` を追加した。任意プラグイン実行、パラメータ、
+  連続音声ストリーム、MIDI ストリーム、`pwnet-jack` を実装済み、Wine / Windows /
+  macOS、MIDI 2.0、CLAP note dialect 変換、state、複数インスタンス、グラフ、
+  フェデレーション、IPC 共有を未実装または非スコープとして明記した。既存の
+  `plugwith` / `plugwith-jack-client` / VST2・VST3 ラッパー / `pwnetctl` のビルドと
+  テストに回帰がないことを確認し、`cmd/pwnet-jack` ビルド、全テスト、`-short`
+  テスト、`go vet` の結果を PWN-405 の作業ログに記録した。
+
+### 既存 PoC と runbook の互換性
+
+- 既存の PoC クライアント・テストとの後方互換を維持する。`PluginSelection` の
+  `format` 明示（CLAP `gain` の `format: clap` + `path`）、`ConnectionCreate` /
+  `StreamOpen` の `media` 省略（音声扱い）、対称 `channels`（2）、`sampleRate`
+  48000、`framesPerPacket` 128 は引き続き有効とする。既存の `network/fixture` の
+  `ramp-pair-v1` 入力と `testdata/gain_golden.json` は変更しない。
+- PWN-102 でプラグインホストから gain フィクスチャ固有の初期設定（Gain ID `1` を
+  `-6 dB` にする処理）を除去した。この runbook の既存 CLAP `gain` 手順で
+  ゴールデン出力を再現するには、ストリーム開始前に `pwnetctl -param id:1=0.35`
+  で Gain パラメータ（`parameterId = id:1`、正規化値 `0.35`、表示 `-6 dB` 相当）を
+  明示的に設定する。loopback / ゴールデンテストも同じ明示設定で期待値を検証し、
+  PWN-405 で runbook のコマンド例と出力期待値を実装に合わせて最終更新済みである。
+- `pwnetctl` の既存フラグ・疑似入出力シーケンス・終了コードと、
+  `pwnet-jack` の新しい任意プラグイン経路を混同しない。新機能は既存フラグを
+  壊さず追加し、旧クライアントが送る PoC メッセージを拒否しない。
 
 ## 状態と遷移
 
@@ -1692,7 +2477,7 @@ PoC 後の実行環境（Wine prefix、複数デーモン、IPC 共有グルー�
 | 不正な制御メッセージ | エラー応答を返す。プロセスは落とさず、可能なら接続を維持する | 要求元、該当ノードのログ |
 | 制御操作のタイムアウト | タイムアウトエラーを返す。プロセスは落とさない。結果不明のリソースはセッション終了時に破棄する | 要求元、該当ノードのログ |
 | ハングしたプラグインホストのタイムアウト強制終了 | NET-010 で実装済み。起動待ち・ローカル IPC 要求・停止のタイムアウト超過時にプラグインホストを強制終了し、インスタンス・ストリームを破棄してエラー／通知を返す（NET-010 節参照） | 要求元、デーモン（エージェントのログ） |
-| UDP パケットの損失・順序入れ替え | 未確定（loopback の自動テストでは通常発生しない。厳密な振る舞いは実装時に決定） | — |
+| UDP パケットの損失・順序入れ替え | PWN-001 で確定: 不正・古い・重複パケットは破棄し、欠落は無音（音声）またはイベントなし（MIDI）で補完、順序入れ替えは固定容量バッファで吸収して統計を更新する（「任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）」参照） | 要求元、エージェント、プラグインホストのログ・統計 |
 
 ### PoC 後（仮定・未確定）
 
@@ -1745,11 +2530,13 @@ UDP 音声送受信」参照）。PoC loopback 結合テストのプロセスハ
 NET-017 で確定済みであり、下表には含まれない（「異常系・終了処理の結合テスト」
 参照）。PoC 実行手順・既知の制限・任意の LAN 手動確認手順と結果記録方法は
 NET-018 で確定済みであり、下表には含まれない（「PoC 実行手順と LAN 手動確認」
-参照）。
+参照）。任意プラグイン選択・インスタンスメタデータ・パラメータ API・非対称
+音声ストリーム・MIDI ストリーム・パラメータ変更通知・JACK ブリッジの前提は
+PWN-001 で確定済みであり、下表には含まれない（「任意プラグイン実行・パラメータ・
+音声/MIDI ストリーム仕様（PWN-001 で確定）」参照）。
 
 | 論点 | 決定者 | 期限 | 決まらない場合の影響 |
 | --- | --- | --- | --- |
-| UDP パケットの損失・順序入れ替え時の扱い（破棄・無音補完・エラーなど） | plugwith 開発者 | データプレーン実装前 | loopback 以外での挙動が未定義になる |
 | UDP ソケットの所有方式（プラグインホストごと / ノード共有 / ストリームごと） | plugwith 開発者 | 複数ストリーム・複数インスタンス実装前 | エンドポイントの交換方法とファイアウォール要件が決まらない |
 | 制御プレーンの state 転送方式（JSON base64 / binary frame chunk） | plugwith 開発者 | state 機能実装前 | 大きな state の上限と転送手順が決まらない |
 | Wine prefix の選択方法とアーキテクチャ対応 | plugwith 開発者 | Wine フェーズ実装前 | Windows 版プラグインホストをどの環境へ配置するか決まらない |
@@ -1765,5 +2552,5 @@ NET-018 で確定済みであり、下表には含まれない（「PoC 実行�
 | PoC 以降の各フェーズの受け入れ条件 | plugwith 開発者 | 各フェーズ着手前 | 各フェーズの完了判定ができない |
 
 未確定事項の決定者はすべて plugwith 開発者（または実装担当者）とする。
-PoC の未確定事項のうち 1 件（UDP パケットの損失・順序入れ替え時の扱い）は
-`docs/network/PoC.md` と同一の内容である。
+PoC の未確定事項のうち UDP パケットの損失・順序入れ替え時の扱いは PWN-001 で
+確定済みであり、`docs/network/PoC.md` の PoC 記述は当時の状態として残す。

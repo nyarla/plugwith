@@ -3,6 +3,7 @@ package clap
 import (
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -569,6 +570,8 @@ func TestTimersAndMainThread(t *testing.T) {
 
 func TestEnterAudioThread(t *testing.T) {
 	t.Parallel()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	inst, err := Open(fixtureModule(t, "gain"), OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

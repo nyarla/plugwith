@@ -201,7 +201,11 @@ func TestRunLogsAudioPacketProcessingByLevel(t *testing.T) {
 	cfg := pluginTestConfig(t, gainModule)
 	var output lockedBuffer
 	logger := newPluginHostTestLogger(t, logging.LevelDebug, &output)
-	session, _ := startPluginHostTestSessionWithOptions(t, cfg, Options{PID: 4242, Logger: logger})
+	session, _ := startPluginHostTestSessionWithOptions(t, cfg, Options{
+		PID:                4242,
+		Logger:             logger,
+		streamReorderDelay: 100 * time.Millisecond,
+	})
 
 	session.expectSuccess(pluginhost.TypeInstanceCreate, &pluginhost.InstanceCreate{})
 	const streamID uint64 = 42
@@ -232,8 +236,8 @@ func TestRunLogsAudioPacketProcessingByLevel(t *testing.T) {
 	}
 	encoded, err := codec.EncodeAudio(audio.AudioPacket{
 		StreamID:  streamID,
-		Sequence:  1,
-		SamplePos: uint64(fixture.FramesPerPacket),
+		Sequence:  0,
+		SamplePos: 0,
 		Frames:    uint16(fixture.FramesPerPacket),
 		Samples:   input,
 	})
@@ -250,7 +254,6 @@ func TestRunLogsAudioPacketProcessingByLevel(t *testing.T) {
 	if _, _, err := peer.ReadFromUDP(readBuf); err != nil {
 		t.Fatalf("read audio response: %v", err)
 	}
-	waitForPluginHostLog(t, &output, "[DEBUG] audio packet processed: stream=42 sequence=1 frames=128")
 
 	session.expectSuccess(pluginhost.TypeStreamClose, &pluginhost.StreamClose{StreamID: streamID})
 	session.expectSuccess(pluginhost.TypeInstanceDestroy, &pluginhost.InstanceDestroy{})
@@ -262,7 +265,8 @@ func TestRunLogsAudioPacketProcessingByLevel(t *testing.T) {
 	got := output.String()
 	for _, want := range []string{
 		"[DEBUG] stream receive loop starting: id=42",
-		"[DEBUG] stream receive loop stopped: id=42 processed=1 dropped=1",
+		"[DEBUG] stream receive loop stopped: id=42",
+		"[DEBUG] stream stats: id=42 received=2",
 		"[INFO] stream closed: id=42",
 		"[INFO] plugin instance destroyed: name=\"Gain\"",
 		"[INFO] pluginHost stopped: shutdown",
@@ -270,6 +274,9 @@ func TestRunLogsAudioPacketProcessingByLevel(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("pluginHost log does not contain %q:\n%s", want, got)
 		}
+	}
+	if !strings.Contains(got, "dropped=1") {
+		t.Errorf("pluginHost log does not record dropped=1:\n%s", got)
 	}
 }
 

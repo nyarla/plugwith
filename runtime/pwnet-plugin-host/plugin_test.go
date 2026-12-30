@@ -101,6 +101,11 @@ func pluginTestConfig(t *testing.T, pluginPath string) config.PluginHostConfig {
 
 func processGainGolden(t *testing.T, instance *PluginInstance) {
 	t.Helper()
+	// PWN-102 removed the pluginHost's implicit gain fixture setup. The PoC
+	// golden contract sets Gain (id:1) to -6 dB normalized to 0.35 explicitly.
+	if _, perr := instance.SetParam(nil, "id:1", 0.35); perr != nil {
+		t.Fatalf("SetParam(gain): %v", perr)
+	}
 	input := fixture.InputSamples()
 	output := make([]float32, len(input))
 	inputs := make([][]float32, fixture.Channels)
@@ -223,24 +228,27 @@ func TestPluginInstanceBufferValidationAndClose(t *testing.T) {
 	}
 }
 
-func TestPluginInstanceRejectsUnsupportedPluginLayout(t *testing.T) {
+func TestPluginInstanceAcceptsArbitraryPluginLayouts(t *testing.T) {
 	requireNativeFixture(t)
 	tests := []struct {
-		name       string
-		module     string
-		mutate     func(*config.PluginHostConfig)
-		wantDetail string
+		name    string
+		module  string
+		mutate  func(*config.PluginHostConfig)
+		inputs  int
+		outputs int
 	}{
 		{
-			name:       "channel mismatch",
-			module:     tracedModule,
-			mutate:     func(cfg *config.PluginHostConfig) { cfg.Audio.Channels = 1 },
-			wantDetail: "channel layout",
+			name:    "channel layout comes from plugin",
+			module:  tracedModule,
+			mutate:  func(cfg *config.PluginHostConfig) { cfg.Audio.Channels = 1 },
+			inputs:  2,
+			outputs: 2,
 		},
 		{
-			name:       "missing gain parameter",
-			module:     noParamsModule,
-			wantDetail: "gain parameter",
+			name:    "no parameters",
+			module:  noParamsModule,
+			inputs:  2,
+			outputs: 2,
 		},
 	}
 	for _, test := range tests {
@@ -251,13 +259,19 @@ func TestPluginInstanceRejectsUnsupportedPluginLayout(t *testing.T) {
 			if test.mutate != nil {
 				test.mutate(&cfg)
 			}
-			if _, err := NewPluginInstance(cfg); err == nil {
-				t.Fatal("NewPluginInstance succeeded for an unsupported plugin layout")
-			} else if !strings.Contains(err.Error(), test.wantDetail) {
-				t.Fatalf("NewPluginInstance error = %v, want it to mention %q", err, test.wantDetail)
+			instance, err := NewPluginInstance(cfg)
+			if err != nil {
+				t.Fatalf("NewPluginInstance: %v", err)
+			}
+			info := instance.Info()
+			if info == nil || info.Inputs != test.inputs || info.Outputs != test.outputs {
+				t.Fatalf("Info = %+v, want %d in / %d out", info, test.inputs, test.outputs)
+			}
+			if err := instance.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
 			}
 			if got := readEntryTrace(t, trace); got != "ID" {
-				t.Fatalf("entry trace after rejected plugin = %q, want %q", got, "ID")
+				t.Fatalf("entry trace after accepted plugin lifecycle = %q, want %q", got, "ID")
 			}
 		})
 	}

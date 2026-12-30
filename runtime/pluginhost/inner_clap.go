@@ -97,6 +97,7 @@ func newCLAPHosted(path, pluginID string, opts OpenOptions) (*clapHosted, error)
 	logger := newLogSink(opts)
 	openOpts := clap.OpenOptions{
 		PluginID:         pluginID,
+		RequirePluginID:  opts.RequirePluginID,
 		SampleRate:       opts.SampleRate,
 		MaxFrames:        uint32(opts.MaxBlockFrames),
 		KeepModuleLoaded: opts.KeepLoaded,
@@ -202,6 +203,8 @@ func (a *clapHosted) Describe() Description {
 		Product:     info.PluginName,
 		Version:     VersionNumber(info.Version),
 		VersionText: info.Version,
+		SourcePath:  info.Path,
+		SourceID:    info.Details.ID,
 		// Prefer the CLAP ID so moving the .clap file does not change the
 		// wrapper's VST2 unique ID (X-13). The path is only a fallback.
 		UniqueID:     FallbackUniqueID(info.Details.ID, info.PluginName, info.Path),

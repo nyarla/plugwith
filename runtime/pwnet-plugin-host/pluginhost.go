@@ -14,12 +14,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/nyarla/plugwith/logging"
 	"github.com/nyarla/plugwith/network/audio"
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/pluginhost"
 	"github.com/nyarla/plugwith/network/proto"
+	rpluginhost "github.com/nyarla/plugwith/runtime/pluginhost"
 )
 
 // DefaultIDPrefix is the default prefix for pluginHost-originated message IDs.
@@ -33,31 +36,96 @@ type Options struct {
 	// IDPrefix is prepended to pluginHost-originated message IDs. Empty uses
 	// DefaultIDPrefix.
 	IDPrefix string
+	// EventIDPrefix is prepended to pluginHost-originated event IDs (for
+	// example evt-1). Empty uses "evt-".
+	EventIDPrefix string
 	// PID is reported in ready and ping results. Non-positive uses os.Getpid().
 	PID int
 	// Logger receives leveled pluginHost diagnostics. Nil discards all output.
 	Logger *logging.Logger
+
+	// streamClock, streamReorderDelay and streamSendHook are test hooks for
+	// the continuous processing pump. Zero values use the real monotonic
+	// clock, DefaultStreamReorderDelay and UDP writes.
+	streamClock        streamClock
+	streamReorderDelay time.Duration
+	streamSendHook     func([]byte, *net.UDPAddr) error
 }
 
 type runtimeState struct {
-	cfg      config.PluginHostConfig
-	logger   *logging.Logger
-	writer   *pluginhost.FrameWriter
-	idPrefix string
-	nextID   uint64
-	pid      int
+	cfg           config.PluginHostConfig
+	logger        *logging.Logger
+	writer        *pluginhost.FrameWriter
+	idPrefix      string
+	nextID        uint64
+	eventIDMu     sync.Mutex
+	eventIDPrefix string
+	nextEventID   uint64
+	pid           int
 
 	codec    *audio.Codec
 	audioCfg audio.Config
 	socket   *net.UDPConn
 	endpoint *pluginhost.UDPEndpoint
 	instance *PluginInstance
-	stream   *pluginHostStream
+
+	streamMu    sync.RWMutex
+	streams     map[uint64]runtimeStream
+	recvMu      sync.Mutex
+	recvStarted bool
+	recvDone    chan struct{}
+	headerCodec *audio.Codec
+
+	pumpMu      sync.Mutex
+	pumpOpMu    sync.Mutex
+	pumpRunning bool
+	pumpStop    chan struct{}
+	pumpDone    chan struct{}
+
+	pumpTimingMu  sync.Mutex
+	pumpReset     chan struct{}
+	pumpHoldUntil time.Time
+	pumpTicks     uint64
+
+	frameClockMu sync.Mutex
+	frameClock   *instanceFrameClock
+
+	pumpScratchFrames  int
+	pumpScratchInputs  int
+	pumpScratchOutputs int
+	pumpInputSamples   []float32
+	pumpOutputSamples  []float32
+	pumpInputChannels  [][]float32
+	pumpOutputChannels [][]float32
+	pumpChunkEvents    []rpluginhost.MIDIEvent
+
+	streamClock        streamClock
+	streamReorderDelay time.Duration
+	streamSendHook     func([]byte, *net.UDPAddr) error
+
+	paramStop chan struct{}
+	paramDone chan struct{}
 }
 
 func (r *runtimeState) newID() string {
 	r.nextID++
 	return r.idPrefix + strconv.FormatUint(r.nextID, 10)
+}
+
+func (r *runtimeState) newEventID() string {
+	r.eventIDMu.Lock()
+	defer r.eventIDMu.Unlock()
+	r.nextEventID++
+	return r.eventIDPrefix + strconv.FormatUint(r.nextEventID, 10)
+}
+
+func (r *runtimeState) writeEvent(typ pluginhost.MessageType, payload any) error {
+	m, err := pluginhost.NewNotification(r.newEventID(), typ, payload)
+	if err != nil {
+		r.logErrorf("failed to build local IPC event: type=%s: %v", typ, err)
+		return err
+	}
+	return r.writeMessage(m)
 }
 
 func (r *runtimeState) writeMessage(m *pluginhost.Message) error {
@@ -88,19 +156,54 @@ func pluginError(code proto.ErrorCode, format string, args ...any) *proto.Error 
 	}
 }
 
-func (r *runtimeState) createInstance() (*pluginhost.InstanceInfo, *proto.Error) {
+func pluginSelectionEmpty(selection *pluginhost.PluginSelection) bool {
+	return selection == nil || (selection.Format == "" && selection.Path == "" && selection.ID == "")
+}
+
+func (r *runtimeState) createInstance(payloads ...*pluginhost.InstanceCreate) (*pluginhost.InstanceInfo, *proto.Error) {
 	if r.instance != nil {
 		r.logWarnf("instance.create rejected: plugin instance already exists")
 		return nil, invalid("plugin instance already exists")
 	}
-	r.logDebugf("instance.create: loading plugin=%s channels=%d sample-rate=%d frames=%d",
-		r.cfg.PluginPath, r.cfg.Audio.Channels, r.cfg.Audio.SampleRate, r.cfg.Audio.FramesPerPacket)
-	instance, err := NewPluginInstance(r.cfg)
+	var payload *pluginhost.InstanceCreate
+	if len(payloads) > 0 {
+		payload = payloads[0]
+	}
+	cfg := r.cfg
+	if payload != nil {
+		if !pluginSelectionEmpty(payload.Plugin) {
+			selection := payload.Plugin
+			cfg.PluginPath = selection.Path
+			cfg.PluginFormat = selection.Format
+			cfg.PluginID = selection.ID
+		}
+		if payload.SampleRate != 0 {
+			cfg.Audio.SampleRate = payload.SampleRate
+		}
+		if payload.FramesPerPacket != 0 {
+			cfg.Audio.FramesPerPacket = payload.FramesPerPacket
+		}
+	}
+	formatName, err := resolvePluginFormat(cfg.PluginPath, cfg.PluginFormat, cfg.PluginID)
 	if err != nil {
-		r.logWarnf("instance.create failed: plugin=%s: %v", r.cfg.PluginPath, err)
+		r.logWarnf("instance.create rejected: invalid plugin selection: %v", err)
+		return nil, invalid("instance.create plugin: %v", err)
+	}
+	cfg.PluginFormat = formatName
+	if err := cfg.Validate(); err != nil {
+		r.logWarnf("instance.create rejected: invalid audio/plugin configuration: %v", err)
+		return nil, invalid("instance.create configuration: %v", err)
+	}
+	r.logDebugf("instance.create: loading plugin=%s format=%s id=%s channels=%d sample-rate=%d frames=%d",
+		cfg.PluginPath, cfg.PluginFormat, cfg.PluginID, cfg.Audio.Channels, cfg.Audio.SampleRate, cfg.Audio.FramesPerPacket)
+	instance, err := NewPluginInstance(cfg)
+	if err != nil {
+		r.logWarnf("instance.create failed: plugin=%s: %v", cfg.PluginPath, err)
 		return nil, pluginError(proto.ErrorCodePluginLoadFailed, "load plugin: %v", err)
 	}
 	r.instance = instance
+	r.frameClock = newInstanceFrameClock()
+	r.startParamChangeDispatcher(instance)
 	info := instance.Info()
 	if info != nil && r.endpoint != nil {
 		info.UDPEndpoint = clonePluginHostEndpoint(r.endpoint)
@@ -110,9 +213,9 @@ func (r *runtimeState) createInstance() (*pluginhost.InstanceInfo, *proto.Error)
 			info.Name, info.Inputs, info.Outputs, info.SampleRate, info.FramesPerPacket)
 		if r.endpoint != nil {
 			r.logDebugf("plugin instance details: plugin=%s endpoint=%s:%d",
-				r.cfg.PluginPath, r.endpoint.Host, r.endpoint.Port)
+				cfg.PluginPath, r.endpoint.Host, r.endpoint.Port)
 		} else {
-			r.logDebugf("plugin instance details: plugin=%s", r.cfg.PluginPath)
+			r.logDebugf("plugin instance details: plugin=%s", cfg.PluginPath)
 		}
 	}
 	return info, nil
@@ -127,6 +230,7 @@ func (r *runtimeState) destroyInstance() *proto.Error {
 		r.logWarnf("instance.destroy failed: close pluginHost UDP socket: %v", err)
 		return pluginError(proto.ErrorCodeUDPUnreachable, "close pluginHost UDP socket: %v", err)
 	}
+	r.stopParamChangeDispatcher()
 	instance := r.instance
 	r.instance = nil
 	if err := instance.Close(); err != nil {
@@ -139,8 +243,10 @@ func (r *runtimeState) destroyInstance() *proto.Error {
 
 func (r *runtimeState) closeInstance() error {
 	if r.instance == nil {
+		r.stopParamChangeDispatcher()
 		return nil
 	}
+	r.stopParamChangeDispatcher()
 	instance := r.instance
 	r.instance = nil
 	r.logDebugf("closing plugin instance: name=%q", instance.name)
@@ -232,6 +338,10 @@ func Run(cfg config.PluginHostConfig, in io.Reader, out io.Writer, opts Options)
 	if idPrefix == "" {
 		idPrefix = DefaultIDPrefix
 	}
+	eventIDPrefix := opts.EventIDPrefix
+	if eventIDPrefix == "" {
+		eventIDPrefix = "evt-"
+	}
 	pid := opts.PID
 	if pid <= 0 {
 		pid = os.Getpid()
@@ -250,13 +360,19 @@ func Run(cfg config.PluginHostConfig, in io.Reader, out io.Writer, opts Options)
 		return err
 	}
 	state := &runtimeState{
-		cfg:      cfg,
-		logger:   opts.Logger,
-		writer:   writer,
-		idPrefix: idPrefix,
-		pid:      pid,
-		codec:    codec,
-		audioCfg: audioCfg,
+		cfg:                cfg,
+		logger:             opts.Logger,
+		writer:             writer,
+		idPrefix:           idPrefix,
+		eventIDPrefix:      eventIDPrefix,
+		pid:                pid,
+		codec:              codec,
+		audioCfg:           audioCfg,
+		streams:            make(map[uint64]runtimeStream),
+		frameClock:         newInstanceFrameClock(),
+		streamClock:        opts.streamClock,
+		streamReorderDelay: opts.streamReorderDelay,
+		streamSendHook:     opts.streamSendHook,
 	}
 	defer state.closeResources()
 	if err := state.bindSocket(); err != nil {
@@ -333,7 +449,16 @@ func Run(cfg config.PluginHostConfig, in io.Reader, out io.Writer, opts Options)
 				return err
 			}
 		case pluginhost.TypeInstanceCreate:
-			info, perr := state.createInstance()
+			payload, ok := msg.Payload.(*pluginhost.InstanceCreate)
+			if !ok || payload == nil {
+				perr := invalid("invalid instance.create payload")
+				state.logWarnf("request instance.create rejected: id=%s: %s", msg.ID, perr.Message)
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			info, perr := state.createInstance(payload)
 			if perr != nil {
 				if err := state.writeError(msg.ID, perr); err != nil {
 					return err
@@ -413,6 +538,66 @@ func Run(cfg config.PluginHostConfig, in io.Reader, out io.Writer, opts Options)
 			if err := state.writeResponse(msg, result); err != nil {
 				return err
 			}
+		case pluginhost.TypeParamList:
+			payload, ok := msg.Payload.(*pluginhost.ParamList)
+			if !ok || payload == nil {
+				perr := invalid("invalid param.list payload")
+				state.logWarnf("request param.list rejected: id=%s: %s", msg.ID, perr.Message)
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			result, perr := state.listParams()
+			if perr != nil {
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := state.writeResponse(msg, result); err != nil {
+				return err
+			}
+		case pluginhost.TypeParamGet:
+			payload, ok := msg.Payload.(*pluginhost.ParamGet)
+			if !ok || payload == nil {
+				perr := invalid("invalid param.get payload")
+				state.logWarnf("request param.get rejected: id=%s: %s", msg.ID, perr.Message)
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			result, perr := state.getParam(payload)
+			if perr != nil {
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := state.writeResponse(msg, result); err != nil {
+				return err
+			}
+		case pluginhost.TypeParamSet:
+			payload, ok := msg.Payload.(*pluginhost.ParamSet)
+			if !ok || payload == nil {
+				perr := invalid("invalid param.set payload")
+				state.logWarnf("request param.set rejected: id=%s: %s", msg.ID, perr.Message)
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			result, perr := state.setParam(payload)
+			if perr != nil {
+				if err := state.writeError(msg.ID, perr); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := state.writeResponse(msg, result); err != nil {
+				return err
+			}
 		case pluginhost.TypeShutdown:
 			reason := ""
 			if payload, ok := msg.Payload.(*pluginhost.Shutdown); ok && payload != nil {
@@ -442,6 +627,12 @@ func Run(cfg config.PluginHostConfig, in io.Reader, out io.Writer, opts Options)
 			return nil
 		case pluginhost.TypeReady:
 			perr := invalid("ready is a pluginHost-originated event")
+			state.logWarnf("request rejected: id=%s type=%s: %s", msg.ID, msg.Type, perr.Message)
+			if err := state.writeError(msg.ID, perr); err != nil {
+				return err
+			}
+		case pluginhost.TypeEventParamChanged:
+			perr := invalid("event.param_changed is a pluginHost-originated event")
 			state.logWarnf("request rejected: id=%s type=%s: %s", msg.ID, msg.Type, perr.Message)
 			if err := state.writeError(msg.ID, perr); err != nil {
 				return err

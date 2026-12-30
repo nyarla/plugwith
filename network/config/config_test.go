@@ -775,6 +775,62 @@ func TestParseOptionalAudioAndPluginHostFrameFlags(t *testing.T) {
 	}
 }
 
+func TestCtlParamFlagsAndValidation(t *testing.T) {
+	cfg, err := ParseCtl([]string{
+		"-plugin", "/plugins/gain.clap",
+		"-param", "id:1=0.35",
+		"-param", "index:0=0.5",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParseCtl(param): %v", err)
+	}
+	if len(cfg.Params) != 2 {
+		t.Fatalf("Params = %+v, want 2", cfg.Params)
+	}
+	if cfg.Params[0].ParameterID != "id:1" || cfg.Params[0].Index != nil || cfg.Params[0].Value != 0.35 {
+		t.Fatalf("Params[0] = %+v", cfg.Params[0])
+	}
+	if cfg.Params[1].ParameterID != "" || cfg.Params[1].Index == nil || *cfg.Params[1].Index != 0 ||
+		cfg.Params[1].Value != 0.5 {
+		t.Fatalf("Params[1] = %+v", cfg.Params[1])
+	}
+	for _, raw := range []string{"", "id:1", "id:1=", "=0.5", "bad=0.5", "id:01=0.5", "id:1=1.5", "id:1=-0.1", "id:1=NaN", "index:-1=0.5"} {
+		if _, err := ParseCtl([]string{"-plugin", "/plugins/gain.clap", "-param", raw}, io.Discard); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("ParseCtl(-param %q) error = %v, want ErrInvalidConfig", raw, err)
+		}
+	}
+}
+
+func TestCtlFormatAndListParamsFlags(t *testing.T) {
+	cfg, err := ParseCtl([]string{
+		"-plugin", "/plugins/test.vst3",
+		"-plugin-id", "com.example.test",
+		"-format", "vst3",
+		"-list-params",
+		"-log-param-changes",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParseCtl(format/list): %v", err)
+	}
+	if cfg.PluginFormat != "vst3" || cfg.PluginID != "com.example.test" ||
+		!cfg.ListParams || !cfg.LogParamChanges {
+		t.Fatalf("ParseCtl(format/list) = %+v", cfg)
+	}
+	for _, args := range [][]string{
+		{"-plugin", "/a.clap", "-format", "au"},
+		{"-plugin", "/a.so", "-format", "vst2", "-plugin-id", "x"},
+	} {
+		if _, err := ParseCtl(args, io.Discard); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("ParseCtl(%q) error = %v, want ErrInvalidConfig", args, err)
+		}
+	}
+	bad := DefaultCtlConfig()
+	bad.PluginFormat = "au"
+	if err := bad.Validate(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("Validate() with bad format = %v, want ErrInvalidConfig", err)
+	}
+}
+
 func TestCtlControlFlagsAndValidation(t *testing.T) {
 	cfg, err := ParseCtl([]string{
 		"-plugin", "/plugins/gain.clap",
@@ -820,5 +876,51 @@ func TestCtlControlFlagsAndValidation(t *testing.T) {
 	}
 	if _, err := ParseCtl([]string{"-plugin", "/a", "-duration", "-1s"}, io.Discard); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("ParseCtl(negative duration) = %v, want ErrInvalidConfig", err)
+	}
+}
+
+func TestPluginHostPluginSelectionConfig(t *testing.T) {
+	cfg, err := ParsePluginHost([]string{
+		"-plugin", "/plugins/gain.clap",
+		"-plugin-format", "clap",
+		"-plugin-id", "jp.nyarla.plugwith.gain",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("ParsePluginHost(plugin selection): %v", err)
+	}
+	if cfg.PluginPath != "/plugins/gain.clap" || cfg.PluginFormat != "clap" ||
+		cfg.PluginID != "jp.nyarla.plugwith.gain" {
+		t.Fatalf("ParsePluginHost(plugin selection) = %+v", cfg)
+	}
+
+	base := func() PluginHostConfig {
+		cfg := DefaultPluginHostConfig()
+		cfg.PluginPath = "/plugins/gain.clap"
+		return cfg
+	}
+	tests := []struct {
+		name   string
+		mutate func(*PluginHostConfig)
+		want   error
+	}{
+		{name: "bad format", mutate: func(c *PluginHostConfig) { c.PluginFormat = "au" }, want: ErrInvalidConfig},
+		{name: "vst2 with id", mutate: func(c *PluginHostConfig) {
+			c.PluginFormat = "vst2"
+			c.PluginID = "x"
+		}, want: ErrInvalidConfig},
+		{name: "blank id", mutate: func(c *PluginHostConfig) { c.PluginID = "  " }, want: ErrMissingField},
+		{name: "newline id", mutate: func(c *PluginHostConfig) { c.PluginID = "a\nb" }, want: ErrInvalidConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := base()
+			tt.mutate(&cfg)
+			if err := cfg.Validate(); !errors.Is(err, tt.want) {
+				t.Fatalf("Validate() = %v, want %v", err, tt.want)
+			}
+		})
+	}
+	if _, err := ParsePluginHost([]string{"-plugin", "/a", "-plugin-format", "au"}, io.Discard); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("ParsePluginHost bad format = %v, want ErrInvalidConfig", err)
 	}
 }

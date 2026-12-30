@@ -97,6 +97,46 @@ var variants = map[string]Spec{
 		filepath.Join("lib", "vst3", "testdata", "gain.cpp"),
 		"-DPW_VST3_FIXTURE_MULTI_BUS=1",
 	),
+	"gain-asym-1in-2out": variant(
+		"gain-asym-1in-2out",
+		filepath.Join("lib", "vst3", "testdata", "gain.cpp"),
+		"-DPW_VST3_FIXTURE_AUDIO_IN=1",
+		"-DPW_VST3_FIXTURE_AUDIO_OUT=2",
+	),
+	"gain-asym-2in-1out": variant(
+		"gain-asym-2in-1out",
+		filepath.Join("lib", "vst3", "testdata", "gain.cpp"),
+		"-DPW_VST3_FIXTURE_AUDIO_IN=2",
+		"-DPW_VST3_FIXTURE_AUDIO_OUT=1",
+	),
+	"gain-asym-0in-2out": variant(
+		"gain-asym-0in-2out",
+		filepath.Join("lib", "vst3", "testdata", "gain.cpp"),
+		"-DPW_VST3_FIXTURE_AUDIO_IN=0",
+		"-DPW_VST3_FIXTURE_AUDIO_OUT=2",
+	),
+	"gain-asym-2in-0out": variant(
+		"gain-asym-2in-0out",
+		filepath.Join("lib", "vst3", "testdata", "gain.cpp"),
+		"-DPW_VST3_FIXTURE_AUDIO_IN=2",
+		"-DPW_VST3_FIXTURE_AUDIO_OUT=0",
+	),
+	"gain-param-step": variant(
+		"gain-param-step",
+		filepath.Join("lib", "vst3", "testdata", "gain.cpp"),
+		"-DPW_VST3_FIXTURE_PARAM_STEP=1",
+	),
+	"gain-midi-only": variant(
+		"gain-midi-only",
+		filepath.Join("lib", "vst3", "testdata", "gain.cpp"),
+		"-DPW_VST3_FIXTURE_AUDIO_IN=0",
+		"-DPW_VST3_FIXTURE_AUDIO_OUT=0",
+	),
+	"gain-midi-cc": variant(
+		"gain-midi-cc",
+		filepath.Join("lib", "vst3", "testdata", "gain.cpp"),
+		"-DPW_VST3_FIXTURE_MIDI_CC=1",
+	),
 	"gain-programchange": variant(
 		"gain-programchange",
 		filepath.Join("lib", "vst3", "testdata", "gain.cpp"),

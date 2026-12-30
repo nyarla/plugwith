@@ -19,6 +19,10 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nyarla/plugwith/internal/clapfixture"
+	"github.com/nyarla/plugwith/internal/vst2fixture"
+	"github.com/nyarla/plugwith/internal/vst3fixture"
 )
 
 // ErrTimeout reports that a harness wait operation exceeded its deadline.
@@ -30,6 +34,65 @@ type Binaries struct {
 	Agent      string
 	PluginHost string
 	Ctl        string
+}
+
+// FixtureFormat identifies a native plugin format that loopback tests can
+// build from the repository fixture sources.
+type FixtureFormat string
+
+const (
+	// FixtureFormatCLAP builds a CLAP fixture from lib/clap/testdata.
+	FixtureFormatCLAP FixtureFormat = "clap"
+	// FixtureFormatVST2 builds a VST2 fixture from lib/vst2/testdata or
+	// format/vst2/testdata.
+	FixtureFormatVST2 FixtureFormat = "vst2"
+	// FixtureFormatVST3 builds a VST3 fixture from lib/vst3/testdata.
+	FixtureFormatVST3 FixtureFormat = "vst3"
+)
+
+// PluginFixture is one native fixture selected for loopback execution.
+type PluginFixture struct {
+	Format  FixtureFormat
+	Variant string
+	Path    string
+}
+
+// BuildPluginFixture compiles or reuses the named fixture for format. Empty
+// variants select the default processing fixture for the format: "gain" for
+// CLAP and VST3, and "plugin" for VST2. For VST2, the special variant "gain"
+// selects the minimal format/vst2 inspection fixture.
+func BuildPluginFixture(format FixtureFormat, variant string) (PluginFixture, error) {
+	var (
+		path string
+		err  error
+	)
+	switch format {
+	case FixtureFormatCLAP:
+		if variant == "" {
+			variant = "gain"
+		}
+		path, err = clapfixture.BuildVariant(variant)
+	case FixtureFormatVST3:
+		if variant == "" {
+			variant = "gain"
+		}
+		path, err = vst3fixture.BuildVariant(variant)
+	case FixtureFormatVST2:
+		if variant == "" {
+			variant = "plugin"
+		}
+		if variant == "gain" {
+			path, err = vst2fixture.Gain()
+		} else {
+			path, err = vst2fixture.BuildVariant(variant)
+		}
+	default:
+		return PluginFixture{}, fmt.Errorf("loopback: unknown fixture format %q", format)
+	}
+	if err != nil {
+		return PluginFixture{}, fmt.Errorf("loopback: build %s fixture %q: %w", format, variant, err)
+	}
+	return PluginFixture{Format: format, Variant: variant, Path: path}, nil
 }
 
 // BuildBinaries builds the daemon, agent, plugin-host, and control-client

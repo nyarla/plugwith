@@ -96,7 +96,15 @@ var variants = []Spec{
 	variant("gain-bundled-fail", "gain", "-DPWCLAP_BUNDLED=1", "-DPWCLAP_FAIL_SECOND=1"),
 	variant("gain-bundled-broken", "gain", "-DPWCLAP_BUNDLED=1", "-DPWCLAP_BAD_SECOND_DESCRIPTOR=1"),
 	variant("gain-multi", "gain", "-DPWCLAP_MULTI_PORT=1"),
+	variant("gain-asym-1in-2out", "gain", "-DPWCLAP_AUDIO_IN_CHANNELS=1", "-DPWCLAP_AUDIO_OUT_CHANNELS=2"),
+	variant("gain-asym-2in-1out", "gain", "-DPWCLAP_AUDIO_IN_CHANNELS=2", "-DPWCLAP_AUDIO_OUT_CHANNELS=1"),
+	variant("gain-asym-0in-2out", "gain", "-DPWCLAP_AUDIO_IN_CHANNELS=0", "-DPWCLAP_AUDIO_OUT_CHANNELS=2"),
+	variant("gain-asym-2in-0out", "gain", "-DPWCLAP_AUDIO_IN_CHANNELS=2", "-DPWCLAP_AUDIO_OUT_CHANNELS=0"),
+	variant("gain-param-step", "gain", "-DPWCLAP_PARAM_STEP=1"),
 	variant("gain-noaudio", "gain", "-DPWCLAP_NO_AUDIO=1"),
+	// gain-midi-only is an explicit alias kept as a separate cache entry so
+	// per-fixture test maps can look it up by that name.
+	variant("gain-midi-only", "gain", "-DPWCLAP_NO_AUDIO=1"),
 	variant("gain-noparams", "gain", "-DPWCLAP_NO_PARAMS=1"),
 	variant("gain-nostate", "gain", "-DPWCLAP_NO_STATE=1"),
 	variant("gain-nogui", "gain", "-DPWCLAP_NO_GUI=1"),
@@ -124,6 +132,26 @@ var variants = []Spec{
 	variant("badfactory", "badfactory"),
 	variant("nullcreate", "nullcreate"),
 	variant("noentry", "noentry"),
+}
+
+// BuildVariant compiles or reuses a named shared CLAP fixture.
+func BuildVariant(name string) (string, error) {
+	for _, spec := range variants {
+		if spec.Name == name {
+			spec.Flags = append([]string(nil), spec.Flags...)
+			return Build(spec)
+		}
+	}
+	return "", fmt.Errorf("unknown CLAP fixture %q", name)
+}
+
+// Names returns the names of the shared CLAP fixtures in declaration order.
+func Names() []string {
+	names := make([]string, 0, len(variants))
+	for _, spec := range variants {
+		names = append(names, spec.Name)
+	}
+	return names
 }
 
 // Variants returns every shared CLAP fixture definition used by the library

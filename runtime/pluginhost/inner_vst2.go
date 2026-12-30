@@ -40,6 +40,10 @@ type vst2Hosted struct {
 
 	outputMu sync.Mutex
 	output   []MIDIEvent
+	// outputChanges holds automation emitted through audioMasterAutomate when
+	// no Callbacks.Automate handler is installed, so generic hosts can drain
+	// it through TakeOutputParameterChanges.
+	outputChanges []ParamChange
 
 	// processLevel is published through Host.ProcessLevelFunc so the audio
 	// thread does not write a plain Host field read by a GUI thread.
@@ -88,7 +92,14 @@ func openVST2Hosted(path string, opts OpenOptions) (*vst2Hosted, error) {
 		h.Automate = func(index int32, value float32) {
 			if a.callbacks.Automate != nil {
 				a.callbacks.Automate(index, value)
+				return
 			}
+			a.outputMu.Lock()
+			a.outputChanges = append(a.outputChanges, ParamChange{
+				Index: int(index),
+				Value: value,
+			})
+			a.outputMu.Unlock()
 		}
 		h.BeginEdit = func(index int32) {
 			if a.callbacks.BeginEdit != nil {
@@ -195,6 +206,7 @@ func (a *vst2Hosted) Describe() Description {
 		Product:      product,
 		Version:      info.VendorVersion,
 		VersionText:  strconv.Itoa(int(info.VendorVersion)),
+		SourcePath:   info.Path,
 		UniqueID:     info.UniqueIDValue,
 		Category:     int32(info.Category),
 		Inputs:       a.inChannels,
@@ -408,13 +420,38 @@ func (a *vst2Hosted) currentTimeInfo() *vst2.TimeInfo {
 	return &info
 }
 
-// TakeOutputParameterChanges reports nothing: a VST2 inner plugin emits
-// automation through audioMasterAutomate, which openVST2Hosted already
-// forwards through Callbacks.Automate.
-func (a *vst2Hosted) TakeOutputParameterChanges() []ParamChange { return nil }
+// TakeOutputParameterChanges returns automation emitted through
+// audioMasterAutomate when no Callbacks.Automate handler consumed it. A
+// wrapper that installs Callbacks.Automate receives those callbacks directly
+// and does not also drain them here.
+func (a *vst2Hosted) TakeOutputParameterChanges() []ParamChange {
+	if a == nil {
+		return nil
+	}
+	a.outputMu.Lock()
+	defer a.outputMu.Unlock()
+	if len(a.outputChanges) == 0 {
+		return nil
+	}
+	out := a.outputChanges
+	a.outputChanges = a.outputChanges[:0]
+	return out
+}
+
+func (a *vst2Hosted) clearOutputParameterChanges() {
+	a.outputMu.Lock()
+	a.outputChanges = a.outputChanges[:0]
+	a.outputMu.Unlock()
+}
 
 func (a *vst2Hosted) SupportsDouble() bool {
-	return a.info.DoubleProcessing || a.plugin().CanProcessFloat64()
+	if a == nil || a.info == nil {
+		return false
+	}
+	// ProcessDouble converts to/from float32 when the inner plugin only
+	// implements one sample format, matching the VST3 adapter. Report the
+	// host-facing capability when either direction was opened successfully.
+	return a.info.FloatProcessing || a.info.DoubleProcessing
 }
 
 func (a *vst2Hosted) SetSampleRate(rate float64) {
@@ -441,6 +478,7 @@ func (a *vst2Hosted) Resume() error {
 func (a *vst2Hosted) Suspend() { a.plugin().Suspend() }
 
 func (a *vst2Hosted) processFloatInner(frames int, inputs, outputs [][]float32, events []MIDIEvent) ([]MIDIEvent, error) {
+	a.clearOutputParameterChanges()
 	a.ensureFloat(frames)
 	a.clearFloatOutputs()
 	a.copyFloatInputs(frames, inputs)
@@ -453,6 +491,7 @@ func (a *vst2Hosted) processFloatInner(frames int, inputs, outputs [][]float32, 
 }
 
 func (a *vst2Hosted) processDoubleInner(frames int, inputs, outputs [][]float64, events []MIDIEvent) ([]MIDIEvent, error) {
+	a.clearOutputParameterChanges()
 	a.ensureDouble(frames)
 	a.clearDoubleOutputs()
 	a.copyDoubleInputs(frames, inputs)

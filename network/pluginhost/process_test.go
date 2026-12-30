@@ -650,3 +650,400 @@ func TestProcessRequestIDPrefix(t *testing.T) {
 		t.Fatalf("ReplyTo = %q, want custom- prefix", msg.ReplyTo)
 	}
 }
+
+func TestProcessDeliversPWN003EventsWithoutBlockingRequests(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "events-pluginhost.sh")
+	content := `#!/bin/sh
+printf '{"v":1,"type":"ready","id":"r1","payload":{"pid":%s,"udpEndpoint":{"host":"127.0.0.1","port":20001}}}\n' "$$"
+printf '{"v":1,"type":"event.param_changed","id":"evt-1","payload":{"parameterId":"id:1","value":0.5,"index":0,"display":"-6 dB"}}\n'
+IFS= read -r line
+printf '{"v":1,"type":"ping","id":"p1","replyTo":"req-1","ok":true,"result":{"pid":%s}}\n' "$$"
+while IFS= read -r _; do :; done
+`
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	for _, viaCallback := range []bool{false, true} {
+		t.Run(map[bool]string{false: "events channel", true: "callback"}[viaCallback], func(t *testing.T) {
+			events := make(chan *EventParamChanged, 1)
+			opts := ProcessOptions{
+				Executable: script,
+				Config:     processTestConfig(t),
+			}
+			if viaCallback {
+				opts.EventHandler = func(event *EventParamChanged) {
+					events <- event
+				}
+			}
+			p, err := StartProcess(context.Background(), opts)
+			if err != nil {
+				t.Fatalf("StartProcess: %v", err)
+			}
+			defer p.Close()
+			if !viaCallback {
+				go func() {
+					select {
+					case event := <-p.Events():
+						if event != nil {
+							events <- event
+						}
+					case <-time.After(2 * time.Second):
+					}
+				}()
+			}
+			select {
+			case event := <-events:
+				if event.ParameterID != "id:1" || event.Value != 0.5 ||
+					event.Index == nil || *event.Index != 0 || event.Display != "-6 dB" {
+					t.Fatalf("event = %#v", event)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for event")
+			}
+			ping, err := p.Ping(context.Background())
+			if err != nil {
+				t.Fatalf("Ping after event: %v", err)
+			}
+			if ping.PID <= 0 {
+				t.Fatalf("Ping PID = %d", ping.PID)
+			}
+			if err := p.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		})
+	}
+}
+
+func TestProcessDropsEventsWithoutBlockingAndSkipsInvalidEvent(t *testing.T) {
+	t.Run("buffer overflow", func(t *testing.T) {
+		script := filepath.Join(t.TempDir(), "many-events.sh")
+		content := `#!/bin/sh
+printf '{"v":1,"type":"ready","id":"r1","payload":{"pid":%s,"udpEndpoint":{"host":"127.0.0.1","port":20001}}}\n' "$$"
+printf '{"v":1,"type":"event.param_changed","id":"evt-1","payload":{"parameterId":"id:1","value":0.1}}\n'
+printf '{"v":1,"type":"event.param_changed","id":"evt-2","payload":{"parameterId":"id:2","value":0.2}}\n'
+printf '{"v":1,"type":"event.param_changed","id":"evt-3","payload":{"parameterId":"id:3","value":0.3}}\n'
+IFS= read -r line
+printf '{"v":1,"type":"ping","id":"p1","replyTo":"req-1","ok":true,"result":{"pid":%s}}\n' "$$"
+while IFS= read -r _; do :; done
+`
+		if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+			t.Fatalf("write script: %v", err)
+		}
+		p, err := StartProcess(context.Background(), ProcessOptions{
+			Executable:  script,
+			Config:      processTestConfig(t),
+			EventBuffer: 1,
+		})
+		if err != nil {
+			t.Fatalf("StartProcess: %v", err)
+		}
+		defer p.Close()
+		deadline := time.Now().Add(2 * time.Second)
+		for p.DroppedEvents() < 2 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if p.DroppedEvents() < 2 {
+			t.Fatalf("DroppedEvents = %d, want at least 2", p.DroppedEvents())
+		}
+		if _, err := p.Ping(context.Background()); err != nil {
+			t.Fatalf("Ping with full event queue: %v", err)
+		}
+		select {
+		case event := <-p.Events():
+			if event == nil || event.ParameterID != "id:1" {
+				t.Fatalf("first queued event = %#v", event)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out reading queued event")
+		}
+		if err := p.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	})
+
+	t.Run("invalid event", func(t *testing.T) {
+		script := filepath.Join(t.TempDir(), "bad-event.sh")
+		content := `#!/bin/sh
+printf '{"v":1,"type":"ready","id":"r1","payload":{"pid":%s,"udpEndpoint":{"host":"127.0.0.1","port":20001}}}\n' "$$"
+printf '{"v":1,"type":"event.param_changed","id":"evt-bad","payload":{"parameterId":"id:1"}}\n'
+IFS= read -r line
+printf '{"v":1,"type":"ping","id":"p1","replyTo":"req-1","ok":true,"result":{"pid":%s}}\n' "$$"
+while IFS= read -r _; do :; done
+`
+		if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+			t.Fatalf("write script: %v", err)
+		}
+		p, err := StartProcess(context.Background(), ProcessOptions{
+			Executable: script,
+			Config:     processTestConfig(t),
+		})
+		if err != nil {
+			t.Fatalf("StartProcess: %v", err)
+		}
+		defer p.Close()
+		if _, err := p.Ping(context.Background()); err != nil {
+			t.Fatalf("Ping after invalid event: %v", err)
+		}
+		select {
+		case event := <-p.Events():
+			t.Fatalf("invalid event was delivered: %#v", event)
+		default:
+		}
+		if err := p.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	})
+}
+
+func TestProcessPWN003InstancePayloadAndParamAPI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping native CLAP fixture in short mode")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skipf("native CLAP fixture is not available on %s", runtime.GOOS)
+	}
+	if _, err := clapfixture.Compiler(); err != nil {
+		t.Skipf("C compiler not available: %v", err)
+	}
+	pluginPath, err := clapfixture.Build(clapfixture.Spec{Name: "gain", Source: "gain"})
+	if err != nil {
+		t.Fatalf("build gain fixture: %v", err)
+	}
+	cfg := config.DefaultPluginHostConfig()
+	cfg.PluginPath = pluginPath
+	p, err := StartProcess(context.Background(), ProcessOptions{
+		Executable: builtPluginHostBinary(t),
+		Config:     cfg,
+	})
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	defer p.Close()
+
+	if _, err := p.ListParams(context.Background()); err == nil {
+		t.Fatal("ListParams before instance.create succeeded")
+	} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeUnknownInstance {
+		t.Fatalf("ListParams before instance error = %v, want unknown_instance", err)
+	}
+	if _, err := p.CreateInstance(context.Background(), &InstanceCreate{
+		Plugin: &PluginSelection{Format: PluginFormatVST3, Path: pluginPath},
+	}); err == nil {
+		t.Fatal("CreateInstance with mismatched format succeeded")
+	} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeInvalidMessage {
+		t.Fatalf("CreateInstance mismatch error = %v, want invalid_message", err)
+	}
+
+	info, err := p.CreateInstance(context.Background(), &InstanceCreate{
+		Plugin:          &PluginSelection{Format: PluginFormatCLAP, Path: pluginPath, ID: "jp.nyarla.plugwith.gain"},
+		SampleRate:      48000,
+		FramesPerPacket: 128,
+	})
+	if err != nil {
+		t.Fatalf("CreateInstance with payload: %v", err)
+	}
+	if info.Name != "Gain" || info.Format != PluginFormatCLAP ||
+		info.PluginID != "jp.nyarla.plugwith.gain" ||
+		info.Inputs != 2 || info.Outputs != 2 ||
+		info.MidiIn != 1 || info.MidiOut != 1 ||
+		info.SampleRate != 48000 || info.FramesPerPacket != 128 ||
+		len(info.SampleFormats) == 0 || info.SampleFormats[0] != "float32" {
+		t.Fatalf("InstanceInfo = %+v", info)
+	}
+
+	list, err := p.ListParams(context.Background())
+	if err != nil {
+		t.Fatalf("ListParams: %v", err)
+	}
+	if len(list.Parameters) == 0 {
+		t.Fatal("ListParams returned no parameters")
+	}
+	if found := func() bool {
+		for _, param := range list.Parameters {
+			if param.ParameterID == "id:1" {
+				return true
+			}
+		}
+		return false
+	}(); !found {
+		t.Fatalf("ListParams missing id:1: %+v", list.Parameters)
+	}
+	indexZero := 0
+	got, err := p.GetParam(context.Background(), &ParamGet{Index: &indexZero, ParameterID: "id:1"})
+	if err != nil {
+		t.Fatalf("GetParam: %v", err)
+	}
+	if got.ParameterID != "id:1" || got.Index != 0 {
+		t.Fatalf("GetParam = %+v", got)
+	}
+	set, err := p.SetParam(context.Background(), &ParamSet{ParameterID: "id:1", Value: 0.5})
+	if err != nil {
+		t.Fatalf("SetParam: %v", err)
+	}
+	if set.ParameterID != "id:1" || set.Value < 0.49 || set.Value > 0.51 || set.Display == "" {
+		t.Fatalf("SetParam = %+v", set)
+	}
+	badIndex := 999
+	if _, err := p.GetParam(context.Background(), &ParamGet{Index: &badIndex}); err == nil {
+		t.Fatal("GetParam with unknown index succeeded")
+	} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeParameterNotFound {
+		t.Fatalf("GetParam unknown index error = %v, want parameter_not_found", err)
+	}
+	if _, err := p.GetParam(context.Background(), &ParamGet{ParameterID: "id:999"}); err == nil {
+		t.Fatal("GetParam with unknown parameterId succeeded")
+	} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeParameterNotFound {
+		t.Fatalf("GetParam unknown id error = %v, want parameter_not_found", err)
+	}
+	if _, err := p.GetParam(context.Background(), &ParamGet{Index: &indexZero, ParameterID: "index:0"}); err == nil {
+		t.Fatal("GetParam with mismatched namespace id succeeded")
+	} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeParameterNotFound {
+		t.Fatalf("GetParam mismatched namespace error = %v, want parameter_not_found", err)
+	}
+	if _, err := p.DestroyInstance(context.Background()); err != nil {
+		t.Fatalf("DestroyInstance: %v", err)
+	}
+	if _, err := p.ListParams(context.Background()); err == nil {
+		t.Fatal("ListParams after destroy succeeded")
+	} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeUnknownInstance {
+		t.Fatalf("ListParams after destroy error = %v, want unknown_instance", err)
+	}
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+func TestPluginHostArgsPWN003(t *testing.T) {
+	cfg := processTestConfig(t)
+	cfg.PluginFormat = "vst3"
+	cfg.PluginID = "com.example.synth"
+	args := pluginHostArgs(cfg)
+	got := map[string]string{}
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-plugin-format" || args[i] == "-plugin-id" {
+			got[args[i]] = args[i+1]
+		}
+	}
+	if got["-plugin-format"] != "vst3" || got["-plugin-id"] != "com.example.synth" {
+		t.Fatalf("pluginHostArgs = %v, want plugin format/id", args)
+	}
+}
+
+func TestProcessPWN003ConfigDefaultsAndFormatMismatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping native CLAP fixture in short mode")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skipf("native CLAP fixture is not available on %s", runtime.GOOS)
+	}
+	if _, err := clapfixture.Compiler(); err != nil {
+		t.Skipf("C compiler not available: %v", err)
+	}
+	pluginPath, err := clapfixture.Build(clapfixture.Spec{Name: "gain", Source: "gain"})
+	if err != nil {
+		t.Fatalf("build gain fixture: %v", err)
+	}
+	bin := builtPluginHostBinary(t)
+	t.Run("defaults", func(t *testing.T) {
+		cfg := config.DefaultPluginHostConfig()
+		cfg.PluginPath = pluginPath
+		cfg.PluginFormat = "clap"
+		cfg.PluginID = "jp.nyarla.plugwith.gain"
+		p, err := StartProcess(context.Background(), ProcessOptions{Executable: bin, Config: cfg})
+		if err != nil {
+			t.Fatalf("StartProcess: %v", err)
+		}
+		defer p.Close()
+		info, err := p.CreateInstance(context.Background())
+		if err != nil {
+			t.Fatalf("CreateInstance: %v", err)
+		}
+		if info.Format != "clap" || info.PluginID != "jp.nyarla.plugwith.gain" {
+			t.Fatalf("InstanceInfo = %+v", info)
+		}
+		if err := p.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	})
+	t.Run("mismatch", func(t *testing.T) {
+		cfg := config.DefaultPluginHostConfig()
+		cfg.PluginPath = pluginPath
+		cfg.PluginFormat = "vst3"
+		cfg.PluginID = "some.id"
+		p, err := StartProcess(context.Background(), ProcessOptions{Executable: bin, Config: cfg})
+		if err != nil {
+			t.Fatalf("StartProcess: %v", err)
+		}
+		defer p.Close()
+		if _, err := p.CreateInstance(context.Background()); err == nil {
+			t.Fatal("CreateInstance with mismatched configured format succeeded")
+		} else if perr, ok := AsError(err); !ok || perr.Code != proto.ErrorCodeInvalidMessage {
+			t.Fatalf("CreateInstance mismatch error = %v, want invalid_message", err)
+		}
+		if _, err := p.Ping(context.Background()); err != nil {
+			t.Fatalf("Ping after mismatch: %v", err)
+		}
+		if err := p.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	})
+}
+
+func TestProcessDeliversStreamStateEvents(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "stream-events-pluginhost.sh")
+	content := `#!/bin/sh
+printf '{"v":1,"type":"ready","id":"r1","payload":{"pid":%s,"udpEndpoint":{"host":"127.0.0.1","port":20001}}}\n' "$$"
+printf '{"v":1,"type":"event.stream_state","id":"evt-stream-1","payload":{"streamId":9,"state":"failed","error":{"code":"plugin_load_failed","message":"process failed"}}}\n'
+IFS= read -r line
+printf '{"v":1,"type":"ping","id":"p1","replyTo":"req-1","ok":true,"result":{"pid":%s}}\n' "$$"
+while IFS= read -r _; do :; done
+`
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	for _, viaCallback := range []bool{false, true} {
+		t.Run(map[bool]string{false: "events channel", true: "callback"}[viaCallback], func(t *testing.T) {
+			events := make(chan *EventStreamState, 1)
+			opts := ProcessOptions{
+				Executable: script,
+				Config:     processTestConfig(t),
+			}
+			if viaCallback {
+				opts.StreamEventHandler = func(event *EventStreamState) {
+					events <- event
+				}
+			}
+			p, err := StartProcess(context.Background(), opts)
+			if err != nil {
+				t.Fatalf("StartProcess: %v", err)
+			}
+			defer p.Close()
+			if !viaCallback {
+				go func() {
+					select {
+					case event := <-p.StreamEvents():
+						if event != nil {
+							events <- event
+						}
+					case <-time.After(2 * time.Second):
+					}
+				}()
+			}
+			select {
+			case event := <-events:
+				if event.StreamID != 9 || event.State != StreamStateFailed ||
+					event.Error == nil || event.Error.Code != proto.ErrorCodePluginLoadFailed ||
+					event.Error.Message != "process failed" {
+					t.Fatalf("event = %#v", event)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for stream state event")
+			}
+			ping, err := p.Ping(context.Background())
+			if err != nil || ping.PID <= 0 {
+				t.Fatalf("Ping after event = %+v, %v", ping, err)
+			}
+			if err := p.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		})
+	}
+}

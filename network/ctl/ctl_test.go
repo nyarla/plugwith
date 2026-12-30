@@ -85,10 +85,12 @@ type fakeAgent struct {
 	nodeID      string
 	instanceID  string
 	endpoint    *proto.UDPEndpoint
+	ports       proto.AudioPorts
 	calls       []proto.MessageType
 	openPayload *proto.StreamOpen
 	instanceErr *proto.Error
 	openErr     *proto.Error
+	paramHook   func(*proto.Message) (any, *proto.Error, bool)
 	sessionSeen chan struct{}
 	sessionOnce sync.Once
 }
@@ -98,6 +100,7 @@ func startFakeAgent(t *testing.T, url string) *fakeAgent {
 	f := &fakeAgent{
 		instanceID:  "agent-inst-1",
 		endpoint:    &proto.UDPEndpoint{Host: "127.0.0.1", Port: 25000},
+		ports:       proto.AudioPorts{AudioIn: 2, AudioOut: 2},
 		sessionSeen: make(chan struct{}),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -134,8 +137,10 @@ func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.E
 	f.calls = append(f.calls, req.Type)
 	instanceErr := f.instanceErr
 	openErr := f.openErr
+	paramHook := f.paramHook
 	nodeID := f.nodeID
 	endpoint := cloneEndpoint(f.endpoint)
+	ports := f.ports
 	f.mu.Unlock()
 	switch req.Type {
 	case proto.TypeInstanceCreate:
@@ -143,11 +148,17 @@ func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.E
 			return nil, instanceErr
 		}
 		return &proto.InstanceInfo{
-			InstanceID:  f.instanceID,
-			NodeID:      nodeID,
-			UDPEndpoint: endpoint,
-			Ports:       proto.AudioPorts{AudioIn: 2, AudioOut: 2},
-			State:       proto.InstanceCreated,
+			InstanceID:      f.instanceID,
+			NodeID:          nodeID,
+			UDPEndpoint:     endpoint,
+			Ports:           ports,
+			Format:          proto.FormatCLAP,
+			Name:            "Gain",
+			Vendor:          "nyarla",
+			PluginID:        "jp.nyarla.plugwith.gain",
+			SampleRate:      48000,
+			FramesPerPacket: 128,
+			State:           proto.InstanceCreated,
 		}, nil
 	case proto.TypeInstanceDestroy:
 		payload, _ := req.Payload.(*proto.InstanceDestroy)
@@ -177,6 +188,51 @@ func (f *fakeAgent) handle(_ context.Context, req *proto.Message) (any, *proto.E
 	case proto.TypeSessionClose:
 		f.sessionOnce.Do(func() { close(f.sessionSeen) })
 		return &proto.SessionClosed{SessionID: req.SessionID, State: proto.SessionStopped}, nil
+	case proto.TypeParamList:
+		if paramHook != nil {
+			if result, perr, handled := paramHook(req); handled {
+				return result, perr
+			}
+		}
+		payload := req.Payload.(*proto.ParamList)
+		return &proto.ParamListResult{
+			InstanceID: payload.InstanceID,
+			Parameters: []proto.ParamInfo{{
+				Index: 0, ParameterID: "id:1", Name: "Gain",
+				Value: 0.5, DefaultValue: 0.5, Display: "0.00 dB",
+				Automatable: true,
+			}},
+		}, nil
+	case proto.TypeParamGet:
+		if paramHook != nil {
+			if result, perr, handled := paramHook(req); handled {
+				return result, perr
+			}
+		}
+		payload := req.Payload.(*proto.ParamGet)
+		return &proto.ParamValue{
+			InstanceID: payload.InstanceID, Index: 0, ParameterID: "id:1",
+			Value: 0.5, Display: "0.00 dB",
+		}, nil
+	case proto.TypeParamSet:
+		if paramHook != nil {
+			if result, perr, handled := paramHook(req); handled {
+				return result, perr
+			}
+		}
+		payload := req.Payload.(*proto.ParamSet)
+		index := 0
+		if payload.Index != nil {
+			index = *payload.Index
+		}
+		parameterID := payload.ParameterID
+		if parameterID == "" {
+			parameterID = "id:1"
+		}
+		return &proto.ParamValue{
+			InstanceID: payload.InstanceID, Index: index, ParameterID: parameterID,
+			Value: payload.Value, Display: "-6.00 dB",
+		}, nil
 	default:
 		return nil, &proto.Error{Code: proto.ErrorCodeUnsupportedMessage, Message: "unsupported"}
 	}
@@ -195,10 +251,22 @@ func (f *fakeAgent) setErrors(instanceErr, openErr *proto.Error) {
 	f.openErr = openErr
 }
 
+func (f *fakeAgent) setParamHook(hook func(*proto.Message) (any, *proto.Error, bool)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.paramHook = hook
+}
+
 func (f *fakeAgent) setEndpoint(endpoint *proto.UDPEndpoint) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.endpoint = cloneEndpoint(endpoint)
+}
+
+func (f *fakeAgent) setPorts(ports proto.AudioPorts) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ports = ports
 }
 
 func cloneEndpoint(endpoint *proto.UDPEndpoint) *proto.UDPEndpoint {

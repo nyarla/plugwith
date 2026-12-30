@@ -467,3 +467,316 @@ func TestFrameWriterConcurrentWrites(t *testing.T) {
 		t.Fatalf("frame count = %d, want %d", count, writers*perWriter)
 	}
 }
+
+func intPtr(v int) *int { return &v }
+
+func uint16Ptr(v uint16) *uint16 { return &v }
+
+func TestLocalIPCPWN003MessageRoundTrip(t *testing.T) {
+	createReq := mustRequest(t, "create-pwn", TypeInstanceCreate, &InstanceCreate{
+		Plugin:          &PluginSelection{Format: PluginFormatCLAP, Path: "/plugins/gain.clap", ID: "jp.nyarla.gain"},
+		SampleRate:      48000,
+		FramesPerPacket: 128,
+	})
+	info := &InstanceInfo{
+		Name:            "Gain",
+		Inputs:          2,
+		Outputs:         2,
+		Format:          PluginFormatCLAP,
+		PluginID:        "jp.nyarla.gain",
+		Vendor:          "nyarla",
+		MidiIn:          1,
+		MidiOut:         1,
+		LatencySamples:  intPtr(0),
+		TailSamples:     intPtr(-1),
+		SampleFormats:   []string{"float32", "float64"},
+		SampleRate:      48000,
+		FramesPerPacket: 128,
+		State:           InstanceStateCreated,
+		UDPEndpoint:     &UDPEndpoint{Host: "127.0.0.1", Port: 20001},
+	}
+	openReq := mustRequest(t, "open-pwn", TypeStreamOpen, &StreamOpen{
+		StreamID:        9,
+		Media:           MediaAudio,
+		AudioIn:         uint16Ptr(1),
+		AudioOut:        uint16Ptr(2),
+		SampleRate:      48000,
+		FramesPerPacket: 64,
+		SendEndpoint:    &UDPEndpoint{Host: "127.0.0.1", Port: 20100},
+		ReceiveEndpoint: &UDPEndpoint{Host: "127.0.0.1", Port: 20001},
+	})
+	midiReq := mustRequest(t, "open-midi", TypeStreamOpen, &StreamOpen{
+		StreamID:        10,
+		Media:           MediaMIDI,
+		SampleRate:      48000,
+		FramesPerPacket: 128,
+	})
+	paramListReq := mustRequest(t, "param-list", TypeParamList, &ParamList{})
+	paramGetReq := mustRequest(t, "param-get", TypeParamGet, &ParamGet{Index: intPtr(0), ParameterID: "id:1"})
+	paramSetReq := mustRequest(t, "param-set", TypeParamSet, &ParamSet{ParameterID: "id:1", Value: 0.35})
+	paramInfo := ParamInfo{
+		Index:        0,
+		ParameterID:  "id:1",
+		Name:         "Gain",
+		ShortName:    "Gain",
+		Module:       "main",
+		Unit:         "dB",
+		Value:        0.35,
+		Display:      "-6.0 dB",
+		DefaultValue: 0.5,
+		StepCount:    0,
+		Automatable:  true,
+		ReadOnly:     false,
+	}
+	paramValue := &ParamValue{Index: 0, ParameterID: "id:1", Value: 0.35, Display: "-6.0 dB"}
+	event := mustRequest(t, "evt-1", TypeEventParamChanged, &EventParamChanged{
+		ParameterID: "id:1",
+		Value:       0.25,
+		Index:       intPtr(0),
+		Display:     "-10.0 dB",
+	})
+	cases := []*Message{
+		createReq,
+		mustSuccess(t, createReq, "create-pwn-resp", info),
+		openReq,
+		mustSuccess(t, openReq, "open-pwn-resp", &StreamOpenResult{StreamID: 9, State: StreamStateCreated, UDPEndpoint: &UDPEndpoint{Host: "127.0.0.1", Port: 20001}}),
+		midiReq,
+		mustRequest(t, "start-pwn", TypeStreamStart, &StreamStart{StreamID: 9}),
+		mustSuccess(t, mustRequest(t, "start-pwn", TypeStreamStart, &StreamStart{StreamID: 9}), "start-pwn-resp", &StreamStartResult{StreamID: 9, State: StreamStateStarted, StartSamplePos: 4096}),
+		paramListReq,
+		mustSuccess(t, paramListReq, "param-list-resp", &ParamListResult{Parameters: []ParamInfo{paramInfo}}),
+		paramGetReq,
+		mustSuccess(t, paramGetReq, "param-get-resp", paramValue),
+		paramSetReq,
+		mustSuccess(t, paramSetReq, "param-set-resp", paramValue),
+		event,
+	}
+	for _, msg := range cases {
+		data, err := Encode(msg)
+		if err != nil {
+			t.Fatalf("Encode(%s): %v", msg.Type, err)
+		}
+		if _, err := Decode(data); err != nil {
+			t.Fatalf("Decode(%s %s): %v\n%s", msg.Type, msg.ID, err, data)
+		}
+	}
+
+	// Verify decoded values and list result.
+	data, err := Encode(cases[len(cases)-1])
+	if err != nil {
+		t.Fatalf("Encode event: %v", err)
+	}
+	decoded, err := Decode(data)
+	if err != nil {
+		t.Fatalf("Decode event: %v", err)
+	}
+	gotEvent, ok := decoded.Payload.(*EventParamChanged)
+	if !ok || gotEvent.ParameterID != "id:1" || gotEvent.Value != 0.25 ||
+		gotEvent.Index == nil || *gotEvent.Index != 0 || gotEvent.Display != "-10.0 dB" {
+		t.Fatalf("decoded event = %#v", decoded.Payload)
+	}
+	listResp := mustSuccess(t, paramListReq, "param-list-resp2", &ParamListResult{Parameters: []ParamInfo{paramInfo}})
+	listData, err := Encode(listResp)
+	if err != nil {
+		t.Fatalf("Encode list response: %v", err)
+	}
+	decodedList, err := Decode(listData)
+	if err != nil {
+		t.Fatalf("Decode list response: %v", err)
+	}
+	gotList, ok := decodedList.Result.(*ParamListResult)
+	if !ok || len(gotList.Parameters) != 1 || gotList.Parameters[0].ParameterID != "id:1" {
+		t.Fatalf("decoded list = %#v", decodedList.Result)
+	}
+}
+
+func TestLocalIPCPWN003ValidationErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		code proto.ErrorCode
+	}{
+		{name: "instance plugin null", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"plugin":null}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance plugin partial format only", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"plugin":{"format":"clap"}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance plugin partial id only", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"plugin":{"id":"x"}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance plugin bad format", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"plugin":{"format":"au","path":"/p"}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance plugin vst2 id", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"plugin":{"format":"vst2","path":"/p","id":"x"}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance plugin path NUL", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"plugin":{"format":"clap","path":"/p\u0000"}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance negative sample rate", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"sampleRate":-1}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance info negative midi in", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"midiIn":-1,"midiOut":0,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance info bad format", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"format":"au","sampleRate":48000,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance info vst2 plugin id", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"format":"vst2","pluginId":"x","sampleRate":48000,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance info negative latency", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"latencySamples":-1,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance info tail below -1", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"tailSamples":-2,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance info unknown sample format", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"sampleFormats":["int16"],"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance info duplicate sample format", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"sampleFormats":["float32","float32"],"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "instance info sample formats missing float32", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"sampleFormats":["float64"],"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open audioIn only", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"audioIn":1}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open audio both zero", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"audioIn":0,"audioOut":0}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open audio channels mismatch", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"channels":2,"audioIn":1,"audioOut":2}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open audioIn null", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"audioIn":null,"audioOut":2}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open midi channels", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"media":"midi","channels":2,"sampleRate":48000,"framesPerPacket":128}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open midi missing sample rate", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"media":"midi","framesPerPacket":128}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open midi missing frames", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"media":"midi","sampleRate":48000}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open bad media", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"media":"video","sampleRate":48000,"framesPerPacket":128}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open invalid send endpoint", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"sendEndpoint":{"host":"","port":1}}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "stream open MTU audio", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"audioIn":2,"audioOut":2,"framesPerPacket":65535}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param list missing parameters", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param list null parameters", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":null}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param list unsorted", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":1,"parameterId":"id:2","value":0.5,"defaultValue":0.5},{"index":0,"parameterId":"id:1","value":0.5,"defaultValue":0.5}]}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param list duplicate", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","value":0.5,"defaultValue":0.5},{"index":0,"parameterId":"id:2","value":0.5,"defaultValue":0.5}]}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param info missing index", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"parameterId":"id:1","value":0.5,"defaultValue":0.5}]}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param info missing value", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","defaultValue":0.5}]}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param info missing default", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","value":0.5}]}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param info bad id syntax", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"gain","value":0.5,"defaultValue":0.5}]}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param info negative step", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","value":0.5,"defaultValue":0.5,"stepCount":-1}]}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param get missing selector", raw: `{"v":1,"type":"param.get","id":"1","payload":{}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param get negative index", raw: `{"v":1,"type":"param.get","id":"1","payload":{"index":-1}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param get bad id syntax", raw: `{"v":1,"type":"param.get","id":"1","payload":{"parameterId":"gain"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param get null index", raw: `{"v":1,"type":"param.get","id":"1","payload":{"index":null,"parameterId":"id:1"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param set missing selector", raw: `{"v":1,"type":"param.set","id":"1","payload":{"value":0.5}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param set missing value", raw: `{"v":1,"type":"param.set","id":"1","payload":{"parameterId":"id:1"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param set null value", raw: `{"v":1,"type":"param.set","id":"1","payload":{"parameterId":"id:1","value":null}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param set string value", raw: `{"v":1,"type":"param.set","id":"1","payload":{"parameterId":"id:1","value":"0.5"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param set value out of range", raw: `{"v":1,"type":"param.set","id":"1","payload":{"parameterId":"id:1","value":1.5}}`, code: proto.ErrorCodeInvalidParameterValue},
+		{name: "param set value overflow", raw: `{"v":1,"type":"param.set","id":"1","payload":{"parameterId":"id:1","value":1e309}}`, code: proto.ErrorCodeInvalidParameterValue},
+		{name: "param set negative index", raw: `{"v":1,"type":"param.set","id":"1","payload":{"index":-1,"value":0.5}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param set null index", raw: `{"v":1,"type":"param.set","id":"1","payload":{"index":null,"parameterId":"id:1","value":0.5}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param value missing index", raw: `{"v":1,"type":"param.get","id":"2","replyTo":"1","ok":true,"result":{"parameterId":"id:1","value":0.5}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param value missing value", raw: `{"v":1,"type":"param.get","id":"2","replyTo":"1","ok":true,"result":{"index":0,"parameterId":"id:1"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param value bad id", raw: `{"v":1,"type":"param.get","id":"2","replyTo":"1","ok":true,"result":{"index":0,"parameterId":"gain","value":0.5}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "param value out of range", raw: `{"v":1,"type":"param.get","id":"2","replyTo":"1","ok":true,"result":{"index":0,"parameterId":"id:1","value":1.1}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "event missing parameter id", raw: `{"v":1,"type":"event.param_changed","id":"e1","payload":{"value":0.5}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "event bad parameter id", raw: `{"v":1,"type":"event.param_changed","id":"e1","payload":{"parameterId":"gain","value":0.5}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "event missing value", raw: `{"v":1,"type":"event.param_changed","id":"e1","payload":{"parameterId":"id:1"}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "event null value", raw: `{"v":1,"type":"event.param_changed","id":"e1","payload":{"parameterId":"id:1","value":null}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "event value out of range", raw: `{"v":1,"type":"event.param_changed","id":"e1","payload":{"parameterId":"id:1","value":1.5}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "event negative index", raw: `{"v":1,"type":"event.param_changed","id":"e1","payload":{"parameterId":"id:1","value":0.5,"index":-1}}`, code: proto.ErrorCodeInvalidMessage},
+		{name: "event null index", raw: `{"v":1,"type":"event.param_changed","id":"e1","payload":{"parameterId":"id:1","value":0.5,"index":null}}`, code: proto.ErrorCodeInvalidMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg, err := Decode([]byte(tt.raw))
+			if err == nil {
+				t.Fatalf("Decode(%s) = %+v, want error", tt.raw, msg)
+			}
+			perr, ok := proto.AsError(err)
+			if !ok {
+				t.Fatalf("Decode(%s) error %v is not *proto.Error", tt.raw, err)
+			}
+			if perr.Code != tt.code {
+				t.Fatalf("Decode(%s) code = %s, want %s (%v)", tt.raw, perr.Code, tt.code, err)
+			}
+		})
+	}
+}
+
+func TestLocalIPCPWN003BackwardCompatibleDefaults(t *testing.T) {
+	// Empty instance.create and legacy audio stream.open payloads stay valid.
+	create := mustRequest(t, "create", TypeInstanceCreate, &InstanceCreate{})
+	data, err := Encode(create)
+	if err != nil {
+		t.Fatalf("Encode empty create: %v", err)
+	}
+	if strings.Contains(string(data), "plugin") {
+		t.Fatalf("empty create encoded plugin field: %s", data)
+	}
+	for _, raw := range []string{
+		`{"v":1,"type":"stream.open","id":"1","payload":{"streamId":7}}`,
+		`{"v":1,"type":"stream.open","id":"1","payload":{"streamId":7,"media":"audio","channels":2,"sampleRate":48000,"framesPerPacket":128}}`,
+		`{"v":1,"type":"stream.open","id":"1","payload":{"streamId":7,"audioIn":1,"audioOut":2,"sampleRate":48000,"framesPerPacket":64}}`,
+		`{"v":1,"type":"stream.open","id":"1","payload":{"streamId":7,"audioIn":1,"audioOut":0,"sampleRate":48000,"framesPerPacket":64}}`,
+		`{"v":1,"type":"stream.open","id":"1","payload":{"streamId":7,"media":"midi","sampleRate":48000,"framesPerPacket":128}}`,
+	} {
+		if _, err := Decode([]byte(raw)); err != nil {
+			t.Fatalf("Decode(%s): %v", raw, err)
+		}
+	}
+}
+
+func TestLocalIPCPWN003RejectsExplicitNullFields(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{name: "instance sampleRate", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"sampleRate":null}}`},
+		{name: "instance framesPerPacket", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"framesPerPacket":null}}`},
+		{name: "instance plugin format", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"plugin":{"format":null,"path":"/p"}}}`},
+		{name: "instance plugin path", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"plugin":{"format":"clap","path":null}}}`},
+		{name: "instance plugin id", raw: `{"v":1,"type":"instance.create","id":"1","payload":{"plugin":{"format":"clap","path":"/p","id":null}}}`},
+		{name: "instance info name", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":null,"inputs":2,"outputs":2,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`},
+		{name: "instance info format", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"format":null,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`},
+		{name: "instance info midiIn", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"midiIn":null,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`},
+		{name: "instance info sampleFormats", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"sampleFormats":null,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`},
+		{name: "instance info udpEndpoint", raw: `{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"udpEndpoint":null,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`},
+		{name: "stream media", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"media":null}}`},
+		{name: "stream channels", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"channels":null}}`},
+		{name: "stream sampleRate", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"sampleRate":null}}`},
+		{name: "stream framesPerPacket", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"framesPerPacket":null}}`},
+		{name: "stream sendEndpoint", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"sendEndpoint":null}}`},
+		{name: "stream receiveEndpoint", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"receiveEndpoint":null}}`},
+		{name: "stream endpoint host", raw: `{"v":1,"type":"stream.open","id":"1","payload":{"streamId":1,"sendEndpoint":{"host":null,"port":1}}}`},
+		{name: "param get parameterId", raw: `{"v":1,"type":"param.get","id":"1","payload":{"index":0,"parameterId":null}}`},
+		{name: "param set parameterId", raw: `{"v":1,"type":"param.set","id":"1","payload":{"index":0,"parameterId":null,"value":0.5}}`},
+		{name: "param info name", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","name":null,"value":0.5,"defaultValue":0.5}]}}`},
+		{name: "param info shortName", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","shortName":null,"value":0.5,"defaultValue":0.5}]}}`},
+		{name: "param info module", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","module":null,"value":0.5,"defaultValue":0.5}]}}`},
+		{name: "param info unit", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","unit":null,"value":0.5,"defaultValue":0.5}]}}`},
+		{name: "param info display", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","display":null,"value":0.5,"defaultValue":0.5}]}}`},
+		{name: "param info stepCount", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","stepCount":null,"value":0.5,"defaultValue":0.5}]}}`},
+		{name: "param info automatable", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","automatable":null,"value":0.5,"defaultValue":0.5}]}}`},
+		{name: "param info readOnly", raw: `{"v":1,"type":"param.list","id":"2","replyTo":"1","ok":true,"result":{"parameters":[{"index":0,"parameterId":"id:1","readOnly":null,"value":0.5,"defaultValue":0.5}]}}`},
+		{name: "param value display", raw: `{"v":1,"type":"param.get","id":"2","replyTo":"1","ok":true,"result":{"index":0,"parameterId":"id:1","value":0.5,"display":null}}`},
+		{name: "event display", raw: `{"v":1,"type":"event.param_changed","id":"e1","payload":{"parameterId":"id:1","value":0.5,"display":null}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg, err := Decode([]byte(tt.raw))
+			if err == nil {
+				t.Fatalf("Decode(%s) = %+v, want error", tt.raw, msg)
+			}
+			perr, ok := proto.AsError(err)
+			if !ok || perr.Code != proto.ErrorCodeInvalidMessage {
+				t.Fatalf("Decode(%s) error = %v, want invalid_message", tt.raw, err)
+			}
+		})
+	}
+	// latencySamples and tailSamples explicitly accept null as unknown.
+	if _, err := Decode([]byte(`{"v":1,"type":"instance.create","id":"2","replyTo":"1","ok":true,"result":{"name":"G","inputs":2,"outputs":2,"latencySamples":null,"tailSamples":null,"sampleRate":48000,"framesPerPacket":128,"state":"created"}}`)); err != nil {
+		t.Fatalf("nullable latency/tail rejected: %v", err)
+	}
+}
+
+func TestPWN303ProtocolEventStreamState(t *testing.T) {
+	event := mustRequest(t, "evt-stream-1", TypeEventStreamState, &EventStreamState{
+		StreamID: 9,
+		State:    StreamStateFailed,
+		Error:    &proto.Error{Code: proto.ErrorCodePluginLoadFailed, Message: "process failed"},
+	})
+	data, err := Encode(event)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := Decode(data)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	got, ok := decoded.Payload.(*EventStreamState)
+	if !ok || got == nil || got.StreamID != 9 || got.State != StreamStateFailed ||
+		got.Error == nil || got.Error.Code != proto.ErrorCodePluginLoadFailed {
+		t.Fatalf("decoded event = %#v", decoded.Payload)
+	}
+	if !TypeEventStreamState.IsEvent() {
+		t.Fatal("event.stream_state is not classified as an event")
+	}
+	invalid := []*EventStreamState{
+		{State: StreamStateFailed},
+		{StreamID: 1, State: "started"},
+		{StreamID: 1, State: StreamStateFailed, Error: &proto.Error{Code: "bogus", Message: "x"}},
+	}
+	for _, payload := range invalid {
+		if _, err := NewNotification("evt-bad", TypeEventStreamState, payload); err == nil {
+			t.Fatalf("invalid event.stream_state accepted: %+v", payload)
+		}
+	}
+}

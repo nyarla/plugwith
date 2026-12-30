@@ -146,6 +146,8 @@ func (a *vst3Hosted) Describe() Description {
 		Product:     name,
 		Version:     VersionNumber(a.info.Version),
 		VersionText: a.info.Version,
+		SourcePath:  a.info.Path,
+		SourceID:    a.info.UniqueID,
 		// Prefer the VST3 class ID so moving the bundle does not change the
 		// wrapper's VST2 unique ID (X-13). The path is only a fallback.
 		UniqueID:     FallbackUniqueID(a.info.UniqueID, name, a.info.Path),

@@ -109,6 +109,7 @@ func ctlArgs(url, pluginPath string, ctlPort uint16, outputPath string, duration
 		"-udp-port-min", port,
 		"-udp-port-max", port,
 		"-plugin", pluginPath,
+		"-param", "id:1=0.35",
 		"-target-node-id", "agent-poc",
 		"-duration", duration.String(),
 		"-output", outputPath,
@@ -276,14 +277,25 @@ func TestPoCLoopbackAudioRoundTripAndCleanup(t *testing.T) {
 		got.SampleRate != fixture.SampleRate ||
 		got.Channels != fixture.Channels ||
 		got.FramesPerPacket != fixture.FramesPerPacket ||
-		got.Packets != fixture.Blocks ||
-		got.Frames != fixture.Frames ||
+		got.Packets < fixture.Blocks ||
+		got.Frames < fixture.Frames ||
+		got.Frames != int(got.Packets)*fixture.FramesPerPacket ||
+		len(got.Samples) != fixture.Channels*got.Frames ||
 		got.Sent != fixture.Blocks ||
 		got.SendErrors != 0 ||
 		got.Dropped != 0 {
-		t.Fatalf("pseudo output metadata = %+v", got)
+		t.Fatalf("pseudo output metadata = {%+v}", got)
 	}
-	if err := fixture.CompareSamples(got.Samples, golden.Samples); err != nil {
+	// The continuous pump keeps sending blocks after the four pseudo input
+	// blocks. The first fixture.Frames frames of each channel must still match
+	// the existing gain golden output.
+	first := make([]float32, fixture.Channels*fixture.Frames)
+	for ch := 0; ch < fixture.Channels; ch++ {
+		src := ch * got.Frames
+		dst := ch * fixture.Frames
+		copy(first[dst:dst+fixture.Frames], got.Samples[src:src+fixture.Frames])
+	}
+	if err := fixture.CompareSamples(first, golden.Samples); err != nil {
 		t.Fatalf("pseudo output does not match golden fixture: %v", err)
 	}
 

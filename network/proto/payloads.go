@@ -1,9 +1,66 @@
 package proto
 
 import (
+	"encoding/json"
 	"math"
+	"strconv"
 	"strings"
+
+	"github.com/nyarla/plugwith/network/audio"
 )
+
+const (
+	sampleFormatFloat32 = "float32"
+	sampleFormatFloat64 = "float64"
+)
+
+func validParameterID(id string) bool {
+	prefix, value, ok := strings.Cut(id, ":")
+	if !ok || (prefix != "index" && prefix != "id") || value == "" {
+		return false
+	}
+	if len(value) > 1 && value[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	if _, err := strconv.ParseUint(value, 10, 32); err != nil {
+		return false
+	}
+	return true
+}
+
+func validateNormalizedValue(v float64, field string) *Error {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+		return invalid("%s must be finite and between 0 and 1", field)
+	}
+	return nil
+}
+
+func validateAudioPacketSize(frames uint16, channels uint16) *Error {
+	if frames == 0 || channels == 0 {
+		return nil
+	}
+	size := uint64(audio.HeaderSize) + uint64(frames)*uint64(channels)*uint64(audio.SampleBytes)
+	if size > uint64(audio.MaxPacketSize) {
+		return invalid("framesPerPacket %d with %d channels exceeds maximum packet size %d",
+			frames, channels, audio.MaxPacketSize)
+	}
+	return nil
+}
+
+func validateAudioChannelLimits(frames uint16, in, out uint16) *Error {
+	if err := validateAudioPacketSize(frames, in); err != nil {
+		return err
+	}
+	if err := validateAudioPacketSize(frames, out); err != nil {
+		return err
+	}
+	return nil
+}
 
 // UDPEndpoint is a host/port pair used by a UDP media stream.
 type UDPEndpoint struct {
@@ -25,6 +82,10 @@ func (e *UDPEndpoint) validate() *Error {
 }
 
 // CatalogEntry describes one plugin exposed by an agent.
+//
+// PWN-001 fixes ID as an optional stable catalog identifier: it is always empty
+// for VST2 and may be populated for VST3/CLAP; name is display-only; path is the
+// exact configured allowlist path used for selection matching.
 type CatalogEntry struct {
 	ID     string       `json:"id,omitempty"`
 	Format PluginFormat `json:"format"`
@@ -38,6 +99,9 @@ func (e *CatalogEntry) validate() *Error {
 	}
 	if !e.Format.valid() {
 		return invalid("catalog entry format must be vst2, vst3, or clap")
+	}
+	if e.Format == FormatVST2 && e.ID != "" {
+		return invalid("catalog entry for vst2 must not include id")
 	}
 	if strings.TrimSpace(e.ID) == "" && strings.TrimSpace(e.Path) == "" {
 		return invalid("catalog entry requires id or path")
@@ -230,8 +294,13 @@ func (s *SessionClosed) validate() *Error {
 }
 
 // PluginSelection identifies a plugin selected from an agent catalog.
+//
+// PWN-001 fixes the selection contract: format may be empty to resolve one
+// unique catalog entry; path and ID are matched exactly and at least one is
+// required; a non-empty ID with format=vst2 is rejected as invalid_message;
+// zero matches return plugin_not_found and multiple matches invalid_message.
 type PluginSelection struct {
-	Format PluginFormat `json:"format"`
+	Format PluginFormat `json:"format,omitempty"`
 	ID     string       `json:"id,omitempty"`
 	Path   string       `json:"path,omitempty"`
 }
@@ -240,10 +309,24 @@ func (p *PluginSelection) validate() *Error {
 	if p == nil {
 		return invalid("plugin selection is required")
 	}
-	if !p.Format.valid() {
+	if p.Format != "" && !p.Format.valid() {
 		return invalid("plugin.format must be vst2, vst3, or clap")
 	}
-	if strings.TrimSpace(p.ID) == "" && strings.TrimSpace(p.Path) == "" {
+	if p.Path != "" {
+		if strings.TrimSpace(p.Path) == "" {
+			return invalid("plugin.path must not be empty")
+		}
+		if strings.ContainsRune(p.Path, '\x00') {
+			return invalid("plugin.path must not contain NUL")
+		}
+	}
+	if p.ID != "" && strings.TrimSpace(p.ID) == "" {
+		return invalid("plugin.id must not be empty")
+	}
+	if p.Format == FormatVST2 && p.ID != "" {
+		return invalid("plugin.id is not allowed for vst2")
+	}
+	if p.ID == "" && p.Path == "" {
 		return invalid("plugin requires id or path")
 	}
 	return nil
@@ -271,11 +354,16 @@ func (t *InstanceTarget) validate() *Error {
 }
 
 // InstanceCreate is the instance.create request payload.
+//
+// PWN-001 adds optional framesPerPacket and treats zero channel fields as
+// unconstrained; nonzero requested ports are checked against the real plugin
+// layout after loading instead of the agent's configured channel count.
 type InstanceCreate struct {
-	Plugin     PluginSelection `json:"plugin"`
-	SampleRate uint32          `json:"sampleRate,omitempty"`
-	Channels   AudioPorts      `json:"channels,omitempty"`
-	Target     *InstanceTarget `json:"target,omitempty"`
+	Plugin          PluginSelection `json:"plugin"`
+	SampleRate      uint32          `json:"sampleRate,omitempty"`
+	FramesPerPacket uint16          `json:"framesPerPacket,omitempty"`
+	Channels        AudioPorts      `json:"channels,omitempty"`
+	Target          *InstanceTarget `json:"target,omitempty"`
 }
 
 func (i *InstanceCreate) validate() *Error {
@@ -297,13 +385,27 @@ func (i *InstanceCreate) validate() *Error {
 }
 
 // InstanceInfo is the success result payload for instance.create.
+//
+// PWN-001 adds format, name, vendor, pluginId, latencySamples, tailSamples,
+// sampleFormats, sampleRate, and framesPerPacket while keeping the existing PoC
+// fields. New producers populate all required metadata; latency/tail unknown is
+// omitted (tail -1 means infinite) for backward-compatible decoding.
 type InstanceInfo struct {
-	InstanceID  string        `json:"instanceId"`
-	NodeID      string        `json:"nodeId,omitempty"`
-	Environment *Environment  `json:"environment,omitempty"`
-	UDPEndpoint *UDPEndpoint  `json:"udpEndpoint,omitempty"`
-	Ports       AudioPorts    `json:"ports,omitempty"`
-	State       InstanceState `json:"state,omitempty"`
+	InstanceID      string        `json:"instanceId"`
+	NodeID          string        `json:"nodeId,omitempty"`
+	Environment     *Environment  `json:"environment,omitempty"`
+	UDPEndpoint     *UDPEndpoint  `json:"udpEndpoint,omitempty"`
+	Ports           AudioPorts    `json:"ports,omitempty"`
+	Format          PluginFormat  `json:"format,omitempty"`
+	Name            string        `json:"name,omitempty"`
+	Vendor          string        `json:"vendor,omitempty"`
+	PluginID        string        `json:"pluginId,omitempty"`
+	LatencySamples  *int          `json:"latencySamples,omitempty"`
+	TailSamples     *int          `json:"tailSamples,omitempty"`
+	SampleFormats   []string      `json:"sampleFormats,omitempty"`
+	SampleRate      uint32        `json:"sampleRate,omitempty"`
+	FramesPerPacket uint16        `json:"framesPerPacket,omitempty"`
+	State           InstanceState `json:"state,omitempty"`
 }
 
 func (i *InstanceInfo) validate() *Error {
@@ -325,6 +427,38 @@ func (i *InstanceInfo) validate() *Error {
 	}
 	if err := i.Ports.validate(); err != nil {
 		return invalid("instance.create result ports: %s", err.Message)
+	}
+	if i.Format != "" && !i.Format.valid() {
+		return invalid("instance.create result format must be vst2, vst3, or clap")
+	}
+	if i.Format == FormatVST2 && i.PluginID != "" {
+		return invalid("instance.create result pluginId must be empty for vst2")
+	}
+	if i.LatencySamples != nil && *i.LatencySamples < 0 {
+		return invalid("instance.create result latencySamples must not be negative")
+	}
+	if i.TailSamples != nil && *i.TailSamples < -1 {
+		return invalid("instance.create result tailSamples must be -1 or greater")
+	}
+	if len(i.SampleFormats) > 0 {
+		seen := make(map[string]struct{}, len(i.SampleFormats))
+		hasFloat32 := false
+		for _, format := range i.SampleFormats {
+			switch format {
+			case sampleFormatFloat32:
+				hasFloat32 = true
+			case sampleFormatFloat64:
+			default:
+				return invalid("instance.create result has unknown sample format %q", format)
+			}
+			if _, exists := seen[format]; exists {
+				return invalid("instance.create result sampleFormats contains duplicate %q", format)
+			}
+			seen[format] = struct{}{}
+		}
+		if !hasFloat32 {
+			return invalid("instance.create result sampleFormats must include float32")
+		}
 	}
 	if i.State != "" && !i.State.valid() {
 		return invalid("instance.create result has invalid state %q", i.State)
@@ -381,10 +515,18 @@ func (e *EndpointRef) validate() *Error {
 }
 
 // ConnectionCreate is the connection.create request payload.
+//
+// PWN-001 adds media (omitted/empty means audio) and independent audioIn/
+// audioOut channels. Omitted differs from explicit zero for one-directional
+// streams; legacy symmetric channels remains supported. MIDI requires audio
+// channels zero and explicit sampleRate/framesPerPacket.
 type ConnectionCreate struct {
 	Source          EndpointRef `json:"source"`
 	Destination     EndpointRef `json:"destination"`
+	Media           MediaType   `json:"media,omitempty"`
 	Channels        uint16      `json:"channels,omitempty"`
+	AudioIn         *uint16     `json:"audioIn,omitempty"`
+	AudioOut        *uint16     `json:"audioOut,omitempty"`
 	SampleRate      uint32      `json:"sampleRate,omitempty"`
 	FramesPerPacket uint16      `json:"framesPerPacket,omitempty"`
 }
@@ -399,14 +541,69 @@ func (c *ConnectionCreate) validate() *Error {
 	if err := c.Destination.validate(); err != nil {
 		return invalid("connection.create.destination: %s", err.Message)
 	}
+	media := c.Media
+	if media == "" {
+		media = MediaAudio
+	}
+	if !media.valid() {
+		return invalid("connection.create.media must be audio or midi")
+	}
+	if media == MediaMIDI {
+		if c.Channels != 0 ||
+			(c.AudioIn != nil && *c.AudioIn != 0) ||
+			(c.AudioOut != nil && *c.AudioOut != 0) {
+			return invalid("connection.create MIDI stream requires zero audio channels")
+		}
+		if c.SampleRate == 0 {
+			return invalid("connection.create.sampleRate must be positive for midi")
+		}
+		if c.FramesPerPacket == 0 {
+			return invalid("connection.create.framesPerPacket must be positive for midi")
+		}
+		return nil
+	}
+	var in, out uint16
+	validateMTU := true
+	if c.AudioIn != nil || c.AudioOut != nil {
+		if c.AudioIn == nil || c.AudioOut == nil {
+			return invalid("connection.create.audioIn and audioOut must be specified together")
+		}
+		in, out = *c.AudioIn, *c.AudioOut
+		if in == 0 && out == 0 {
+			return invalid("connection.create audio stream requires at least one channel")
+		}
+		if c.Channels != 0 && (c.Channels != in || c.Channels != out) {
+			return invalid("connection.create.channels %d does not match audioIn %d / audioOut %d",
+				c.Channels, in, out)
+		}
+	} else if c.Channels != 0 {
+		in, out = c.Channels, c.Channels
+	} else {
+		// Channel counts are resolved by the daemon from the destination or
+		// source instance's real ports; validate the MTU after resolution.
+		validateMTU = false
+	}
+	if validateMTU {
+		frames := c.FramesPerPacket
+		if frames == 0 {
+			frames = audio.FramesPerPacket
+		}
+		if err := validateAudioChannelLimits(frames, in, out); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // ConnectionInfo is the success result payload for connection.create.
+// StartSamplePos is the instance-wide sample position at which both source and
+// destination streams begin. It is zero for the first stream and may be
+// omitted by older nodes.
 type ConnectionInfo struct {
-	ConnectionID string      `json:"connectionId"`
-	StreamID     uint64      `json:"streamId"`
-	State        StreamState `json:"state,omitempty"`
+	ConnectionID   string      `json:"connectionId"`
+	StreamID       uint64      `json:"streamId"`
+	State          StreamState `json:"state,omitempty"`
+	StartSamplePos uint64      `json:"startSamplePos,omitempty"`
 }
 
 func (c *ConnectionInfo) validate() *Error {
@@ -453,10 +650,17 @@ func (c *ConnectionRemoved) validate() *Error {
 }
 
 // StreamOpen is the stream.open request payload.
+//
+// PWN-001 adds independent audioIn/audioOut with the same omission semantics as
+// ConnectionCreate, keeps legacy channels as the symmetric fallback, permits
+// MIDI with zero audio channels, and validates per-stream framesPerPacket
+// against MTU limits and the instance's real ports.
 type StreamOpen struct {
 	StreamID        uint64       `json:"streamId"`
-	Media           MediaType    `json:"media"`
+	Media           MediaType    `json:"media,omitempty"`
 	Channels        uint16       `json:"channels,omitempty"`
+	AudioIn         *uint16      `json:"audioIn,omitempty"`
+	AudioOut        *uint16      `json:"audioOut,omitempty"`
 	SampleRate      uint32       `json:"sampleRate"`
 	FramesPerPacket uint16       `json:"framesPerPacket"`
 	SendEndpoint    *UDPEndpoint `json:"sendEndpoint,omitempty"`
@@ -470,17 +674,47 @@ func (s *StreamOpen) validate() *Error {
 	if s.StreamID == 0 {
 		return invalid("stream.open.streamId must be non-zero")
 	}
-	if !s.Media.valid() {
-		return invalid("stream.open.media must be audio or midi")
+	media := s.Media
+	if media == "" {
+		media = MediaAudio
 	}
-	if s.Media == MediaAudio && s.Channels == 0 {
-		return invalid("stream.open.channels must be positive for audio")
+	if !media.valid() {
+		return invalid("stream.open.media must be audio or midi")
 	}
 	if s.SampleRate == 0 {
 		return invalid("stream.open.sampleRate must be positive")
 	}
 	if s.FramesPerPacket == 0 {
 		return invalid("stream.open.framesPerPacket must be positive")
+	}
+	if media == MediaMIDI {
+		if s.Channels != 0 ||
+			(s.AudioIn != nil && *s.AudioIn != 0) ||
+			(s.AudioOut != nil && *s.AudioOut != 0) {
+			return invalid("stream.open MIDI stream requires zero audio channels")
+		}
+	} else if s.AudioIn != nil || s.AudioOut != nil {
+		if s.AudioIn == nil || s.AudioOut == nil {
+			return invalid("stream.open.audioIn and audioOut must be specified together")
+		}
+		in, out := *s.AudioIn, *s.AudioOut
+		if in == 0 && out == 0 {
+			return invalid("stream.open audio stream requires at least one channel")
+		}
+		if s.Channels != 0 && (s.Channels != in || s.Channels != out) {
+			return invalid("stream.open.channels %d does not match audioIn %d / audioOut %d",
+				s.Channels, in, out)
+		}
+		if err := validateAudioChannelLimits(s.FramesPerPacket, in, out); err != nil {
+			return err
+		}
+	} else {
+		if s.Channels == 0 {
+			return invalid("stream.open.channels must be positive for audio")
+		}
+		if err := validateAudioChannelLimits(s.FramesPerPacket, s.Channels, s.Channels); err != nil {
+			return err
+		}
 	}
 	if s.SendEndpoint != nil {
 		if err := s.SendEndpoint.validate(); err != nil {
@@ -495,9 +729,13 @@ func (s *StreamOpen) validate() *Error {
 	return nil
 }
 
-// StreamStart is the stream.start request payload.
+// StreamStart is the stream.start request payload. StartSamplePos is an
+// optional instance-wide start position supplied by the daemon to the source
+// endpoint after the destination stream has started. When omitted the source
+// uses its configured start position (zero by default).
 type StreamStart struct {
-	StreamID uint64 `json:"streamId"`
+	StreamID       uint64  `json:"streamId"`
+	StartSamplePos *uint64 `json:"startSamplePos,omitempty"`
 }
 
 func (s *StreamStart) validate() *Error {
@@ -547,8 +785,9 @@ func (s *StreamOpenResult) validate() *Error {
 
 // StreamStartResult is the success result payload for stream.start.
 type StreamStartResult struct {
-	StreamID uint64      `json:"streamId"`
-	State    StreamState `json:"state,omitempty"`
+	StreamID       uint64      `json:"streamId"`
+	State          StreamState `json:"state,omitempty"`
+	StartSamplePos uint64      `json:"startSamplePos,omitempty"`
 }
 
 func (s *StreamStartResult) validate() *Error {
@@ -631,10 +870,41 @@ func (e *EventStreamState) validate() *Error {
 }
 
 // EventParamChanged is the event.param_changed payload.
+//
+// PWN-001 fixes parameterId encoding (index:<n> for VST2, id:<n> for VST3/CLAP)
+// and the event flow: only plugin-originated output parameter changes are
+// emitted (never host param.set echoes), with optional index/display fields.
 type EventParamChanged struct {
 	InstanceID  string  `json:"instanceId"`
 	ParameterID string  `json:"parameterId"`
 	Value       float64 `json:"value"`
+	Index       *int    `json:"index,omitempty"`
+	Display     string  `json:"display,omitempty"`
+}
+
+func (e *EventParamChanged) UnmarshalJSON(data []byte) error {
+	type rawEventParamChanged struct {
+		InstanceID  string   `json:"instanceId"`
+		ParameterID string   `json:"parameterId"`
+		Value       *float64 `json:"value"`
+		Index       *int     `json:"index"`
+		Display     string   `json:"display"`
+	}
+	var raw rawEventParamChanged
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Value == nil {
+		return invalid("event.param_changed.value is required")
+	}
+	*e = EventParamChanged{
+		InstanceID:  raw.InstanceID,
+		ParameterID: raw.ParameterID,
+		Value:       *raw.Value,
+		Index:       raw.Index,
+		Display:     raw.Display,
+	}
+	return nil
 }
 
 func (e *EventParamChanged) validate() *Error {
@@ -647,8 +917,306 @@ func (e *EventParamChanged) validate() *Error {
 	if strings.TrimSpace(e.ParameterID) == "" {
 		return invalid("event.param_changed.parameterId is required")
 	}
-	if math.IsNaN(e.Value) || math.IsInf(e.Value, 0) {
-		return invalid("event.param_changed.value must be finite")
+	// Legacy PoC events may carry non-canonical parameterId strings such as
+	// "gain"; the control event keeps accepting non-empty IDs for backward
+	// compatibility. Local IPC validates the canonical encoding in PWN-003.
+	if math.IsNaN(e.Value) || math.IsInf(e.Value, 0) || e.Value < 0 || e.Value > 1 {
+		return invalid("event.param_changed.value must be finite and between 0 and 1")
+	}
+	if e.Index != nil && *e.Index < 0 {
+		return invalid("event.param_changed.index must not be negative")
+	}
+	return nil
+}
+
+// ParamList is the param.list request payload.
+//
+// PWN-001 fixes the control-plane parameter API: values are normalized [0, 1],
+// parameterId is index:<n> for VST2 and id:<n> for VST3/CLAP, and parameter
+// messages are scoped to a session and daemon-assigned instance.
+type ParamList struct {
+	InstanceID string `json:"instanceId"`
+}
+
+func (p *ParamList) validate() *Error {
+	if p == nil {
+		return invalid("param.list payload is required")
+	}
+	if strings.TrimSpace(p.InstanceID) == "" {
+		return invalid("param.list.instanceId is required")
+	}
+	return nil
+}
+
+// ParamInfo describes one parameter in a param.list result.
+type ParamInfo struct {
+	Index        int     `json:"index"`
+	ParameterID  string  `json:"parameterId"`
+	Name         string  `json:"name"`
+	ShortName    string  `json:"shortName"`
+	Module       string  `json:"module"`
+	Unit         string  `json:"unit"`
+	Value        float64 `json:"value"`
+	Display      string  `json:"display"`
+	DefaultValue float64 `json:"defaultValue"`
+	StepCount    int     `json:"stepCount"`
+	Automatable  bool    `json:"automatable"`
+	ReadOnly     bool    `json:"readOnly"`
+}
+
+func (p *ParamInfo) UnmarshalJSON(data []byte) error {
+	type rawParamInfo struct {
+		Index        *int     `json:"index"`
+		ParameterID  string   `json:"parameterId"`
+		Name         string   `json:"name"`
+		ShortName    string   `json:"shortName"`
+		Module       string   `json:"module"`
+		Unit         string   `json:"unit"`
+		Value        *float64 `json:"value"`
+		Display      string   `json:"display"`
+		DefaultValue *float64 `json:"defaultValue"`
+		StepCount    int      `json:"stepCount"`
+		Automatable  bool     `json:"automatable"`
+		ReadOnly     bool     `json:"readOnly"`
+	}
+	var raw rawParamInfo
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Index == nil {
+		return invalid("param info index is required")
+	}
+	if raw.Value == nil {
+		return invalid("param info value is required")
+	}
+	if raw.DefaultValue == nil {
+		return invalid("param info defaultValue is required")
+	}
+	*p = ParamInfo{
+		Index:        *raw.Index,
+		ParameterID:  raw.ParameterID,
+		Name:         raw.Name,
+		ShortName:    raw.ShortName,
+		Module:       raw.Module,
+		Unit:         raw.Unit,
+		Value:        *raw.Value,
+		Display:      raw.Display,
+		DefaultValue: *raw.DefaultValue,
+		StepCount:    raw.StepCount,
+		Automatable:  raw.Automatable,
+		ReadOnly:     raw.ReadOnly,
+	}
+	return nil
+}
+
+func (p *ParamInfo) validate() *Error {
+	if p == nil {
+		return invalid("param.list parameter info is required")
+	}
+	if p.Index < 0 {
+		return invalid("param.list parameter index must not be negative")
+	}
+	if strings.TrimSpace(p.ParameterID) == "" {
+		return invalid("param.list parameterId is required")
+	}
+	if !validParameterID(p.ParameterID) {
+		return invalid("param.list parameterId %q has invalid syntax", p.ParameterID)
+	}
+	if err := validateNormalizedValue(p.Value, "param.list parameter value"); err != nil {
+		return err
+	}
+	if err := validateNormalizedValue(p.DefaultValue, "param.list parameter defaultValue"); err != nil {
+		return err
+	}
+	if p.StepCount < 0 {
+		return invalid("param.list parameter stepCount must not be negative")
+	}
+	return nil
+}
+
+// ParamListResult is the success result payload for param.list.
+type ParamListResult struct {
+	InstanceID string      `json:"instanceId"`
+	Parameters []ParamInfo `json:"parameters"`
+}
+
+func (p *ParamListResult) validate() *Error {
+	if p == nil {
+		return invalid("param.list result is required")
+	}
+	if strings.TrimSpace(p.InstanceID) == "" {
+		return invalid("param.list result instanceId is required")
+	}
+	if p.Parameters == nil {
+		return invalid("param.list result parameters is required")
+	}
+	prevIndex := -1
+	for i := range p.Parameters {
+		if err := p.Parameters[i].validate(); err != nil {
+			return invalid("param.list result parameters[%d]: %s", i, err.Message)
+		}
+		if i > 0 && p.Parameters[i].Index <= prevIndex {
+			return invalid("param.list result parameters must be sorted by ascending index")
+		}
+		prevIndex = p.Parameters[i].Index
+	}
+	return nil
+}
+
+// ParamGet is the param.get request payload. At least one of index and
+// parameterId must be specified; index is a pointer so index 0 is distinct from
+// an omitted index.
+type ParamGet struct {
+	InstanceID  string `json:"instanceId"`
+	Index       *int   `json:"index,omitempty"`
+	ParameterID string `json:"parameterId,omitempty"`
+}
+
+func (p *ParamGet) validate() *Error {
+	if p == nil {
+		return invalid("param.get payload is required")
+	}
+	if strings.TrimSpace(p.InstanceID) == "" {
+		return invalid("param.get.instanceId is required")
+	}
+	if err := validateParamSelector(p.Index, p.ParameterID, "param.get"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ParamSet is the param.set request payload. Value is required on the wire and
+// must be a finite normalized value in [0, 1].
+type ParamSet struct {
+	InstanceID  string  `json:"instanceId"`
+	Index       *int    `json:"index,omitempty"`
+	ParameterID string  `json:"parameterId,omitempty"`
+	Value       float64 `json:"value"`
+}
+
+func (p *ParamSet) UnmarshalJSON(data []byte) error {
+	type rawParamSet struct {
+		InstanceID  string          `json:"instanceId"`
+		Index       *int            `json:"index"`
+		ParameterID string          `json:"parameterId"`
+		Value       json.RawMessage `json:"value"`
+	}
+	var raw rawParamSet
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	valueRaw := strings.TrimSpace(string(raw.Value))
+	if valueRaw == "" || valueRaw == "null" {
+		return invalid("param.set.value is required")
+	}
+	var value float64
+	if err := json.Unmarshal([]byte(valueRaw), &value); err != nil {
+		// A JSON number that overflows float64 (for example 1e309) is an
+		// invalid parameter value rather than an envelope type error.
+		if valueRaw[0] == '-' || (valueRaw[0] >= '0' && valueRaw[0] <= '9') {
+			return &Error{
+				Code:    ErrorCodeInvalidParameterValue,
+				Message: "param.set.value must be finite and between 0 and 1",
+			}
+		}
+		return err
+	}
+	*p = ParamSet{
+		InstanceID:  raw.InstanceID,
+		Index:       raw.Index,
+		ParameterID: raw.ParameterID,
+		Value:       value,
+	}
+	return nil
+}
+
+func (p *ParamSet) validate() *Error {
+	if p == nil {
+		return invalid("param.set payload is required")
+	}
+	if strings.TrimSpace(p.InstanceID) == "" {
+		return invalid("param.set.instanceId is required")
+	}
+	if err := validateParamSelector(p.Index, p.ParameterID, "param.set"); err != nil {
+		return err
+	}
+	if math.IsNaN(p.Value) || math.IsInf(p.Value, 0) || p.Value < 0 || p.Value > 1 {
+		return &Error{
+			Code:    ErrorCodeInvalidParameterValue,
+			Message: "param.set.value must be finite and between 0 and 1",
+		}
+	}
+	return nil
+}
+
+func validateParamSelector(index *int, parameterID string, msgType string) *Error {
+	if index == nil && parameterID == "" {
+		return invalid("%s requires index or parameterId", msgType)
+	}
+	if index != nil && *index < 0 {
+		return invalid("%s.index must not be negative", msgType)
+	}
+	if parameterID != "" && !validParameterID(parameterID) {
+		return invalid("%s.parameterId %q has invalid syntax", msgType, parameterID)
+	}
+	return nil
+}
+
+// ParamValue is the param.get and param.set success result payload.
+type ParamValue struct {
+	InstanceID  string  `json:"instanceId"`
+	Index       int     `json:"index"`
+	ParameterID string  `json:"parameterId"`
+	Value       float64 `json:"value"`
+	Display     string  `json:"display"`
+}
+
+func (p *ParamValue) UnmarshalJSON(data []byte) error {
+	type rawParamValue struct {
+		InstanceID  string   `json:"instanceId"`
+		Index       *int     `json:"index"`
+		ParameterID string   `json:"parameterId"`
+		Value       *float64 `json:"value"`
+		Display     string   `json:"display"`
+	}
+	var raw rawParamValue
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Index == nil {
+		return invalid("parameter value index is required")
+	}
+	if raw.Value == nil {
+		return invalid("parameter value is required")
+	}
+	*p = ParamValue{
+		InstanceID:  raw.InstanceID,
+		Index:       *raw.Index,
+		ParameterID: raw.ParameterID,
+		Value:       *raw.Value,
+		Display:     raw.Display,
+	}
+	return nil
+}
+
+func (p *ParamValue) validate() *Error {
+	if p == nil {
+		return invalid("parameter value result is required")
+	}
+	if strings.TrimSpace(p.InstanceID) == "" {
+		return invalid("parameter value instanceId is required")
+	}
+	if p.Index < 0 {
+		return invalid("parameter value index must not be negative")
+	}
+	if strings.TrimSpace(p.ParameterID) == "" {
+		return invalid("parameter value parameterId is required")
+	}
+	if !validParameterID(p.ParameterID) {
+		return invalid("parameter value parameterId %q has invalid syntax", p.ParameterID)
+	}
+	if err := validateNormalizedValue(p.Value, "parameter value"); err != nil {
+		return err
 	}
 	return nil
 }

@@ -30,6 +30,9 @@ import (
 )
 
 // MIDIEvent is a raw MIDI message at a sample offset inside a process block.
+//
+// PWN-001 maps these events to and from media=midi UDP packets on the shared
+// samplePos timeline; Frame is always the offset from the block start.
 type MIDIEvent struct {
 	Frame int32
 	Data  []byte
@@ -79,6 +82,9 @@ type Description struct {
 
 // ParamInfo is the format-independent parameter description used by the
 // wrapper formats. Values are normalized to [0, 1].
+//
+// PWN-001 encodes the network parameterId as index:<Hosted index> for VST2 and
+// id:<Hosted stable ID> for VST3/CLAP; index is always the 0-based Hosted index.
 type ParamInfo struct {
 	// ID is the stable parameter identifier used by VST3 and CLAP. It is 0
 	// for VST2 plugins, which identify parameters by index.
@@ -272,6 +278,10 @@ type OpenOptions struct {
 	// takes precedence over Logger.
 	Log       *logging.Logger
 	Callbacks Callbacks
+	// RequirePluginID rejects an empty PluginID when a CLAP module exposes
+	// more than one usable plugin. Single-plugin modules still open without
+	// an ID. VST3 multi-class modules already require an ID.
+	RequirePluginID bool
 	// KeepLoaded asks the inner format to leave its shared library or module
 	// mapped after Close. The meaning is the same for VST2, VST3 and CLAP
 	// (X-22). VST2 skips dlclose, CLAP skips clap_entry.deinit and dlclose,

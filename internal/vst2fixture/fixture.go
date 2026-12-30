@@ -5,6 +5,7 @@ package vst2fixture
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/nyarla/plugwith/internal/fixturecache"
@@ -63,11 +64,71 @@ func Gain() (string, error) {
 
 // Plugin builds the lib/vst2 plugin fixture.
 func Plugin() (string, error) {
-	return Build(Spec{
-		Name:     "plugin",
+	return BuildVariant("plugin")
+}
+
+func pluginVariant(name string, flags ...string) Spec {
+	flags = append([]string{"-DPW_VST2_FIXTURE_MIDI_ECHO=1"}, flags...)
+	return Spec{
+		Name:     name,
 		Source:   filepath.Join("lib", "vst2", "testdata", "plugin.c"),
+		Flags:    flags,
 		Includes: []string{filepath.Join("lib", "vst2", "include")},
-	})
+	}
+}
+
+var variants = map[string]Spec{
+	"plugin": pluginVariant("plugin"),
+	"plugin-asym-1in-2out": pluginVariant(
+		"plugin-asym-1in-2out",
+		"-DPW_VST2_FIXTURE_INPUTS=1",
+		"-DPW_VST2_FIXTURE_OUTPUTS=2",
+	),
+	"plugin-asym-2in-1out": pluginVariant(
+		"plugin-asym-2in-1out",
+		"-DPW_VST2_FIXTURE_INPUTS=2",
+		"-DPW_VST2_FIXTURE_OUTPUTS=1",
+	),
+	"plugin-asym-0in-2out": pluginVariant(
+		"plugin-asym-0in-2out",
+		"-DPW_VST2_FIXTURE_INPUTS=0",
+		"-DPW_VST2_FIXTURE_OUTPUTS=2",
+	),
+	"plugin-asym-2in-0out": pluginVariant(
+		"plugin-asym-2in-0out",
+		"-DPW_VST2_FIXTURE_INPUTS=2",
+		"-DPW_VST2_FIXTURE_OUTPUTS=0",
+	),
+	"plugin-param-step": pluginVariant(
+		"plugin-param-step",
+		"-DPW_VST2_FIXTURE_PARAM_STEP=1",
+	),
+	"plugin-midi-only": pluginVariant(
+		"plugin-midi-only",
+		"-DPW_VST2_FIXTURE_INPUTS=0",
+		"-DPW_VST2_FIXTURE_OUTPUTS=0",
+	),
+}
+
+// BuildVariant compiles or reuses a named shared VST2 fixture.
+func BuildVariant(name string) (string, error) {
+	spec, ok := variants[name]
+	if !ok {
+		return "", fmt.Errorf("unknown VST2 fixture %q", name)
+	}
+	spec.Flags = append([]string(nil), spec.Flags...)
+	spec.Includes = append([]string(nil), spec.Includes...)
+	return Build(spec)
+}
+
+// Names returns the sorted names of the shared VST2 fixtures.
+func Names() []string {
+	names := make([]string, 0, len(variants))
+	for name := range variants {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Testdata builds a fixture from lib/vst2/testdata using the repository VST2

@@ -651,7 +651,7 @@ exec sleep 30
 echo $$ > %q
 printf '{"v":1,"type":"ready","id":"r1","payload":{"pid":%%s,"udpEndpoint":{"host":"127.0.0.1","port":20000}}}\n' "$$"
 IFS= read -r line
-printf '{"v":1,"type":"instance.create","id":"w2","replyTo":"req-1","ok":true,"result":{"name":"Fake","inputs":2,"outputs":2,"sampleRate":48000,"framesPerPacket":128,"state":"created","udpEndpoint":{"host":"127.0.0.1","port":20000}}}\n'
+printf '{"v":1,"type":"instance.create","id":"w2","replyTo":"req-1","ok":true,"result":{"name":"Fake","inputs":2,"outputs":2,"format":"clap","vendor":"nyarla","midiIn":0,"midiOut":0,"sampleRate":48000,"framesPerPacket":128,"state":"created","udpEndpoint":{"host":"127.0.0.1","port":20000}}}\n'
 exec sleep 30
 `, pidFile)
 		if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
@@ -903,16 +903,10 @@ func TestSupervisorRejectsInvalidPluginHostRequests(t *testing.T) {
 	if perr := requestError(t, conn, proto.TypeInstanceCreate, "sess-invalid", rate); perr.Code != proto.ErrorCodeSampleRateMismatch {
 		t.Fatalf("sample rate code = %s, want sample_rate_mismatch", perr.Code)
 	}
-	channels := instanceCreatePayload(okPlugin)
-	channels.Channels = proto.AudioPorts{AudioIn: 1, AudioOut: 1}
-	if perr := requestError(t, conn, proto.TypeInstanceCreate, "sess-invalid", channels); perr.Code != proto.ErrorCodeInvalidMessage {
-		t.Fatalf("channels code = %s, want invalid_message", perr.Code)
-	}
-	midi := instanceCreatePayload(okPlugin)
-	midi.Channels.MidiIn = 1
-	if perr := requestError(t, conn, proto.TypeInstanceCreate, "sess-invalid", midi); perr.Code != proto.ErrorCodeInvalidMessage {
-		t.Fatalf("midi code = %s, want invalid_message", perr.Code)
-	}
+	// Channel and MIDI port requests are validated against the loaded
+	// plugin's real ports after instance.create reaches the plugin host, so
+	// they are covered by TestPWN101RejectsChannelMismatchAndCleansUp rather
+	// than this pre-start validation test.
 	wrongNode := instanceCreatePayload(okPlugin)
 	wrongNode.Target = &proto.InstanceTarget{NodeID: "other-node"}
 	if perr := requestError(t, conn, proto.TypeInstanceCreate, "sess-invalid", wrongNode); perr.Code != proto.ErrorCodeNodeUnavailable {

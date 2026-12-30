@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nyarla/plugwith/network/config"
 	"github.com/nyarla/plugwith/network/pluginhost"
@@ -14,15 +15,32 @@ import (
 	"github.com/nyarla/plugwith/network/transport"
 )
 
+// managedStream is one active local stream tracked by the agent. Each instance
+// may have at most one audio and one MIDI stream open at the same time.
+type managedStream struct {
+	media proto.MediaType
+	state proto.StreamState
+}
+
 // managedInstance is one pluginHost process and its single plugin instance. All
 // fields except proc are protected by Supervisor.stateMu.
 type managedInstance struct {
-	id        string
-	sessionID string
-	proc      *pluginhost.Process
-	endpoint  *proto.UDPEndpoint
-	streams   map[uint64]proto.StreamState
-	stopping  bool
+	id              string
+	sessionID       string
+	proc            *pluginhost.Process
+	endpoint        *proto.UDPEndpoint
+	ports           proto.AudioPorts
+	format          proto.PluginFormat
+	name            string
+	vendor          string
+	pluginID        string
+	latencySamples  *int
+	tailSamples     *int
+	sampleFormats   []string
+	sampleRate      uint32
+	framesPerPacket uint16
+	streams         map[uint64]managedStream
+	stopping        bool
 }
 
 type lostNotice struct {
@@ -49,6 +67,12 @@ func (s *Supervisor) handleRequest(ctx context.Context, req *proto.Message) (any
 		result, perr = s.handleStreamStart(ctx, req)
 	case proto.TypeStreamClose:
 		result, perr = s.handleStreamClose(ctx, req)
+	case proto.TypeParamList:
+		result, perr = s.handleParamList(ctx, req)
+	case proto.TypeParamGet:
+		result, perr = s.handleParamGet(ctx, req)
+	case proto.TypeParamSet:
+		result, perr = s.handleParamSet(ctx, req)
 	case proto.TypeSessionClose:
 		result, perr = s.handleSessionClose(req)
 	default:
@@ -79,8 +103,8 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 	if perr != nil {
 		return nil, perr
 	}
-	s.logDebugf("instance.create: session=%s plugin=%s name=%q path=%q",
-		req.SessionID, entry.Format, entry.Name, entry.Path)
+	s.logDebugf("instance.create: session=%s plugin=%s name=%q path=%q id=%q",
+		req.SessionID, entry.Format, entry.Name, entry.Path, entry.ID)
 
 	s.stateMu.Lock()
 	if s.closing || !s.registered || s.ctx.Err() != nil {
@@ -99,7 +123,7 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 		return nil, perr
 	}
 
-	proc, err := s.startPluginHostLocked(ctx, entry.Path)
+	proc, err := s.startPluginHostLocked(ctx, entry, payload)
 	if err != nil {
 		s.stateMu.Unlock()
 		if isTimeoutError(err) {
@@ -108,14 +132,31 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 		return nil, &proto.Error{Code: proto.ErrorCodePluginLoadFailed, Message: fmt.Sprintf("start pluginHost: %v", err)}
 	}
 
+	expectedRate := payload.SampleRate
+	if expectedRate == 0 {
+		expectedRate = s.cfg.Audio.SampleRate
+	}
+	expectedFrames := payload.FramesPerPacket
+	if expectedFrames == 0 {
+		expectedFrames = s.cfg.Audio.FramesPerPacket
+	}
 	createCtx, createCancel := context.WithTimeout(ctx, s.opts.InstanceCreateTimeout)
-	info, err := proc.CreateInstance(createCtx)
+	localCreate := localInstanceCreate(payload, entry, expectedRate, expectedFrames)
+	info, err := proc.CreateInstance(createCtx, localCreate)
 	createCancel()
 	if err != nil {
 		fatal := isTimeoutError(err) || errors.Is(err, context.Canceled) || !isStructuredError(err)
 		s.terminatePluginHostLocked(proc, !fatal)
 		s.stateMu.Unlock()
 		return nil, mapPluginHostError(err, "create instance", proto.ErrorCodePluginLoadFailed)
+	}
+	reportedFormat, perr := validatePluginHostInstanceInfo(info, entry.Format, expectedRate, expectedFrames)
+	if perr != nil {
+		s.logWarnf("instance.create rejected: session=%s plugin=%s path=%q: %s",
+			req.SessionID, entry.Format, entry.Path, perr.Message)
+		s.terminatePluginHostLocked(proc, true)
+		s.stateMu.Unlock()
+		return nil, perr
 	}
 	endpoint := protoEndpointFromPluginHost(info.UDPEndpoint)
 	if endpoint == nil {
@@ -127,13 +168,43 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 		return nil, &proto.Error{Code: proto.ErrorCodePluginLoadFailed, Message: "pluginHost did not report a UDP endpoint"}
 	}
 
+	ports := proto.AudioPorts{
+		AudioIn:  info.Inputs,
+		AudioOut: info.Outputs,
+		MidiIn:   info.MidiIn,
+		MidiOut:  info.MidiOut,
+	}
+	if perr := validateRequestedPorts(payload.Channels, ports); perr != nil {
+		s.logWarnf("instance.create rejected: session=%s plugin=%s path=%q: %s",
+			req.SessionID, entry.Format, entry.Path, perr.Message)
+		s.terminatePluginHostLocked(proc, true)
+		s.stateMu.Unlock()
+		return nil, perr
+	}
+
 	s.nextInstanceID++
+	instanceID := s.opts.InstanceIDPrefix + strconv.FormatUint(s.nextInstanceID, 10)
+	nodeID := s.nodeID
+	if nodeID == "" {
+		nodeID = s.cfg.NodeID
+	}
+	instanceInfo := buildProtoInstanceInfo(instanceID, nodeID, reportedFormat, entry.ID, info, endpoint, ports)
 	inst := &managedInstance{
-		id:        s.opts.InstanceIDPrefix + strconv.FormatUint(s.nextInstanceID, 10),
-		sessionID: req.SessionID,
-		proc:      proc,
-		endpoint:  endpoint,
-		streams:   make(map[uint64]proto.StreamState),
+		id:              instanceID,
+		sessionID:       req.SessionID,
+		proc:            proc,
+		endpoint:        endpoint,
+		ports:           ports,
+		format:          instanceInfo.Format,
+		name:            instanceInfo.Name,
+		vendor:          instanceInfo.Vendor,
+		pluginID:        instanceInfo.PluginID,
+		latencySamples:  cloneIntPointer(instanceInfo.LatencySamples),
+		tailSamples:     cloneIntPointer(instanceInfo.TailSamples),
+		sampleFormats:   append([]string(nil), instanceInfo.SampleFormats...),
+		sampleRate:      instanceInfo.SampleRate,
+		framesPerPacket: instanceInfo.FramesPerPacket,
+		streams:         make(map[uint64]managedStream),
 	}
 	s.instance = inst
 	s.pluginHostWG.Add(1)
@@ -141,25 +212,14 @@ func (s *Supervisor) handleInstanceCreate(ctx context.Context, req *proto.Messag
 		defer s.pluginHostWG.Done()
 		s.watchInstance(inst)
 	}()
-	nodeID := s.nodeID
-	if nodeID == "" {
-		nodeID = s.cfg.NodeID
-	}
 	s.stateMu.Unlock()
-	s.logInfof("instance created: id=%s session=%s plugin=%s path=%q endpoint=%s:%d",
-		inst.id, inst.sessionID, entry.Format, entry.Path, endpoint.Host, endpoint.Port)
-	s.logDebugf("instance details: id=%s node=%s ports=%d/%d", inst.id, nodeID, info.Inputs, info.Outputs)
+	s.logInfof("instance created: id=%s session=%s plugin=%s path=%q id=%q endpoint=%s:%d channels=%d/%d midi=%d/%d",
+		inst.id, inst.sessionID, entry.Format, entry.Path, instanceInfo.PluginID, endpoint.Host, endpoint.Port,
+		ports.AudioIn, ports.AudioOut, ports.MidiIn, ports.MidiOut)
+	s.logDebugf("instance details: id=%s node=%s format=%s plugin-id=%q ports=%d/%d midi=%d/%d",
+		inst.id, nodeID, reportedFormat, instanceInfo.PluginID, ports.AudioIn, ports.AudioOut, ports.MidiIn, ports.MidiOut)
 
-	return &proto.InstanceInfo{
-		InstanceID:  inst.id,
-		NodeID:      nodeID,
-		UDPEndpoint: cloneProtoEndpoint(endpoint),
-		Ports: proto.AudioPorts{
-			AudioIn:  info.Inputs,
-			AudioOut: info.Outputs,
-		},
-		State: proto.InstanceCreated,
-	}, nil
+	return instanceInfo, nil
 }
 
 func (s *Supervisor) handleInstanceDestroy(req *proto.Message) (any, *proto.Error) {
@@ -192,6 +252,137 @@ func (s *Supervisor) handleInstanceDestroy(req *proto.Message) (any, *proto.Erro
 	return &proto.InstanceDestroyed{
 		InstanceID: payload.InstanceID,
 		State:      proto.InstanceStopped,
+	}, nil
+}
+
+func (s *Supervisor) activeInstanceForParamLocked(sessionID, instanceID string) (*managedInstance, *proto.Error) {
+	inst, perr := s.activeInstanceForSessionLocked(sessionID)
+	if perr != nil {
+		return nil, perr
+	}
+	if inst.id != instanceID {
+		return nil, &proto.Error{
+			Code:    proto.ErrorCodeUnknownInstance,
+			Message: fmt.Sprintf("unknown instance %q", instanceID),
+		}
+	}
+	return inst, nil
+}
+
+func (s *Supervisor) handleParamList(ctx context.Context, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.ParamList)
+	if !ok || payload == nil {
+		return nil, invalidError("param.list payload is required")
+	}
+	s.stateMu.Lock()
+	inst, perr := s.activeInstanceForParamLocked(req.SessionID, payload.InstanceID)
+	if perr != nil {
+		s.stateMu.Unlock()
+		return nil, perr
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
+	result, err := inst.proc.ListParams(reqCtx)
+	cancel()
+	if err != nil {
+		perr, notice := s.handlePluginHostFailureLocked(inst, "param.list", err)
+		s.stateMu.Unlock()
+		s.sendLostNotice(notice)
+		return nil, perr
+	}
+	s.stateMu.Unlock()
+	parameters := make([]proto.ParamInfo, 0, len(result.Parameters))
+	for _, param := range result.Parameters {
+		parameters = append(parameters, proto.ParamInfo{
+			Index:        param.Index,
+			ParameterID:  param.ParameterID,
+			Name:         param.Name,
+			ShortName:    param.ShortName,
+			Module:       param.Module,
+			Unit:         param.Unit,
+			Value:        param.Value,
+			Display:      param.Display,
+			DefaultValue: param.DefaultValue,
+			StepCount:    param.StepCount,
+			Automatable:  param.Automatable,
+			ReadOnly:     param.ReadOnly,
+		})
+	}
+	s.logDebugf("parameter list: session=%s instance=%s count=%d",
+		req.SessionID, payload.InstanceID, len(parameters))
+	return &proto.ParamListResult{
+		InstanceID: payload.InstanceID,
+		Parameters: parameters,
+	}, nil
+}
+
+func (s *Supervisor) handleParamGet(ctx context.Context, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.ParamGet)
+	if !ok || payload == nil {
+		return nil, invalidError("param.get payload is required")
+	}
+	s.stateMu.Lock()
+	inst, perr := s.activeInstanceForParamLocked(req.SessionID, payload.InstanceID)
+	if perr != nil {
+		s.stateMu.Unlock()
+		return nil, perr
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
+	result, err := inst.proc.GetParam(reqCtx, &pluginhost.ParamGet{
+		Index:       payload.Index,
+		ParameterID: payload.ParameterID,
+	})
+	cancel()
+	if err != nil {
+		perr, notice := s.handlePluginHostFailureLocked(inst, "param.get", err)
+		s.stateMu.Unlock()
+		s.sendLostNotice(notice)
+		return nil, perr
+	}
+	s.stateMu.Unlock()
+	s.logDebugf("parameter get: session=%s instance=%s parameter=%s index=%d value=%v",
+		req.SessionID, payload.InstanceID, result.ParameterID, result.Index, result.Value)
+	return &proto.ParamValue{
+		InstanceID:  payload.InstanceID,
+		Index:       result.Index,
+		ParameterID: result.ParameterID,
+		Value:       result.Value,
+		Display:     result.Display,
+	}, nil
+}
+
+func (s *Supervisor) handleParamSet(ctx context.Context, req *proto.Message) (any, *proto.Error) {
+	payload, ok := req.Payload.(*proto.ParamSet)
+	if !ok || payload == nil {
+		return nil, invalidError("param.set payload is required")
+	}
+	s.stateMu.Lock()
+	inst, perr := s.activeInstanceForParamLocked(req.SessionID, payload.InstanceID)
+	if perr != nil {
+		s.stateMu.Unlock()
+		return nil, perr
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
+	result, err := inst.proc.SetParam(reqCtx, &pluginhost.ParamSet{
+		Index:       payload.Index,
+		ParameterID: payload.ParameterID,
+		Value:       payload.Value,
+	})
+	cancel()
+	if err != nil {
+		perr, notice := s.handlePluginHostFailureLocked(inst, "param.set", err)
+		s.stateMu.Unlock()
+		s.sendLostNotice(notice)
+		return nil, perr
+	}
+	s.stateMu.Unlock()
+	s.logDebugf("parameter set: session=%s instance=%s parameter=%s index=%d value=%v",
+		req.SessionID, payload.InstanceID, result.ParameterID, result.Index, result.Value)
+	return &proto.ParamValue{
+		InstanceID:  payload.InstanceID,
+		Index:       result.Index,
+		ParameterID: result.ParameterID,
+		Value:       result.Value,
+		Display:     result.Display,
 	}, nil
 }
 
@@ -228,29 +419,78 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 	if !ok || payload == nil {
 		return nil, invalidError("stream.open payload is required")
 	}
+	media := payload.Media
+	if media == "" {
+		media = proto.MediaAudio
+	}
 	s.stateMu.Lock()
 	inst, perr := s.activeInstanceForSessionLocked(req.SessionID)
 	if perr != nil {
 		s.stateMu.Unlock()
 		return nil, perr
 	}
-	if len(inst.streams) > 0 {
+	if existing, exists := inst.streams[payload.StreamID]; exists {
 		s.stateMu.Unlock()
 		return nil, &proto.Error{
 			Code:    proto.ErrorCodeConnectionConflict,
-			Message: "pluginHost already has an open stream",
+			Message: fmt.Sprintf("stream %d is already open (%s)", payload.StreamID, existing.state),
 		}
 	}
-	s.logDebugf("opening stream: session=%s stream=%d media=%s channels=%d sample-rate=%d frames=%d",
-		req.SessionID, payload.StreamID, payload.Media, payload.Channels, payload.SampleRate, payload.FramesPerPacket)
-	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
-	result, err := inst.proc.StreamOpen(reqCtx, &pluginhost.StreamOpen{
+	for streamID, existing := range inst.streams {
+		if existing.media == media {
+			s.stateMu.Unlock()
+			return nil, &proto.Error{
+				Code:    proto.ErrorCodeConnectionConflict,
+				Message: fmt.Sprintf("pluginHost already has an open %s stream %d", media, streamID),
+			}
+		}
+	}
+	if media == proto.MediaMIDI && inst.ports.MidiIn == 0 && inst.ports.MidiOut == 0 {
+		s.stateMu.Unlock()
+		return nil, &proto.Error{
+			Code:    proto.ErrorCodePortNotFound,
+			Message: "plugin has no MIDI ports",
+		}
+	}
+	if payload.SampleRate != inst.sampleRate {
+		s.stateMu.Unlock()
+		return nil, &proto.Error{
+			Code: proto.ErrorCodeSampleRateMismatch,
+			Message: fmt.Sprintf("stream.open sample rate %d does not match instance %d",
+				payload.SampleRate, inst.sampleRate),
+		}
+	}
+	openPayload := &pluginhost.StreamOpen{
 		StreamID:        payload.StreamID,
-		Media:           string(payload.Media),
+		Media:           string(media),
 		Channels:        payload.Channels,
 		SampleRate:      payload.SampleRate,
 		FramesPerPacket: payload.FramesPerPacket,
-	})
+		SendEndpoint:    pluginHostEndpoint(payload.SendEndpoint),
+		ReceiveEndpoint: pluginHostEndpoint(payload.ReceiveEndpoint),
+	}
+	openedIn, openedOut := 0, 0
+	if media == proto.MediaAudio {
+		audioIn, audioOut, perr := validateStreamOpenChannels(payload, inst.ports)
+		if perr != nil {
+			s.stateMu.Unlock()
+			return nil, perr
+		}
+		openPayload.AudioIn = &audioIn
+		openPayload.AudioOut = &audioOut
+		openedIn, openedOut = int(audioIn), int(audioOut)
+		if audioIn == audioOut {
+			openPayload.Channels = audioIn
+		} else {
+			openPayload.Channels = 0
+		}
+	} else {
+		openPayload.Channels = 0
+	}
+	s.logDebugf("opening stream: session=%s stream=%d media=%s channels=%d/%d sample-rate=%d frames=%d",
+		req.SessionID, payload.StreamID, media, openedIn, openedOut, payload.SampleRate, payload.FramesPerPacket)
+	reqCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostRequestTimeout)
+	result, err := inst.proc.StreamOpen(reqCtx, openPayload)
 	cancel()
 	if err != nil {
 		perr, notice := s.handlePluginHostFailureLocked(inst, "stream.open", err)
@@ -265,9 +505,10 @@ func (s *Supervisor) handleStreamOpen(ctx context.Context, req *proto.Message) (
 		s.sendLostNotice(notice)
 		return nil, perr
 	}
-	inst.streams[result.StreamID] = proto.StreamCreated
+	inst.streams[result.StreamID] = managedStream{media: media, state: proto.StreamCreated}
 	s.stateMu.Unlock()
-	s.logInfof("stream opened: session=%s stream=%d media=%s", req.SessionID, result.StreamID, payload.Media)
+	s.logInfof("stream opened: session=%s stream=%d media=%s sample-rate=%d frames=%d",
+		req.SessionID, result.StreamID, media, payload.SampleRate, payload.FramesPerPacket)
 	return &proto.StreamOpenResult{
 		StreamID: result.StreamID,
 		State:    proto.StreamCreated,
@@ -285,12 +526,12 @@ func (s *Supervisor) handleStreamStart(ctx context.Context, req *proto.Message) 
 		s.stateMu.Unlock()
 		return nil, perr
 	}
-	state, exists := inst.streams[payload.StreamID]
+	stream, exists := inst.streams[payload.StreamID]
 	if !exists {
 		s.stateMu.Unlock()
 		return nil, invalidError("stream %d is not open", payload.StreamID)
 	}
-	if state != proto.StreamCreated {
+	if stream.state != proto.StreamCreated {
 		s.stateMu.Unlock()
 		return nil, invalidError("stream %d is already started", payload.StreamID)
 	}
@@ -311,12 +552,13 @@ func (s *Supervisor) handleStreamStart(ctx context.Context, req *proto.Message) 
 		s.sendLostNotice(notice)
 		return nil, perr
 	}
-	inst.streams[result.StreamID] = proto.StreamStarted
+	inst.streams[result.StreamID] = managedStream{media: stream.media, state: proto.StreamStarted}
 	s.stateMu.Unlock()
 	s.logInfof("stream started: session=%s stream=%d", req.SessionID, result.StreamID)
 	return &proto.StreamStartResult{
-		StreamID: result.StreamID,
-		State:    proto.StreamStarted,
+		StreamID:       result.StreamID,
+		State:          proto.StreamStarted,
+		StartSamplePos: result.StartSamplePos,
 	}, nil
 }
 
@@ -386,22 +628,249 @@ func (s *Supervisor) activeInstanceForSessionLocked(sessionID string) (*managedI
 
 func (s *Supervisor) selectAllowedPlugin(payload *proto.InstanceCreate) (proto.CatalogEntry, *proto.Error) {
 	selection := payload.Plugin
+	if selection.Format == proto.FormatVST2 && selection.ID != "" {
+		return proto.CatalogEntry{}, invalidError("plugin.id is not allowed for vst2")
+	}
+	if selection.Path == "" && selection.ID == "" {
+		return proto.CatalogEntry{}, invalidError("plugin requires path or id")
+	}
+	var matches []proto.CatalogEntry
 	for _, entry := range s.catalog {
-		if entry.Format != selection.Format {
+		if selection.Format != "" && entry.Format != selection.Format {
 			continue
 		}
-		if selection.Path != "" && selection.Path != entry.Path {
+		if selection.Path != "" && entry.Path != selection.Path {
 			continue
 		}
-		if selection.ID != "" && selection.ID != entry.ID {
-			continue
+		if selection.ID != "" {
+			if selection.Path == "" {
+				// ID-only selection requires a catalog entry with that ID.
+				if entry.ID == "" || entry.ID != selection.ID {
+					continue
+				}
+			} else if entry.ID != "" && entry.ID != selection.ID {
+				// The catalog may not know the ID of a VST3/CLAP file; in
+				// that case the requested ID is forwarded to the plugin host.
+				continue
+			}
 		}
-		return entry, nil
+		matches = append(matches, entry)
 	}
-	return proto.CatalogEntry{}, &proto.Error{
+	if len(matches) == 0 {
+		return proto.CatalogEntry{}, pluginSelectionNotFoundError(selection)
+	}
+	if len(matches) > 1 {
+		return proto.CatalogEntry{}, invalidError(
+			"plugin selection %s is ambiguous: %d catalog entries match; specify format, path, and id",
+			catalogSelectionLabel(selection), len(matches))
+	}
+	entry := matches[0]
+	if entry.Format == proto.FormatVST2 && selection.ID != "" {
+		return proto.CatalogEntry{}, invalidError("plugin.id is not allowed for vst2")
+	}
+	if selection.ID != "" {
+		entry.ID = selection.ID
+	}
+	return entry, nil
+}
+
+func pluginSelectionNotFoundError(selection proto.PluginSelection) *proto.Error {
+	label := catalogSelectionLabel(selection)
+	if selection.Path == "" && selection.ID != "" {
+		return &proto.Error{
+			Code: proto.ErrorCodePluginNotFound,
+			Message: fmt.Sprintf(
+				"plugin %s is not in the agent catalog; specify path together with id",
+				label),
+		}
+	}
+	return &proto.Error{
 		Code:    proto.ErrorCodePluginNotFound,
-		Message: fmt.Sprintf("plugin %s %q is not in the agent catalog", selection.Format, firstNonEmpty(selection.Path, selection.ID)),
+		Message: fmt.Sprintf("plugin %s is not in the agent catalog", label),
 	}
+}
+
+func catalogSelectionLabel(selection proto.PluginSelection) string {
+	ref := firstNonEmpty(selection.Path, selection.ID)
+	if selection.Format == "" {
+		return fmt.Sprintf("%q", ref)
+	}
+	return fmt.Sprintf("%s %q", selection.Format, ref)
+}
+
+func localInstanceCreate(payload *proto.InstanceCreate, entry proto.CatalogEntry, sampleRate uint32, framesPerPacket uint16) *pluginhost.InstanceCreate {
+	selection := &pluginhost.PluginSelection{
+		Format: string(entry.Format),
+		Path:   entry.Path,
+	}
+	if entry.Format != proto.FormatVST2 && entry.ID != "" {
+		selection.ID = entry.ID
+	}
+	return &pluginhost.InstanceCreate{
+		Plugin:          selection,
+		SampleRate:      sampleRate,
+		FramesPerPacket: framesPerPacket,
+	}
+}
+
+func pluginHostEndpoint(endpoint *proto.UDPEndpoint) *pluginhost.UDPEndpoint {
+	if endpoint == nil {
+		return nil
+	}
+	return &pluginhost.UDPEndpoint{Host: endpoint.Host, Port: endpoint.Port}
+}
+
+func validateRequestedPorts(requested, actual proto.AudioPorts) *proto.Error {
+	if requested.AudioIn != 0 && requested.AudioIn != actual.AudioIn {
+		return invalidError("instance audio input channels %d do not match plugin %d",
+			requested.AudioIn, actual.AudioIn)
+	}
+	if requested.AudioOut != 0 && requested.AudioOut != actual.AudioOut {
+		return invalidError("instance audio output channels %d do not match plugin %d",
+			requested.AudioOut, actual.AudioOut)
+	}
+	if requested.MidiIn != 0 && requested.MidiIn != actual.MidiIn {
+		return invalidError("instance MIDI input ports %d do not match plugin %d",
+			requested.MidiIn, actual.MidiIn)
+	}
+	if requested.MidiOut != 0 && requested.MidiOut != actual.MidiOut {
+		return invalidError("instance MIDI output ports %d do not match plugin %d",
+			requested.MidiOut, actual.MidiOut)
+	}
+	return nil
+}
+
+func buildProtoInstanceInfo(instanceID, nodeID string, format proto.PluginFormat, fallbackPluginID string, info *pluginhost.InstanceInfo, endpoint *proto.UDPEndpoint, ports proto.AudioPorts) *proto.InstanceInfo {
+	pluginID := fallbackPluginID
+	if format == proto.FormatVST2 {
+		pluginID = ""
+	} else if info.PluginID != "" {
+		pluginID = info.PluginID
+	}
+	return &proto.InstanceInfo{
+		InstanceID:      instanceID,
+		NodeID:          nodeID,
+		UDPEndpoint:     cloneProtoEndpoint(endpoint),
+		Ports:           ports,
+		Format:          format,
+		Name:            info.Name,
+		Vendor:          info.Vendor,
+		PluginID:        pluginID,
+		LatencySamples:  cloneIntPointer(info.LatencySamples),
+		TailSamples:     cloneIntPointer(info.TailSamples),
+		SampleFormats:   append([]string(nil), info.SampleFormats...),
+		SampleRate:      info.SampleRate,
+		FramesPerPacket: info.FramesPerPacket,
+		State:           proto.InstanceCreated,
+	}
+}
+
+func cloneIntPointer(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func validatePluginHostInstanceInfo(info *pluginhost.InstanceInfo, expectedFormat proto.PluginFormat, expectedRate uint32, expectedFrames uint16) (proto.PluginFormat, *proto.Error) {
+	if info == nil {
+		return "", invalidError("plugin host returned no instance info")
+	}
+	if info.Format == "" {
+		return "", invalidError("plugin host instance is missing format")
+	}
+	format := proto.PluginFormat(info.Format)
+	switch format {
+	case proto.FormatVST2, proto.FormatVST3, proto.FormatCLAP:
+	default:
+		return "", invalidError("plugin host instance has invalid format %q", info.Format)
+	}
+	if expectedFormat != "" && format != expectedFormat {
+		return "", invalidError("plugin instance reported format %q, want %q", format, expectedFormat)
+	}
+	if strings.TrimSpace(info.Name) == "" {
+		return "", invalidError("plugin host instance is missing name")
+	}
+	if info.Inputs < 0 || info.Outputs < 0 {
+		return "", invalidError("plugin host instance channel counts must not be negative")
+	}
+	if info.MidiIn < 0 || info.MidiOut < 0 {
+		return "", invalidError("plugin host instance MIDI port counts must not be negative")
+	}
+	if info.SampleRate == 0 {
+		return "", invalidError("plugin host instance sample rate must be positive")
+	}
+	if expectedRate != 0 && info.SampleRate != expectedRate {
+		return "", invalidError("plugin host instance sample rate %d does not match %d", info.SampleRate, expectedRate)
+	}
+	if info.FramesPerPacket == 0 {
+		return "", invalidError("plugin host instance framesPerPacket must be positive")
+	}
+	if expectedFrames != 0 && info.FramesPerPacket != expectedFrames {
+		return "", invalidError("plugin host instance framesPerPacket %d does not match %d", info.FramesPerPacket, expectedFrames)
+	}
+	if format == proto.FormatVST2 && info.PluginID != "" {
+		return "", invalidError("plugin host instance pluginId must be empty for vst2")
+	}
+	if info.LatencySamples != nil && *info.LatencySamples < 0 {
+		return "", invalidError("plugin host instance latencySamples must not be negative")
+	}
+	if info.TailSamples != nil && *info.TailSamples < -1 {
+		return "", invalidError("plugin host instance tailSamples must be -1 or greater")
+	}
+	if len(info.SampleFormats) > 0 {
+		seen := make(map[string]struct{}, len(info.SampleFormats))
+		hasFloat32 := false
+		for _, sampleFormat := range info.SampleFormats {
+			switch sampleFormat {
+			case "float32":
+				hasFloat32 = true
+			case "float64":
+			default:
+				return "", invalidError("plugin host instance has unknown sample format %q", sampleFormat)
+			}
+			if _, exists := seen[sampleFormat]; exists {
+				return "", invalidError("plugin host instance sampleFormats contains duplicate %q", sampleFormat)
+			}
+			seen[sampleFormat] = struct{}{}
+		}
+		if !hasFloat32 {
+			return "", invalidError("plugin host instance sampleFormats must include float32")
+		}
+	}
+	return format, nil
+}
+
+func validateStreamOpenChannels(payload *proto.StreamOpen, ports proto.AudioPorts) (uint16, uint16, *proto.Error) {
+	if ports.AudioIn < 0 || ports.AudioIn > 65535 || ports.AudioOut < 0 || ports.AudioOut > 65535 {
+		return 0, 0, invalidError("plugin audio port counts are out of range")
+	}
+	if ports.AudioIn == 0 && ports.AudioOut == 0 {
+		return 0, 0, &proto.Error{
+			Code:    proto.ErrorCodePortNotFound,
+			Message: "plugin has no audio ports",
+		}
+	}
+	var audioIn, audioOut uint16
+	if payload.AudioIn != nil || payload.AudioOut != nil {
+		if payload.AudioIn == nil || payload.AudioOut == nil {
+			return 0, 0, invalidError("stream.open.audioIn and audioOut must be specified together")
+		}
+		audioIn, audioOut = *payload.AudioIn, *payload.AudioOut
+		if audioIn == 0 && audioOut == 0 {
+			return 0, 0, invalidError("stream.open audio stream requires at least one channel")
+		}
+	} else if payload.Channels != 0 {
+		audioIn, audioOut = payload.Channels, payload.Channels
+	} else {
+		audioIn, audioOut = uint16(ports.AudioIn), uint16(ports.AudioOut)
+	}
+	if int(audioIn) != ports.AudioIn || int(audioOut) != ports.AudioOut {
+		return 0, 0, invalidError("stream.open audio channels %d/%d do not match plugin %d/%d",
+			audioIn, audioOut, ports.AudioIn, ports.AudioOut)
+	}
+	return audioIn, audioOut, nil
 }
 
 func (s *Supervisor) validateInstanceRequest(payload *proto.InstanceCreate) *proto.Error {
@@ -426,27 +895,35 @@ func (s *Supervisor) validateInstanceRequest(payload *proto.InstanceCreate) *pro
 				payload.SampleRate, s.cfg.Audio.SampleRate),
 		}
 	}
-	channels := int(s.cfg.Audio.Channels)
-	if (payload.Channels.AudioIn != 0 && payload.Channels.AudioIn != channels) ||
-		(payload.Channels.AudioOut != 0 && payload.Channels.AudioOut != channels) {
-		return invalidError("instance channels %d in / %d out do not match configured %d / %d",
-			payload.Channels.AudioIn, payload.Channels.AudioOut, channels, channels)
-	}
-	if payload.Channels.MidiIn != 0 || payload.Channels.MidiOut != 0 {
-		return invalidError("MIDI channels are not supported in the PoC")
-	}
 	return nil
 }
 
-func (s *Supervisor) startPluginHostLocked(ctx context.Context, pluginPath string) (*pluginhost.Process, error) {
+func (s *Supervisor) startPluginHostLocked(ctx context.Context, entry proto.CatalogEntry, payload *proto.InstanceCreate) (*pluginhost.Process, error) {
 	startCtx, cancel := context.WithTimeout(ctx, s.opts.PluginHostStartTimeout)
 	defer cancel()
-	cfg := config.PluginHostConfig{
-		PluginPath: pluginPath,
-		UDP:        s.cfg.UDP,
-		Audio:      s.cfg.Audio,
+	audioCfg := s.cfg.Audio
+	if payload != nil {
+		if payload.SampleRate != 0 {
+			audioCfg.SampleRate = payload.SampleRate
+		}
+		if payload.FramesPerPacket != 0 {
+			audioCfg.FramesPerPacket = payload.FramesPerPacket
+		}
+		audioCfg.Channels = pluginHostChannels(audioCfg, payload.Channels)
 	}
-	return pluginhost.StartProcess(startCtx, pluginhost.ProcessOptions{
+	pluginID := entry.ID
+	if entry.Format == proto.FormatVST2 {
+		pluginID = ""
+	}
+	cfg := config.PluginHostConfig{
+		PluginPath:   entry.Path,
+		PluginFormat: string(entry.Format),
+		PluginID:     pluginID,
+		UDP:          s.cfg.UDP,
+		Audio:        audioCfg,
+	}
+	var sourceProc atomic.Pointer[pluginhost.Process]
+	proc, err := pluginhost.StartProcess(startCtx, pluginhost.ProcessOptions{
 		Executable:      s.cfg.PluginHostPath,
 		Config:          cfg,
 		Stderr:          s.opts.PluginHostStderr,
@@ -454,7 +931,138 @@ func (s *Supervisor) startPluginHostLocked(ctx context.Context, pluginPath strin
 		RequestTimeout:  s.opts.PluginHostRequestTimeout,
 		ShutdownTimeout: s.opts.PluginHostShutdownTimeout,
 		AbortTimeout:    s.opts.PluginHostShutdownTimeout,
+		EventHandler: func(event *pluginhost.EventParamChanged) {
+			if proc := sourceProc.Load(); proc != nil {
+				s.forwardParamChangedEvent(proc, event)
+			}
+		},
+		StreamEventHandler: func(event *pluginhost.EventStreamState) {
+			if proc := sourceProc.Load(); proc != nil {
+				s.forwardStreamStateEvent(proc, event)
+			}
+		},
 	})
+	if err != nil {
+		return nil, err
+	}
+	sourceProc.Store(proc)
+	return proc, nil
+}
+
+// forwardParamChangedEvent relays a plugin-originated parameter change from
+// the active pluginHost to the daemon with the agent-local instance ID. It
+// runs on the Process event dispatcher goroutine, outside the control request
+// loop and audio processing path. Send failures are logged and never tear down
+// the instance.
+func (s *Supervisor) forwardParamChangedEvent(proc *pluginhost.Process, event *pluginhost.EventParamChanged) {
+	if event == nil {
+		return
+	}
+	s.stateMu.Lock()
+	inst := s.instance
+	if inst == nil || inst.proc != proc || inst.stopping || s.closing {
+		s.stateMu.Unlock()
+		s.logDebugf("dropping parameter change without active instance: parameter=%s", event.ParameterID)
+		return
+	}
+	instanceID := inst.id
+	sessionID := inst.sessionID
+	conn := s.conn
+	s.stateMu.Unlock()
+	if conn == nil || s.ctx.Err() != nil {
+		return
+	}
+	payload := &proto.EventParamChanged{
+		InstanceID:  instanceID,
+		ParameterID: event.ParameterID,
+		Value:       event.Value,
+		Display:     event.Display,
+	}
+	if event.Index != nil {
+		index := *event.Index
+		payload.Index = &index
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, s.opts.PluginHostRequestTimeout)
+	err := conn.SendEvent(ctx, proto.TypeEventParamChanged, sessionID, payload)
+	cancel()
+	if err != nil {
+		s.logWarnf("failed to send parameter change event: session=%s instance=%s parameter=%s: %v",
+			sessionID, instanceID, event.ParameterID, err)
+		return
+	}
+	s.logDebugf("parameter change event forwarded: session=%s instance=%s parameter=%s value=%v",
+		sessionID, instanceID, event.ParameterID, event.Value)
+}
+
+// forwardStreamStateEvent relays a pluginHost-originated stream failure from
+// the continuous pump to the daemon with the agent-local session and stream
+// IDs. It runs on the Process event dispatcher goroutine, outside the audio
+// processing path. The instance remains active so the control plane can close
+// or destroy it normally.
+func (s *Supervisor) forwardStreamStateEvent(proc *pluginhost.Process, event *pluginhost.EventStreamState) {
+	if event == nil {
+		return
+	}
+	s.stateMu.Lock()
+	inst := s.instance
+	if inst == nil || inst.proc != proc || inst.stopping || s.closing {
+		s.stateMu.Unlock()
+		s.logDebugf("dropping stream state event without active instance: stream=%d state=%s",
+			event.StreamID, event.State)
+		return
+	}
+	stream, exists := inst.streams[event.StreamID]
+	if !exists {
+		s.stateMu.Unlock()
+		s.logDebugf("dropping stream state event for unknown stream: instance=%s stream=%d state=%s",
+			inst.id, event.StreamID, event.State)
+		return
+	}
+	stream.state = proto.StreamState(event.State)
+	inst.streams[event.StreamID] = stream
+	instanceID := inst.id
+	sessionID := inst.sessionID
+	conn := s.conn
+	s.stateMu.Unlock()
+	if conn == nil || s.ctx.Err() != nil {
+		return
+	}
+	payload := &proto.EventStreamState{
+		StreamID: event.StreamID,
+		State:    proto.StreamState(event.State),
+	}
+	if event.Error != nil {
+		errCopy := *event.Error
+		payload.Error = &errCopy
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, s.opts.PluginHostRequestTimeout)
+	err := conn.SendEvent(ctx, proto.TypeEventStreamState, sessionID, payload)
+	cancel()
+	if err != nil {
+		s.logWarnf("failed to send stream state event: session=%s instance=%s stream=%d state=%s: %v",
+			sessionID, instanceID, event.StreamID, event.State, err)
+		return
+	}
+	s.logDebugf("stream state event forwarded: session=%s instance=%s stream=%d state=%s",
+		sessionID, instanceID, event.StreamID, event.State)
+}
+
+func pluginHostChannels(base config.AudioConfig, requested proto.AudioPorts) uint16 {
+	candidates := []int{requested.AudioIn, requested.AudioOut, int(base.Channels)}
+	for _, candidate := range candidates {
+		if candidate <= 0 || candidate > 65535 {
+			continue
+		}
+		probe := base
+		probe.Channels = uint16(candidate)
+		if err := probe.Validate(); err == nil {
+			return uint16(candidate)
+		}
+	}
+	if base.Channels > 0 {
+		return base.Channels
+	}
+	return config.DefaultChannels
 }
 
 func (s *Supervisor) destroyInstanceLocked(inst *managedInstance) *proto.Error {
@@ -643,7 +1251,7 @@ func (s *Supervisor) sendLostNotice(notice *lostNotice) {
 	}
 }
 
-func streamIDs(streams map[uint64]proto.StreamState) []uint64 {
+func streamIDs(streams map[uint64]managedStream) []uint64 {
 	if len(streams) == 0 {
 		return nil
 	}
