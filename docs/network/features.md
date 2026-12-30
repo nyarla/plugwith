@@ -316,7 +316,7 @@ README の「今後の予定」と現行コードの残課題から、最終ゴ�
 ### 2.2 現行実装の全体像
 
 現行の pwnet は NET-001〜NET-018 の Linux ネイティブ PoC と、
-`docs/tasks/plugin-with-network.md` の PWN-001〜PWN-405 を完了している。
+`docs/tasks/done/2026-12-30_001_plugin-with-network.md` の PWN-001〜PWN-405 を完了している。
 
 - 実行ファイル: `pwnet-daemon`、`pwnet-agent`、`pwnet-plugin-host`、
   `pwnetctl`、`pwnet-jack`。

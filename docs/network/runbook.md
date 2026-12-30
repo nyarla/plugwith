@@ -4,7 +4,7 @@
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）
 - 対象環境: Linux ネイティブ環境（x86_64 など）
 - 最終更新: 2026-12-29
-- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-018、`docs/tasks/plugin-with-network.md` PWN-001（互換性メモ）、PWN-401〜PWN-405（任意プラグイン・`pwnet-jack`・最終受け入れ）
+- 対応項目: `docs/tasks/done/2026-12-24_001_network.md` NET-018、`docs/tasks/done/2026-12-30_001_plugin-with-network.md` PWN-001（互換性メモ）、PWN-401〜PWN-405（任意プラグイン・`pwnet-jack`・最終受け入れ）
 
 この文書は、Linux 上でデーモン、エージェント、プラグインホスト、コントロール
 クライアント（および検証用の JACK クライアント）からなる pwnet をビルド・実行し、

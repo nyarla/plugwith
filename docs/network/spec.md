@@ -1,6 +1,6 @@
 # plugwith ネットワーク機能ドメイン仕様
 
-- ステータス: PoC（NET-001〜NET-018）と `docs/tasks/plugin-with-network.md` の PWN-001〜PWN-405（任意プラグイン実行・パラメータ・連続音声ストリーム・MIDI ストリーム・`pwnet-jack`・ドキュメント/ビルド/最終受け入れ確認）は実装・完了済み。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
+- ステータス: PoC（NET-001〜NET-018）と `docs/tasks/done/2026-12-30_001_plugin-with-network.md` の PWN-001〜PWN-405（任意プラグイン実行・パラメータ・連続音声ストリーム・MIDI ストリーム・`pwnet-jack`・ドキュメント/ビルド/最終受け入れ確認）は実装・完了済み。その他の PoC 以降はドラフト（要望・仮定・未確定を含む）
 - 参照リビジョン: `fadb9cf`（2026-12-27 時点）
 - 関連文書: `docs/network/features.md`（機能一覧・実装状況）、`docs/network/draft.md`（試案）、`docs/network/PoC.md`（PoC ドメイン仕様）、`docs/network/runbook.md`（実行手順）
 
@@ -1729,7 +1729,7 @@ PoC のビルド方法、4 プロセスの起動方法、コントロールク�
 
 ## 任意プラグイン実行・パラメータ・音声/MIDI ストリーム仕様（PWN-001 で確定）
 
-この節は `docs/tasks/plugin-with-network.md` の PWN-001 で確定した仕様である。
+この節は `docs/tasks/done/2026-12-30_001_plugin-with-network.md` の PWN-001 で確定した仕様である。
 PoC 後の任意 VST2 / VST3 / CLAP プラグイン実行、パラメータ操作、非対称音声
 ストリーム、MIDI ストリーム、`cmd/pwnet-jack` の前提を定める。仕様は PWN-002〜
 PWN-405 で段階的に実装・検証済みであり、実装状況の要約は
